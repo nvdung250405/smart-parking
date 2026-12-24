@@ -18,6 +18,7 @@ from .errors import apply_security_headers, build_error_response
 
 SESSION_COOKIE_NAME = "sp_session"
 SHUTDOWN_TOKEN_HEADER = "X-Shutdown-Token"
+WORKER_TOKEN_HEADER = "X-Worker-Token"
 EXTERNAL_API_KEY_HEADER = "X-API-Key"
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -32,9 +33,15 @@ _LAN_READONLY_PATH_PATTERNS = (
 class LocalSessionManager:
     """Thread-safe one-time launch token exchange and in-memory session registry."""
 
-    def __init__(self, launch_token: str, shutdown_token: str) -> None:
+    def __init__(
+        self,
+        launch_token: str,
+        shutdown_token: str,
+        worker_token: str = "",
+    ) -> None:
         self._launch_token = launch_token
         self._shutdown_token = shutdown_token
+        self._worker_token = worker_token
         self._launch_token_redeemed = False
         self._sessions: set[str] = set()
         self._lock = threading.Lock()
@@ -69,6 +76,12 @@ class LocalSessionManager:
             return False
         return hmac.compare_digest(token, self._shutdown_token)
 
+    def verify_worker_token(self, token: str | None) -> bool:
+        """Verify X-Worker-Token using constant-time comparison."""
+        if not token or not self._worker_token:
+            return False
+        return hmac.compare_digest(token, self._worker_token)
+
 
 def _get_header(raw_headers: list[tuple[bytes, bytes]], name: str) -> str | None:
     target = name.lower().encode("latin-1")
@@ -97,6 +110,10 @@ def _is_api_v1_path(path: str) -> bool:
 
 def _is_lan_readonly_path(path: str) -> bool:
     return any(pattern.match(path) for pattern in _LAN_READONLY_PATH_PATTERNS)
+
+
+def _is_internal_worker_path(path: str) -> bool:
+    return path == "/__internal/worker" or path.startswith("/__internal/worker/")
 
 
 class LocalSecurityMiddleware:
@@ -166,6 +183,12 @@ class LocalSecurityMiddleware:
                         "Valid X-API-Key header required for LAN access.",
                     )
                     return
+
+        if _is_internal_worker_path(path):
+            worker_token = _get_header(raw_headers, WORKER_TOKEN_HEADER)
+            if not self.session_manager.verify_worker_token(worker_token):
+                await reject(401, "UNAUTHORIZED", "Invalid or missing worker token.")
+                return
 
         if method in MUTATING_METHODS and _is_api_v1_path(path):
             session_cookie = _get_cookie(raw_headers, SESSION_COOKIE_NAME)

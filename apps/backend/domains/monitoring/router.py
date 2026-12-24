@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Path, Query, Request
+from fastapi.responses import StreamingResponse
 
+from ...core.errors import AppError
+from ...core.time_utils import utc_now_iso
 from .repository import MonitoringRepository
 from .schemas import CameraSlotsResponse, LotOccupancySummary, LotSlotsResponse, SlotStatus
 
@@ -56,3 +62,67 @@ async def list_camera_slots(
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> dict[str, Any]:
     return _repo(request).list_camera_slots(camera_id.strip())
+
+
+def _format_sse(event_name: str, data: dict[str, Any]) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+@router.get("/events/stream", operation_id="stream_monitoring_events")
+async def stream_monitoring_events(
+    request: Request,
+    lot_id: Annotated[str, Query(min_length=1, pattern=r"\S")] = "default-lot",
+    camera_id: Annotated[str | None, Query(min_length=1, pattern=r"\S")] = None,
+) -> StreamingResponse:
+    resolved_lot_id = lot_id.strip()
+    resolved_camera_id = camera_id.strip() if camera_id is not None else None
+    db = request.app.state.db
+    with db.connection() as conn:
+        lot_row = conn.execute(
+            "SELECT 1 FROM parking_lots WHERE lot_id = ?",
+            (resolved_lot_id,),
+        ).fetchone()
+        if lot_row is None:
+            raise AppError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message="Parking lot not found.",
+            )
+        if resolved_camera_id is not None:
+            cam_row = conn.execute(
+                "SELECT 1 FROM cameras WHERE camera_id = ? AND deleted_at IS NULL",
+                (resolved_camera_id,),
+            ).fetchone()
+            if cam_row is None:
+                raise AppError(
+                    status_code=404,
+                    error_code="NOT_FOUND",
+                    message="Camera not found.",
+                )
+
+    event_bus = request.app.state.event_bus
+    shutdown_event = request.app.state.shutdown_event
+
+    async def _generator() -> AsyncIterator[str]:
+        async with event_bus.subscribe(
+            lot_id=resolved_lot_id,
+            camera_id=resolved_camera_id,
+        ) as queue:
+            yield _format_sse("heartbeat", {"server_time": utc_now_iso()})
+            while not shutdown_event.is_set():
+                if await request.is_disconnected():
+                    break
+                try:
+                    event_name, data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield _format_sse(event_name, data)
+                except TimeoutError:
+                    yield _format_sse("heartbeat", {"server_time": utc_now_iso()})
+
+    return StreamingResponse(
+        _generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

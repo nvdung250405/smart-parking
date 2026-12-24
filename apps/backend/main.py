@@ -1,4 +1,4 @@
-"""FastAPI application factory for Smart Parking backend (Slice 1)."""
+"""FastAPI application factory for Smart Parking backend."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from .core.config import DEFAULT_FRONTEND_DIST_DIR, AppSettings
 from .core.db import DatabaseManager
 from .core.errors import AppError, register_exception_handlers
+from .core.event_bus import EventBus
+from .core.frame_buffer import FrameBuffer
 from .core.logging import close_logging_handlers, configure_logging
 from .core.security import (
     SESSION_COOKIE_NAME,
@@ -21,13 +23,20 @@ from .core.security import (
     LocalSecurityMiddleware,
     LocalSessionManager,
 )
+from .core.snapshot_storage import SnapshotStorage
+from .core.supervisor import WorkerSupervisor
 from .core.time_utils import utc_now_iso
 from .domains.cameras.router import router as cameras_router
 from .domains.monitoring.router import router as monitoring_router
 from .domains.settings.router import router as settings_router
+from .domains.system.router import router as system_router
+from .domains.violations.router import router as violations_router
+from .domains.worker_bridge.router import router as worker_bridge_router
+from .domains.worker_bridge.service import WorkerBridgeService
 from .domains.zones.router import router as zones_router
 
 APP_TITLE = "Smart Parking Local API"
+_CLEANUP_INTERVAL_SEC = 300.0
 _PLACEHOLDER_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -54,6 +63,21 @@ def _schedule_soft_shutdown() -> None:
     timer.start()
 
 
+def _run_storage_cleanup(
+    db: DatabaseManager,
+    snapshot_storage: SnapshotStorage,
+    logger: Any,
+) -> None:
+    now_utc = utc_now_iso()
+    snapshot_storage.enforce_ttl(db, now_utc)
+    if not db.db_path.is_file():
+        return
+    with db.connection() as conn:
+        row = conn.execute("SELECT snapshot_quota_mb FROM system_settings WHERE id = 1").fetchone()
+    quota_mb = int(row["snapshot_quota_mb"]) if row is not None else 500
+    snapshot_storage.enforce_quota(db, quota_mb, now_utc, logger)
+
+
 def create_app(
     settings: AppSettings | None = None,
     on_shutdown_request: Callable[[], None] | None = None,
@@ -63,6 +87,7 @@ def create_app(
     secrets_to_mask = [
         resolved_settings.launch_token,
         resolved_settings.shutdown_token,
+        resolved_settings.worker_token,
     ]
     if resolved_settings.external_api_key:
         secrets_to_mask.append(resolved_settings.external_api_key)
@@ -74,15 +99,56 @@ def create_app(
     session_manager = LocalSessionManager(
         launch_token=resolved_settings.launch_token,
         shutdown_token=resolved_settings.shutdown_token,
+        worker_token=resolved_settings.worker_token,
     )
+    frame_buffer = FrameBuffer()
+    event_bus = EventBus()
+    snapshot_storage = SnapshotStorage(resolved_settings.snapshot_dir)
+    supervisor = WorkerSupervisor(
+        db=db,
+        settings=resolved_settings,
+        frame_buffer=frame_buffer,
+        event_bus=event_bus,
+        logger=logger,
+    )
+    worker_bridge = WorkerBridgeService(
+        db=db,
+        frame_buffer=frame_buffer,
+        event_bus=event_bus,
+        snapshot_storage=snapshot_storage,
+        supervisor=supervisor,
+        logger=logger,
+    )
+    shutdown_event = threading.Event()
+    cleanup_thread: threading.Thread | None = None
+
+    def _cleanup_loop() -> None:
+        while not shutdown_event.wait(_CLEANUP_INTERVAL_SEC):
+            try:
+                _run_storage_cleanup(db, snapshot_storage, logger)
+            except Exception as exc:
+                logger.error("Storage cleanup failed type=%s", type(exc).__name__, exc_info=exc)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal cleanup_thread
         db.initialize()
+        _run_storage_cleanup(db, snapshot_storage, logger)
+        supervisor.start()
+        cleanup_thread = threading.Thread(
+            target=_cleanup_loop,
+            name="snapshot-cleanup",
+            daemon=True,
+        )
+        cleanup_thread.start()
         logger.info("Backend initialized db_file=%s", resolved_settings.db_path.name)
         try:
             yield
         finally:
+            shutdown_event.set()
+            supervisor.shutdown()
+            if cleanup_thread is not None and cleanup_thread.is_alive():
+                cleanup_thread.join(timeout=2.0)
             db.checkpoint_and_close()
             logger.info("Backend shutdown completed")
             close_logging_handlers(logger)
@@ -92,6 +158,12 @@ def create_app(
     app.state.db = db
     app.state.session_manager = session_manager
     app.state.logger = logger
+    app.state.frame_buffer = frame_buffer
+    app.state.event_bus = event_bus
+    app.state.snapshot_storage = snapshot_storage
+    app.state.supervisor = supervisor
+    app.state.worker_bridge = worker_bridge
+    app.state.shutdown_event = shutdown_event
 
     register_exception_handlers(app, logger)
     app.add_middleware(
@@ -104,7 +176,10 @@ def create_app(
     app.include_router(cameras_router)
     app.include_router(zones_router)
     app.include_router(monitoring_router)
+    app.include_router(violations_router)
+    app.include_router(system_router)
     app.include_router(settings_router)
+    app.include_router(worker_bridge_router)
 
     @app.get("/", include_in_schema=False)
     async def index_page() -> Any:
@@ -129,7 +204,7 @@ def create_app(
                 error_code="SERVICE_UNAVAILABLE",
                 message="Database is not ready.",
             )
-        worker_status = "NO_CAMERAS" if active_cameras == 0 else "DEGRADED"
+        worker_status = app.state.supervisor.get_worker_status(active_cameras)
         return {
             "status": "READY",
             "db_ready": True,
@@ -171,6 +246,8 @@ def create_app(
                 error_code="UNAUTHORIZED",
                 message="Invalid or missing shutdown token.",
             )
+        shutdown_event.set()
+        supervisor.shutdown()
         db.checkpoint_and_close()
         logger.info("Graceful shutdown requested via internal endpoint")
 
