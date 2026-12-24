@@ -32,12 +32,10 @@ jobs:
       - name: Install verification dependencies
         run: |
           python -m pip install --upgrade pip
-          # Khi bước sang pha code apps/ & tests/, chuyển sang cài từ pyproject.toml
-          # và chạy `python scripts/verify/run_all.py --strict-tools`.
-          python -m pip install pyyaml jsonschema
+          python -m pip install -e ".[dev]"
 
       - name: Validate GitHub YAML files
         run: python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in [pathlib.Path('.github/dependabot.yml'), *sorted(pathlib.Path('.github/workflows').glob('*.yml'))]]"
 
       - name: Run deterministic verification suite
-        run: python scripts/verify/run_all.py
+        run: python scripts/verify/run_all.py --strict-tools

@@ -4,5 +4,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-  # Bổ sung ecosystem "pip" khi đã tạo pyproject.toml ở gốc repo.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
   # Bổ sung ecosystem "npm" (directory: "/apps/frontend") khi đã tạo apps/frontend/package.json.
