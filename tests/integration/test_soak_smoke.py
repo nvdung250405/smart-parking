@@ -29,6 +29,7 @@ def test_run_soak_benchmark_smoke_and_clean_shutdown(tmp_path: Path) -> None:
     assert report["metrics"]["sample_count"] >= 1
     assert report["metrics"]["mjpeg_enabled"] is True
     assert report["metrics"]["backend_final_rss_mb"] is not None
+    assert report["metrics"]["backend_final_rss_mb"] > 15.0
     assert report["metrics"]["max_wal_size_mb"] >= 0.0
 
     with samples_path.open("r", encoding="utf-8", newline="") as handle:

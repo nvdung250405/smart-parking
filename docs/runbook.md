@@ -76,11 +76,13 @@ $env:APP_MODEL_PATH = "D:\path\to\yolo.onnx"
 
 Chỉ bật khi thực sự cần chia sẻ trạng thái chỗ trống trên mạng nội bộ:
 
-1. Đặt khóa xác thực trong biến môi trường trước khi khởi chạy `backend/`:
+1. Đặt khóa xác thực, host lắng nghe và danh sách `Host` LAN hợp lệ trong biến môi trường trước khi khởi chạy `backend/`:
    ```powershell
    $env:APP_EXTERNAL_API_KEY = "<chuoi-ngau-nhien-toi-thieu-32-ky-tu>"
    $env:APP_HOST = "0.0.0.0"   # Chỉ dùng khi truy vấn từ thiết bị LAN
+   $env:APP_ALLOWED_HOSTS = "<ip-lan-cua-may-chu>"   # Ví dụ: 192.168.0.107
    ```
+   > **Bảo vệ DNS Rebinding (`NFR-06`):** Bắt buộc khai báo tường minh IP/hostname LAN trong `APP_ALLOWED_HOSTS` (phân tách bằng dấu phẩy); tuyệt đối **không** dùng wildcard `*`.
 2. Bật `lan_readonly_enabled = true` trong màn hình **Camera & System Health** (hoặc `PATCH /api/v1/system/settings`).
 3. Ứng dụng ngoài chỉ được gọi 3 endpoint chỉ đọc `FR-05` kèm header `X-API-Key`; mọi thao tác ghi hoặc đường dẫn UI từ IP ngoài `127.0.0.1` đều bị từ chối (`403`).
 

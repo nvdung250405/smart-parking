@@ -15,6 +15,7 @@ from scripts.benchmark.soak_test import (
     compute_percentile,
     evaluate_soak_thresholds,
     get_pid_rss_mb,
+    resolve_real_process_pid,
 )
 from tests._helpers import REPO_ROOT
 from training.eval_nfr import (
@@ -268,6 +269,7 @@ def test_compute_percentile_and_soak_threshold_checks() -> None:
 
 
 def test_get_pid_rss_mb_reports_current_process_and_rejects_invalid_pid() -> None:
+    assert resolve_real_process_pid(os.getpid()) > 0
     rss_mb = get_pid_rss_mb(os.getpid())
     assert rss_mb is not None
     assert rss_mb > 0.0
@@ -284,5 +286,7 @@ def test_rtsp_harness_yaml_configs_are_valid_and_external_only() -> None:
     assert "127.0.0.1:8554:8554" in compose["services"]["mediamtx"]["ports"]
 
     assert isinstance(mediamtx, dict)
+    assert "protocols" in mediamtx
+    assert "rtspTransports" not in mediamtx
     assert set(mediamtx["paths"]) == {"cam1", "cam2"}
     assert mediamtx["authMethod"] == "internal"
