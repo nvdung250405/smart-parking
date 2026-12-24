@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import json
 import math
 import os
@@ -31,10 +32,13 @@ _SAMPLE_FIELDNAMES = (
     "worker_status",
     "worker_pid",
     "worker_rss_mb",
+    "backend_rss_mb",
+    "wal_size_mb",
     "execution_provider",
     "avg_fps",
     "api_latency_ms",
 )
+_PROCESS_QUERY_LIMITED_AND_VM_READ = 0x1010
 _READ_ENDPOINTS = (
     "/api/v1/lots/default-lot/summary",
     "/api/v1/system/health",
@@ -107,15 +111,103 @@ def evaluate_soak_thresholds(
     else:
         avg_fps_ok = True
 
-    passed = all((ram_growth_ok, zero_crashes_ok, api_p95_ok, sse_p95_ok, avg_fps_ok))
+    raw_backend_ram = metrics.get("backend_ram_growth_pct")
+    if raw_backend_ram is not None:
+        backend_ram_growth_ok = (
+            math.isfinite(float(raw_backend_ram))
+            and float(raw_backend_ram) < RAM_GROWTH_LIMIT_PCT
+        )
+    else:
+        backend_ram_growth_ok = True
+
+    passed = all(
+        (
+            ram_growth_ok,
+            backend_ram_growth_ok,
+            zero_crashes_ok,
+            api_p95_ok,
+            sse_p95_ok,
+            avg_fps_ok,
+        )
+    )
     return {
         "ram_growth_ok": ram_growth_ok,
+        "backend_ram_growth_ok": backend_ram_growth_ok,
         "zero_crashes_ok": zero_crashes_ok,
         "api_p95_ok": api_p95_ok,
         "sse_p95_ok": sse_p95_ok,
         "avg_fps_ok": avg_fps_ok,
         "passed": passed,
     }
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def get_pid_rss_mb(pid: int) -> float | None:
+    """Return resident set size in MiB for ``pid`` using stdlib only, or ``None``."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ProcessMemoryCounters),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_AND_VM_READ, False, pid)
+        if not handle:
+            return None
+        try:
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+            if not ok:
+                return None
+            return float(counters.WorkingSetSize) / (1024.0 * 1024.0)
+        finally:
+            kernel32.CloseHandle(handle)
+
+    status_path = Path(f"/proc/{pid}/status")
+    try:
+        for line in status_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return float(parts[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
+def _get_wal_size_mb(db_path: Path) -> float:
+    wal_path = Path(f"{db_path}-wal")
+    try:
+        return round(wal_path.stat().st_size / (1024.0 * 1024.0), 3)
+    except OSError:
+        return 0.0
 
 
 def _find_free_port() -> int:
@@ -285,6 +377,44 @@ def _sse_listener(
                 stop_event.wait(0.5)
 
 
+def _mjpeg_listener(
+    *,
+    base_url: str,
+    camera_id: str,
+    cookies: dict[str, str],
+    stop_event: threading.Event,
+    frame_counter: list[int],
+    lock: threading.Lock,
+) -> None:
+    timeout = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0)
+    boundary = b"--frame"
+    stream_path = f"/api/v1/cameras/{camera_id}/stream"
+
+    with httpx.Client(base_url=base_url, cookies=cookies, timeout=timeout) as client:
+        while not stop_event.is_set():
+            tail = b""
+            try:
+                with client.stream("GET", stream_path) as resp:
+                    if resp.status_code != 200:
+                        stop_event.wait(0.5)
+                        continue
+                    for chunk in resp.iter_bytes(chunk_size=16384):
+                        if stop_event.is_set():
+                            return
+                        if not chunk:
+                            continue
+                        buf = tail + chunk
+                        count = buf.count(boundary)
+                        if count:
+                            with lock:
+                                frame_counter[0] += count
+                        tail = buf[-(len(boundary) - 1) :]
+            except httpx.HTTPError:
+                if stop_event.is_set():
+                    return
+                stop_event.wait(0.5)
+
+
 def _shutdown_process(
     proc: subprocess.Popen[bytes] | None,
     base_url: str,
@@ -346,6 +476,7 @@ def run_soak_benchmark(
     model_path: Path | None = None,
     sample_interval_sec: float = 5.0,
     out_dir: Path | None = None,
+    with_mjpeg: bool = False,
 ) -> dict[str, Any]:
     """Run the soak and P95 latency benchmark against an isolated backend process."""
     if duration_sec <= 0:
@@ -371,8 +502,11 @@ def run_soak_benchmark(
     api_latencies_ms: list[float] = []
     sse_latencies_sec: list[float] = []
     sse_lock = threading.Lock()
+    mjpeg_frame_counter = [0]
+    mjpeg_lock = threading.Lock()
     stop_event = threading.Event()
     sse_thread: threading.Thread | None = None
+    mjpeg_threads: list[threading.Thread] = []
     proc: subprocess.Popen[bytes] | None = None
     log_handle: Any = None
     crash_count = 0
@@ -432,7 +566,7 @@ def run_soak_benchmark(
                     )
                 cookies = {k: v for k, v in client.cookies.items()}
                 origin_headers = {"Origin": base_url}
-                _seed_cameras_and_zones(client, origin_headers, video_paths)
+                camera_ids = _seed_cameras_and_zones(client, origin_headers, video_paths)
 
                 sse_thread = threading.Thread(
                     target=_sse_listener,
@@ -447,6 +581,24 @@ def run_soak_benchmark(
                     daemon=True,
                 )
                 sse_thread.start()
+
+                if with_mjpeg:
+                    for cam_id in camera_ids:
+                        thread = threading.Thread(
+                            target=_mjpeg_listener,
+                            kwargs={
+                                "base_url": base_url,
+                                "camera_id": cam_id,
+                                "cookies": cookies,
+                                "stop_event": stop_event,
+                                "frame_counter": mjpeg_frame_counter,
+                                "lock": mjpeg_lock,
+                            },
+                            name=f"soak-mjpeg-{cam_id}",
+                            daemon=True,
+                        )
+                        thread.start()
+                        mjpeg_threads.append(thread)
 
                 start_mono = time.monotonic()
                 deadline_mono = start_mono + duration_sec
@@ -479,6 +631,8 @@ def run_soak_benchmark(
                     worker_status = str(health_payload.get("worker_status", "UNKNOWN"))
                     worker_pid = health_payload.get("worker_pid")
                     worker_rss_mb = health_payload.get("worker_rss_mb")
+                    backend_rss_mb = get_pid_rss_mb(proc.pid) if proc.poll() is None else None
+                    wal_size_mb = _get_wal_size_mb(db_path)
                     execution_provider = str(health_payload.get("execution_provider", "NONE"))
                     cam_items = health_payload.get("cameras") or []
                     avg_fps = (
@@ -513,6 +667,12 @@ def run_soak_benchmark(
                                 if worker_rss_mb is not None
                                 else None
                             ),
+                            "backend_rss_mb": (
+                                round(float(backend_rss_mb), 3)
+                                if backend_rss_mb is not None
+                                else None
+                            ),
+                            "wal_size_mb": wal_size_mb,
                             "execution_provider": execution_provider,
                             "avg_fps": round(avg_fps, 3),
                             "api_latency_ms": round(mean_tick_ms, 3),
@@ -528,11 +688,16 @@ def run_soak_benchmark(
             _shutdown_process(proc, base_url, shutdown_token)
             if sse_thread is not None and sse_thread.is_alive():
                 sse_thread.join(timeout=3.0)
+            for thread in mjpeg_threads:
+                if thread.is_alive():
+                    thread.join(timeout=3.0)
             if log_handle is not None:
                 log_handle.close()
 
     with sse_lock:
         recorded_sse = list(sse_latencies_sec)
+    with mjpeg_lock:
+        mjpeg_frames_received = mjpeg_frame_counter[0]
 
     all_rss = [
         float(sample["worker_rss_mb"])
@@ -555,6 +720,35 @@ def run_soak_benchmark(
         else 0.0
     )
 
+    all_backend_rss = [
+        float(sample["backend_rss_mb"])
+        for sample in samples
+        if sample["backend_rss_mb"] is not None
+    ]
+    post_warmup_backend_rss = [
+        float(sample["backend_rss_mb"])
+        for sample in samples
+        if not sample["in_warmup"] and sample["backend_rss_mb"] is not None
+    ]
+    backend_baseline_rss_mb = (
+        post_warmup_backend_rss[0]
+        if post_warmup_backend_rss
+        else (all_backend_rss[0] if all_backend_rss else None)
+    )
+    backend_final_rss_mb = all_backend_rss[-1] if all_backend_rss else None
+    backend_max_rss_mb = max(all_backend_rss) if all_backend_rss else None
+    backend_ram_growth_pct = (
+        ((backend_final_rss_mb - backend_baseline_rss_mb) / backend_baseline_rss_mb) * 100.0
+        if (
+            backend_baseline_rss_mb is not None
+            and backend_final_rss_mb is not None
+            and backend_baseline_rss_mb > 0.0
+        )
+        else 0.0
+    )
+    wal_sizes = [float(sample["wal_size_mb"]) for sample in samples]
+    max_wal_size_mb = max(wal_sizes) if wal_sizes else 0.0
+
     post_warmup_fps = [float(sample["avg_fps"]) for sample in samples if not sample["in_warmup"]]
     all_fps = [float(sample["avg_fps"]) for sample in samples]
     fps_source = post_warmup_fps if post_warmup_fps else all_fps
@@ -574,6 +768,19 @@ def run_soak_benchmark(
         "final_rss_mb": round(final_rss_mb, 3) if final_rss_mb is not None else None,
         "max_rss_mb": round(max_rss_mb, 3) if max_rss_mb is not None else None,
         "ram_growth_pct": round(ram_growth_pct, 3),
+        "backend_baseline_rss_mb": (
+            round(backend_baseline_rss_mb, 3) if backend_baseline_rss_mb is not None else None
+        ),
+        "backend_final_rss_mb": (
+            round(backend_final_rss_mb, 3) if backend_final_rss_mb is not None else None
+        ),
+        "backend_max_rss_mb": (
+            round(backend_max_rss_mb, 3) if backend_max_rss_mb is not None else None
+        ),
+        "backend_ram_growth_pct": round(backend_ram_growth_pct, 3),
+        "max_wal_size_mb": round(max_wal_size_mb, 3),
+        "mjpeg_enabled": with_mjpeg,
+        "mjpeg_frames_received": mjpeg_frames_received,
         "api_p95_ms": round(api_p95_ms, 3),
         "sse_p95_sec": round(sse_p95_sec, 3) if sse_p95_sec is not None else None,
         "sse_event_count": len(recorded_sse),
@@ -602,6 +809,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--sample-interval-sec", type=float, default=5.0)
     parser.add_argument("--out-dir", type=str, default=None)
+    parser.add_argument("--with-mjpeg", action="store_true")
     args = parser.parse_args(argv)
 
     report = run_soak_benchmark(
@@ -612,6 +820,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_path=Path(args.model) if args.model else None,
         sample_interval_sec=args.sample_interval_sec,
         out_dir=Path(args.out_dir) if args.out_dir else None,
+        with_mjpeg=args.with_mjpeg,
     )
     print(json.dumps(report, indent=2))
     return 0 if report["thresholds"]["passed"] else 1
