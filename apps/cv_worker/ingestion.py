@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -21,6 +22,8 @@ LOGGER = logging.getLogger("smart_parking.cv_worker.ingestion")
 _RTSP_CREDENTIAL_PATTERN = re.compile(r"(?i)(rtsps?://[^:/?#\s]+):([^\s/?]+)@")
 _SIGNAL_QUEUE_MAXLEN = 64
 _STOP_POLL_SLICE_SEC = 0.05
+_RTSP_OPEN_TIMEOUT_MS = 5000
+_RTSP_READ_TIMEOUT_MS = 5000
 
 
 def mask_rtsp_uri(text: str) -> str:
@@ -197,6 +200,32 @@ class CameraStreamReader:
     def _open_capture(self) -> Any:
         if self._capture_factory is not None:
             return self._capture_factory(self._source_uri)
+        if self.source_type == "RTSP":
+            os.environ.setdefault(
+                "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+                "rtsp_transport;tcp|stimeout;5000000|rw_timeout;5000000",
+            )
+            params: list[int] = []
+            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC") and hasattr(
+                cv2, "CAP_PROP_READ_TIMEOUT_MSEC"
+            ):
+                params = [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+                    _RTSP_OPEN_TIMEOUT_MS,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+                    _RTSP_READ_TIMEOUT_MS,
+                ]
+            ffmpeg_backend = getattr(cv2, "CAP_FFMPEG", None)
+            if ffmpeg_backend is not None and params:
+                try:
+                    return cv2.VideoCapture(self._source_uri, ffmpeg_backend, params)
+                except TypeError:
+                    pass
+            if ffmpeg_backend is not None:
+                try:
+                    return cv2.VideoCapture(self._source_uri, ffmpeg_backend)
+                except TypeError:
+                    pass
         return cv2.VideoCapture(self._source_uri)
 
     def _record_error(self, error_code: str, raw_message: str) -> None:

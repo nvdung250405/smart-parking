@@ -128,7 +128,11 @@ class WorkerSupervisor:
 
     def _build_worker_env(self, worker_id: str) -> dict[str, str]:
         env = dict(os.environ)
-        env["APP_BACKEND_URL"] = f"http://{self._settings.host}:{self._settings.port}"
+        raw_host = self._settings.host.strip().lower()
+        worker_backend_host = (
+            "127.0.0.1" if raw_host in ("0.0.0.0", "::", "[::]", "") else self._settings.host
+        )
+        env["APP_BACKEND_URL"] = f"http://{worker_backend_host}:{self._settings.port}"
         env["APP_WORKER_TOKEN"] = self._settings.worker_token
         env["APP_WORKER_ID"] = worker_id
         env["APP_PARENT_PID"] = str(os.getpid())

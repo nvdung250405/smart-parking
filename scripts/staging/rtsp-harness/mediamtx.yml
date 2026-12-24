@@ -5,7 +5,7 @@ logLevel: info
 
 rtsp: true
 rtspAddress: :8554
-rtspTransports: [tcp, udp]
+protocols: [tcp, udp]
 
 rtmp: false
 hls: false

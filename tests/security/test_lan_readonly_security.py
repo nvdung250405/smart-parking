@@ -163,3 +163,40 @@ def test_loopback_vs_lan_readonly_matrix(tmp_path: Path) -> None:
         assert local_client.get("/api/v1/lots/default-lot/summary").status_code == 200
         assert local_client.get("/api/v1/lots/default-lot/slots").status_code == 200
         assert local_client.get(f"/api/v1/cameras/{cam_id}/slots").status_code == 200
+
+
+def test_app_allowed_hosts_and_worker_loopback_url_when_binding_all_interfaces(
+    tmp_path: Path,
+) -> None:
+    import logging
+
+    from apps.backend.core.db import DatabaseManager
+    from apps.backend.core.event_bus import EventBus
+    from apps.backend.core.frame_buffer import FrameBuffer
+    from apps.backend.core.supervisor import WorkerSupervisor
+
+    settings = AppSettings.from_env(
+        {
+            "APP_HOST": "0.0.0.0",
+            "APP_PORT": "8000",
+            "APP_ALLOWED_HOSTS": "192.168.0.107, *",
+            "APP_DB_PATH": str(tmp_path / "lan_env.db"),
+        }
+    )
+    allowed = settings.allowed_hosts
+    assert "192.168.0.107" in allowed
+    assert "192.168.0.107:8000" in allowed
+    assert "127.0.0.1:8000" in allowed
+    assert "*" not in allowed
+    assert "0.0.0.0" not in allowed
+    assert "0.0.0.0:8000" not in allowed
+
+    supervisor = WorkerSupervisor(
+        db=DatabaseManager(settings.db_path),
+        settings=settings,
+        frame_buffer=FrameBuffer(),
+        event_bus=EventBus(),
+        logger=logging.getLogger("test.lan_supervisor"),
+    )
+    worker_env = supervisor._build_worker_env("wrk-lan-test")
+    assert worker_env["APP_BACKEND_URL"] == "http://127.0.0.1:8000"

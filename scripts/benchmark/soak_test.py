@@ -39,6 +39,8 @@ _SAMPLE_FIELDNAMES = (
     "api_latency_ms",
 )
 _PROCESS_QUERY_LIMITED_AND_VM_READ = 0x1010
+_TH32CS_SNAPPROCESS = 0x00000002
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _READ_ENDPOINTS = (
     "/api/v1/lots/default-lot/summary",
     "/api/v1/system/health",
@@ -154,6 +156,76 @@ class _ProcessMemoryCounters(ctypes.Structure):
         ("PagefileUsage", ctypes.c_size_t),
         ("PeakPagefileUsage", ctypes.c_size_t),
     ]
+
+
+class _ProcessEntry32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_ulong),
+        ("cntUsage", ctypes.c_ulong),
+        ("th32ProcessID", ctypes.c_ulong),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.c_ulong),
+        ("cntThreads", ctypes.c_ulong),
+        ("th32ParentProcessID", ctypes.c_ulong),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.c_ulong),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def resolve_real_process_pid(
+    pid: int,
+    *,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> int:
+    """Resolve the real child interpreter PID spawned by a Windows venv stub launcher."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return pid
+    if sys.platform != "win32":
+        return pid
+
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == _INVALID_HANDLE_VALUE:
+        return pid
+
+    try:
+        entry = _ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(_ProcessEntry32W)
+        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            return pid
+
+        candidates: list[tuple[int, str]] = []
+        while True:
+            child_pid = int(entry.th32ProcessID)
+            if (
+                int(entry.th32ParentProcessID) == pid
+                and child_pid != pid
+                and child_pid not in exclude_pids
+            ):
+                candidates.append((child_pid, str(entry.szExeFile).lower()))
+            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                break
+
+        if not candidates:
+            return pid
+        for child_pid, exe_name in candidates:
+            if exe_name.startswith("python"):
+                return child_pid
+        return candidates[0][0]
+    finally:
+        kernel32.CloseHandle(snapshot)
 
 
 def get_pid_rss_mb(pid: int) -> float | None:
@@ -631,7 +703,19 @@ def run_soak_benchmark(
                     worker_status = str(health_payload.get("worker_status", "UNKNOWN"))
                     worker_pid = health_payload.get("worker_pid")
                     worker_rss_mb = health_payload.get("worker_rss_mb")
-                    backend_rss_mb = get_pid_rss_mb(proc.pid) if proc.poll() is None else None
+                    exclude_pids = (
+                        frozenset({int(worker_pid)})
+                        if isinstance(worker_pid, int) and not isinstance(worker_pid, bool)
+                        else frozenset()
+                    )
+                    if proc.poll() is None:
+                        real_backend_pid = resolve_real_process_pid(
+                            proc.pid,
+                            exclude_pids=exclude_pids,
+                        )
+                        backend_rss_mb = get_pid_rss_mb(real_backend_pid)
+                    else:
+                        backend_rss_mb = None
                     wal_size_mb = _get_wal_size_mb(db_path)
                     execution_provider = str(health_payload.get("execution_provider", "NONE"))
                     cam_items = health_payload.get("cameras") or []

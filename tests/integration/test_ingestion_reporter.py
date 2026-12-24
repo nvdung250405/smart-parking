@@ -299,3 +299,34 @@ def test_worker_reporter_contract_against_backend_asgi(tmp_path: Path) -> None:
     finally:
         reporter.close()
         close_logging_handlers(app.state.logger)
+
+
+def test_camera_stream_reader_rtsp_unreachable_fails_fast_without_30s_hang() -> None:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        unused_port = int(sock.getsockname()[1])
+
+    reader = CameraStreamReader(
+        camera_id="cam-rtsp-fast-fail",
+        source_type="RTSP",
+        source_uri=f"rtsp://testuser:secretpw@127.0.0.1:{unused_port}/cam1",
+        loop_enabled=False,
+        backoff_schedule_sec=(1.0,),
+    )
+    start = time.monotonic()
+    reader.start()
+    try:
+        assert _wait_until(lambda: reader.last_error is not None, timeout_sec=10.0)
+        elapsed = time.monotonic() - start
+        assert elapsed < 10.0
+        signals = reader.buffer.drain_signals()
+        errors = [sig for sig in signals if sig.kind == "STREAM_ERROR"]
+        assert errors
+        assert errors[0].error_code == "STREAM_OPEN_FAILED"
+        assert "secretpw" not in errors[0].message
+        assert "***" in errors[0].message
+    finally:
+        reader.stop(timeout_sec=6.0)
+    assert not reader.is_alive()

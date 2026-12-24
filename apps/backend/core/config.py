@@ -16,6 +16,7 @@ ENV_APP_DB_PATH = "APP_DB_PATH"
 ENV_APP_EXTERNAL_API_KEY = "APP_EXTERNAL_API_KEY"
 ENV_APP_WORKER_TOKEN = "APP_WORKER_TOKEN"
 ENV_APP_WORKER_SPAWN_ENABLED = "APP_WORKER_SPAWN_ENABLED"
+ENV_APP_ALLOWED_HOSTS = "APP_ALLOWED_HOSTS"
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "parking.db"
@@ -23,6 +24,13 @@ DEFAULT_SCHEMA_PATH = REPO_ROOT / "docs" / "contracts" / "schema.sql"
 DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "apps" / "frontend" / "dist"
 
 _LOOPBACK_HOST_BASES = ("127.0.0.1", "localhost", "[::1]")
+_WILDCARD_BIND_HOSTS = frozenset({"*", "0.0.0.0", "::", "[::]"})
+
+
+def _has_explicit_port(host: str) -> bool:
+    if host.startswith("["):
+        return "]:" in host
+    return ":" in host
 
 
 def _format_host_for_header(host: str) -> str:
@@ -64,14 +72,18 @@ class AppSettings:
             hosts.add(f"{base}:{self.port}")
 
         formatted_host = _format_host_for_header(self.host)
-        if formatted_host and formatted_host != "*":
+        if formatted_host and formatted_host not in _WILDCARD_BIND_HOSTS:
             hosts.add(formatted_host)
-            hosts.add(f"{formatted_host}:{self.port}")
+            if not _has_explicit_port(formatted_host):
+                hosts.add(f"{formatted_host}:{self.port}")
 
         for extra in self.extra_allowed_hosts:
             candidate = extra.strip().lower()
-            if candidate and candidate != "*":
-                hosts.add(candidate)
+            if not candidate or "*" in candidate:
+                continue
+            hosts.add(candidate)
+            if not _has_explicit_port(candidate):
+                hosts.add(f"{candidate}:{self.port}")
 
         return frozenset(hosts)
 
@@ -116,6 +128,13 @@ class AppSettings:
         else:
             worker_spawn_enabled = True
 
+        raw_allowed = source.get(ENV_APP_ALLOWED_HOSTS, "")
+        merged_extra_hosts: set[str] = set()
+        for entry in (*raw_allowed.split(","), *extra_allowed_hosts):
+            candidate = entry.strip().lower()
+            if candidate and "*" not in candidate:
+                merged_extra_hosts.add(candidate)
+
         return cls(
             host=host,
             port=port,
@@ -125,5 +144,5 @@ class AppSettings:
             external_api_key=external_api_key,
             worker_token=worker_token,
             worker_spawn_enabled=worker_spawn_enabled,
-            extra_allowed_hosts=frozenset(extra_allowed_hosts),
+            extra_allowed_hosts=frozenset(merged_extra_hosts),
         )
