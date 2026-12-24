@@ -1,11 +1,624 @@
-"""Isolated CV worker runner stub."""
+"""Isolated single-process CV worker coordinator with parent-PID guard."""
 
 from __future__ import annotations
 
+import ctypes
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import numpy as np
+
+from .detector import ExecutionProviderName, NullDetector, ObjectDetector, OnnxYoloDetector
+from .ingestion import CameraStreamReader, mask_rtsp_uri
+from .privacy import build_anonymized_snapshot_payload, encode_jpeg_bounded
+from .reporter import WorkerReporter
+from .spatial import validate_normalized_polygon
+from .state_engine import (
+    CameraStateEngine,
+    EngineSettings,
+    EngineStepResult,
+    ZoneDefinition,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOGGER = logging.getLogger("smart_parking.cv_worker")
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_STARTUP_BACKOFF_SEC = (0.2, 0.5, 1.0, 2.0)
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp rounded to whole seconds with trailing 'Z'."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_process_alive(pid: int) -> bool:
+    """Return True iff the given OS process ID is currently running."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD(0)
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            return bool(ok) and int(exit_code.value) == _STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def get_process_rss_mb() -> float:
+    """Return resident set size (RSS) of the current worker process in MiB."""
+    try:
+        if sys.platform == "win32":
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(_ProcessMemoryCounters),
+                wintypes.DWORD,
+            ]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+            handle = kernel32.GetCurrentProcess()
+            if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return round(counters.WorkingSetSize / (1024 * 1024), 3)
+            return 0.0
+
+        status_path = Path("/proc/self/status")
+        if status_path.is_file():
+            for line in status_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return round(float(parts[1]) / 1024.0, 3)
+
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+        return round(float(usage) / divisor, 3)
+    except Exception:
+        return 0.0
+
+
+def _new_event_id(prefix: str = "evt") -> str:
+    return f"{prefix}-{uuid4().hex[:12]}"
+
+
+def _build_engine_settings(raw: dict[str, Any]) -> EngineSettings:
+    return EngineSettings(
+        debounce_occupied_sec=float(raw["debounce_occupied_sec"]),
+        debounce_empty_sec=float(raw["debounce_empty_sec"]),
+        grace_period_sec=float(raw["grace_period_sec"]),
+        default_violation_threshold_sec=int(raw["default_violation_threshold_sec"]),
+        camera_offline_timeout_sec=float(raw["camera_offline_timeout_sec"]),
+        bottom_band_ratio=float(raw["bottom_band_ratio"]),
+    )
+
+
+def _build_zone_definitions(raw_zones: list[dict[str, Any]]) -> list[ZoneDefinition]:
+    zones: list[ZoneDefinition] = []
+    for item in raw_zones:
+        zones.append(
+            ZoneDefinition(
+                zone_id=str(item["zone_id"]),
+                label=str(item["label"]),
+                zone_type=item["zone_type"],
+                polygon=validate_normalized_polygon(item["polygon"]),
+                violation_threshold_sec=item["violation_threshold_sec"],
+            )
+        )
+    return zones
+
+
+def _step_result_to_events(
+    result: EngineStepResult,
+    *,
+    now_utc: str,
+    frame_bgr: np.ndarray | None = None,
+    vehicles: tuple[Any, ...] = (),
+    persons: tuple[Any, ...] = (),
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    if result.slot_transitions:
+        events.append(
+            {
+                "event_id": _new_event_id("slt"),
+                "event_type": "SLOT_STATES_SYNC",
+                "occurred_at": now_utc,
+                "slots": [
+                    {
+                        "zone_id": item.zone_id,
+                        "status": item.status,
+                        "confidence": item.confidence,
+                        "updated_at": item.updated_at,
+                    }
+                    for item in result.slot_transitions
+                ],
+            }
+        )
+
+    for opened in result.violations_opened:
+        if frame_bgr is None:
+            continue
+        snapshot_id = f"snp-{uuid4().hex[:12]}"
+        snapshot = build_anonymized_snapshot_payload(
+            frame_bgr=frame_bgr,
+            vehicles=vehicles,
+            persons=persons,
+            snapshot_id=snapshot_id,
+            captured_at=now_utc,
+        )
+        events.append(
+            {
+                "event_id": _new_event_id("vio"),
+                "event_type": "VIOLATION_OPENED",
+                "occurred_at": now_utc,
+                "violation_id": opened.violation_id,
+                "zone_id": opened.zone_id,
+                "started_at": opened.started_at,
+                "detected_at": opened.detected_at,
+                "duration_sec": opened.duration_sec,
+                "snapshot": snapshot,
+            }
+        )
+
+    for updated in result.violations_updated:
+        events.append(
+            {
+                "event_id": _new_event_id("upd"),
+                "event_type": "VIOLATION_UPDATED",
+                "occurred_at": updated.occurred_at,
+                "violation_id": updated.violation_id,
+                "zone_id": updated.zone_id,
+                "duration_sec": updated.duration_sec,
+            }
+        )
+
+    for ended in result.violations_ended:
+        events.append(
+            {
+                "event_id": _new_event_id("end"),
+                "event_type": "VIOLATION_ENDED",
+                "occurred_at": ended.occurred_at,
+                "violation_id": ended.violation_id,
+                "zone_id": ended.zone_id,
+                "ended_at": ended.ended_at,
+                "termination_reason": ended.termination_reason,
+                "duration_sec": ended.duration_sec,
+            }
+        )
+
+    return events
+
+
+@dataclass
+class _CameraPipelineState:
+    camera_id: str
+    source_type: str
+    source_uri: str
+    loop_enabled: bool
+    reader: CameraStreamReader
+    engine: CameraStateEngine
+    sequence_no: int = 0
+    connectivity: str = "OFFLINE"
+    stream_needed: bool = False
+    last_frame_at: str | None = None
+    last_heartbeat_mono: float = 0.0
+    last_processed_mono: float | None = None
+    fps: float = 0.0
+    inference_ms: float = 0.0
+    pending_events: list[dict[str, Any]] = field(default_factory=list)
+
+
+ReaderFactory = Callable[..., CameraStreamReader]
+
+
+class CVWorkerApp:
+    """Single-process coordinator sharing one detector session across active cameras."""
+
+    def __init__(
+        self,
+        *,
+        reporter: WorkerReporter,
+        detector: ObjectDetector,
+        parent_pid: int | None = None,
+        heartbeat_interval_sec: float = 2.0,
+        poll_interval_sec: float = 0.05,
+        reader_factory: ReaderFactory | None = None,
+    ) -> None:
+        self._reporter = reporter
+        self._detector = detector
+        self._parent_pid = parent_pid
+        self._heartbeat_interval_sec = max(0.1, heartbeat_interval_sec)
+        self._poll_interval_sec = max(0.005, poll_interval_sec)
+        self._reader_factory = reader_factory or CameraStreamReader
+        self._stop_event = threading.Event()
+        self._config_version: int = 0
+        self._settings = EngineSettings()
+        self._pipelines: dict[str, _CameraPipelineState] = {}
+
+    @property
+    def stop_event(self) -> threading.Event:
+        return self._stop_event
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def _create_reader(self, cam: dict[str, Any]) -> CameraStreamReader:
+        return self._reader_factory(
+            camera_id=str(cam["camera_id"]),
+            source_type=cam["source_type"],
+            source_uri=str(cam["source_uri"]),
+            loop_enabled=bool(cam["loop_enabled"]),
+            stop_event=self._stop_event,
+        )
+
+    def sync_config(self, now_mono: float | None = None, now_utc: str | None = None) -> None:
+        """Fetch latest backend config and reconcile active camera readers and engines."""
+        current_mono = time.monotonic() if now_mono is None else now_mono
+        current_utc = utc_now_iso() if now_utc is None else now_utc
+        config = self._reporter.fetch_config()
+        self._config_version = int(config["config_version"])
+        self._settings = _build_engine_settings(config["settings"])
+
+        enabled_cameras: dict[str, dict[str, Any]] = {
+            str(cam["camera_id"]): cam
+            for cam in config.get("cameras", [])
+            if bool(cam.get("enabled", False))
+        }
+
+        for cam_id in list(self._pipelines.keys()):
+            if cam_id not in enabled_cameras:
+                pipeline = self._pipelines.pop(cam_id)
+                pipeline.reader.stop()
+
+        for cam_id, cam in enabled_cameras.items():
+            zones = _build_zone_definitions(cam.get("zones", []))
+            source_type = str(cam["source_type"])
+            source_uri = str(cam["source_uri"])
+            loop_enabled = bool(cam["loop_enabled"])
+
+            existing = self._pipelines.get(cam_id)
+            if existing is None:
+                reader = self._create_reader(cam)
+                reader.start()
+                engine = CameraStateEngine(
+                    camera_id=cam_id,
+                    settings=self._settings,
+                    zones=zones,
+                    violation_id_factory=lambda: f"vio-{uuid4().hex[:12]}",
+                )
+                self._pipelines[cam_id] = _CameraPipelineState(
+                    camera_id=cam_id,
+                    source_type=source_type,
+                    source_uri=source_uri,
+                    loop_enabled=loop_enabled,
+                    reader=reader,
+                    engine=engine,
+                    last_heartbeat_mono=current_mono - self._heartbeat_interval_sec,
+                )
+                continue
+
+            if (
+                existing.source_type != source_type
+                or existing.source_uri != source_uri
+                or existing.loop_enabled != loop_enabled
+            ):
+                existing.reader.stop()
+                new_reader = self._create_reader(cam)
+                new_reader.start()
+                existing.reader = new_reader
+                existing.source_type = source_type
+                existing.source_uri = source_uri
+                existing.loop_enabled = loop_enabled
+
+            update_result = existing.engine.update_config(
+                self._settings,
+                zones,
+                current_mono,
+                current_utc,
+            )
+            if update_result.violations_ended or update_result.slot_transitions:
+                existing.pending_events.extend(
+                    _step_result_to_events(update_result, now_utc=current_utc)
+                )
+
+    def _build_metrics(self, pipeline: _CameraPipelineState) -> dict[str, Any]:
+        provider: ExecutionProviderName = self._detector.provider
+        return {
+            "fps": round(max(0.0, pipeline.fps), 3),
+            "inference_ms": round(max(0.0, pipeline.inference_ms), 3),
+            "provider": provider,
+            "worker_rss_mb": get_process_rss_mb(),
+            "last_frame_at": pipeline.last_frame_at,
+        }
+
+    def process_once(self, now_mono: float | None = None, now_utc: str | None = None) -> bool:
+        """Process one iteration across active cameras; returns True if config changed."""
+        current_mono = time.monotonic() if now_mono is None else now_mono
+        current_utc = utc_now_iso() if now_utc is None else now_utc
+        config_changed = False
+
+        for pipeline in list(self._pipelines.values()):
+            events: list[dict[str, Any]] = list(pipeline.pending_events)
+            pipeline.pending_events.clear()
+            for sig in pipeline.reader.buffer.drain_signals():
+                if sig.kind == "EOF_LOOP_RESET":
+                    reset_result = pipeline.engine.handle_eof_loop_reset(
+                        current_mono,
+                        sig.occurred_at,
+                    )
+                    events.extend(_step_result_to_events(reset_result, now_utc=sig.occurred_at))
+                    events.append(
+                        {
+                            "event_id": _new_event_id("eof"),
+                            "event_type": "EOF_LOOP_RESET",
+                            "occurred_at": sig.occurred_at,
+                            "loop_count": int(sig.loop_count or 1),
+                            "message": mask_rtsp_uri(sig.message),
+                        }
+                    )
+                elif sig.kind == "STREAM_ERROR":
+                    events.append(
+                        {
+                            "event_id": _new_event_id("err"),
+                            "event_type": "STREAM_ERROR",
+                            "occurred_at": sig.occurred_at,
+                            "error_code": sig.error_code or "STREAM_READ_ERROR",
+                            "message": mask_rtsp_uri(sig.message),
+                        }
+                    )
+
+            captured = pipeline.reader.buffer.pop_latest()
+            if captured is not None:
+                if pipeline.connectivity != "ONLINE":
+                    prev_conn = pipeline.connectivity
+                    pipeline.connectivity = "ONLINE"
+                    events.append(
+                        {
+                            "event_id": _new_event_id("con"),
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": captured.captured_utc,
+                            "previous_connectivity": prev_conn,
+                            "new_connectivity": "ONLINE",
+                            "message": "Camera stream connected and delivering frames.",
+                        }
+                    )
+
+                pipeline.last_frame_at = captured.captured_utc
+                if pipeline.last_processed_mono is not None:
+                    dt = captured.captured_mono - pipeline.last_processed_mono
+                    if dt > 1e-4:
+                        inst_fps = 1.0 / dt
+                        if pipeline.fps <= 0.0:
+                            pipeline.fps = inst_fps
+                        else:
+                            pipeline.fps = 0.7 * pipeline.fps + 0.3 * inst_fps
+                pipeline.last_processed_mono = captured.captured_mono
+
+                detections = self._detector.detect(captured.frame_bgr)
+                pipeline.inference_ms = float(detections.inference_ms)
+                step_result = pipeline.engine.process_frame_detections(
+                    detections.vehicles,
+                    captured.captured_mono,
+                    captured.captured_utc,
+                )
+                events.extend(
+                    _step_result_to_events(
+                        step_result,
+                        now_utc=captured.captured_utc,
+                        frame_bgr=captured.frame_bgr,
+                        vehicles=detections.vehicles,
+                        persons=detections.persons,
+                    )
+                )
+
+                if pipeline.stream_needed:
+                    try:
+                        jpeg_bytes = encode_jpeg_bounded(captured.frame_bgr, max_height=720)
+                        self._reporter.upload_frame(pipeline.camera_id, jpeg_bytes)
+                    except Exception as exc:
+                        LOGGER.warning(
+                            "Failed to upload frame for camera_id=%s type=%s",
+                            pipeline.camera_id,
+                            type(exc).__name__,
+                        )
+            else:
+                offline_result = pipeline.engine.check_offline_timeout(current_mono, current_utc)
+                if offline_result is not None and pipeline.connectivity == "ONLINE":
+                    pipeline.connectivity = "OFFLINE"
+                    pipeline.fps = 0.0
+                    events.extend(_step_result_to_events(offline_result, now_utc=current_utc))
+                    events.append(
+                        {
+                            "event_id": _new_event_id("con"),
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": current_utc,
+                            "previous_connectivity": "ONLINE",
+                            "new_connectivity": "OFFLINE",
+                            "message": "Camera frame timeout exceeded; transitioned to OFFLINE.",
+                        }
+                    )
+
+            should_heartbeat = (
+                current_mono - pipeline.last_heartbeat_mono >= self._heartbeat_interval_sec
+            )
+            if events or should_heartbeat:
+                pipeline.sequence_no += 1
+                try:
+                    response = self._reporter.send_event_batch(
+                        camera_id=pipeline.camera_id,
+                        sequence_no=pipeline.sequence_no,
+                        sent_at=current_utc,
+                        metrics=self._build_metrics(pipeline),
+                        events=events,
+                    )
+                    pipeline.last_heartbeat_mono = current_mono
+                    pipeline.stream_needed = bool(response.get("stream_needed", False))
+                    resp_version = int(response.get("config_version", self._config_version))
+                    if resp_version != self._config_version:
+                        config_changed = True
+                except Exception as exc:
+                    LOGGER.warning(
+                        "Failed to send worker batch for camera_id=%s type=%s",
+                        pipeline.camera_id,
+                        type(exc).__name__,
+                    )
+
+        return config_changed
+
+    def run(self) -> int:
+        """Main worker loop with startup retry, parent-PID guard, and deterministic cleanup."""
+        try:
+            synced = False
+            backoff_idx = 0
+            while not self._stop_event.is_set():
+                if self._parent_pid is not None and not is_process_alive(self._parent_pid):
+                    LOGGER.info("Parent process pid=%d exited; stopping worker", self._parent_pid)
+                    self._stop_event.set()
+                    return 0
+                try:
+                    self.sync_config()
+                    synced = True
+                    break
+                except Exception as exc:
+                    delay = _STARTUP_BACKOFF_SEC[backoff_idx]
+                    backoff_idx = min(backoff_idx + 1, len(_STARTUP_BACKOFF_SEC) - 1)
+                    LOGGER.warning(
+                        "Initial sync_config failed type=%s; retrying in %.1fs",
+                        type(exc).__name__,
+                        delay,
+                    )
+                    self._stop_event.wait(delay)
+
+            if not synced:
+                return 0
+
+            while not self._stop_event.is_set():
+                if self._parent_pid is not None and not is_process_alive(self._parent_pid):
+                    LOGGER.info("Parent process pid=%d exited; stopping worker", self._parent_pid)
+                    self._stop_event.set()
+                    break
+
+                try:
+                    config_changed = self.process_once()
+                    if config_changed:
+                        self.sync_config()
+                except Exception as exc:
+                    LOGGER.warning("Worker iteration error type=%s", type(exc).__name__)
+
+                self._stop_event.wait(self._poll_interval_sec)
+            return 0
+        finally:
+            for pipeline in list(self._pipelines.values()):
+                pipeline.reader.stop()
+            self._pipelines.clear()
+            self._detector.close()
+            self._reporter.close()
+
+
+def _build_detector_from_env() -> ObjectDetector:
+    model_raw = os.environ.get("APP_MODEL_PATH", "").strip()
+    model_path = Path(model_raw) if model_raw else (REPO_ROOT / "models" / "yolo.onnx")
+    input_size_raw = os.environ.get("APP_WORKER_INPUT_SIZE", "640").strip()
+    try:
+        input_size = max(128, int(input_size_raw))
+    except ValueError:
+        input_size = 640
+
+    if model_path.is_file():
+        return OnnxYoloDetector(model_path=model_path, input_size=input_size)
+
+    LOGGER.warning("ONNX model file not found at %s; falling back to NullDetector", model_path)
+    return NullDetector(provider="CPU")
+
 
 def main() -> int:
-    """Entry point placeholder for the isolated CV worker process."""
-    return 0
+    """Entry point for the isolated CV worker process spawned by WorkerSupervisor."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)sZ %(levelname)s %(name)s %(message)s",
+    )
+    logging.Formatter.converter = time.gmtime
+
+    backend_url = os.environ.get("APP_BACKEND_URL", "http://127.0.0.1:8000").strip()
+    worker_token = os.environ.get("APP_WORKER_TOKEN", "").strip()
+    worker_id = os.environ.get("APP_WORKER_ID", f"wrk-{uuid4().hex[:8]}").strip()
+    parent_pid_raw = os.environ.get("APP_PARENT_PID", "").strip()
+    parent_pid = int(parent_pid_raw) if parent_pid_raw.isdigit() else None
+
+    if not worker_token:
+        LOGGER.error("APP_WORKER_TOKEN is required to start cv_worker")
+        return 1
+
+    reporter = WorkerReporter(
+        backend_url=backend_url,
+        worker_token=worker_token,
+        worker_id=worker_id,
+    )
+    detector = _build_detector_from_env()
+    app = CVWorkerApp(reporter=reporter, detector=detector, parent_pid=parent_pid)
+
+    def _handle_signal(_signum: int, _frame: Any) -> None:
+        app.stop()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_signal)
+
+    return app.run()
 
 
 if __name__ == "__main__":

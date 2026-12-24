@@ -1,0 +1,280 @@
+"""Unit tests for Sub-slice 4A detector and privacy modules."""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+import cv2
+import jsonschema
+import numpy as np
+import pytest
+
+from apps.cv_worker.detector import (
+    FrameDetections,
+    NullDetector,
+    decode_yolo_output,
+    letterbox_bgr,
+    nms_xyxy,
+    select_execution_providers,
+)
+from apps.cv_worker.privacy import (
+    MAX_SNAPSHOT_BASE64_LEN,
+    MAX_SNAPSHOT_BYTES,
+    anonymize_frame_in_memory,
+    build_anonymized_snapshot_payload,
+    compute_face_regions,
+    compute_plate_regions,
+    encode_jpeg_bounded,
+)
+from apps.cv_worker.spatial import NormalizedBBox, VehicleDetection
+
+_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[1] / "docs" / "contracts" / "cv-pipeline.schema.json"
+)
+_VALID_PROVIDERS = {"CUDA", "OPENVINO", "CPU"}
+
+
+def _make_checkerboard(height: int, width: int, cell: int = 2) -> np.ndarray:
+    yy, xx = np.indices((height, width))
+    pattern = (((yy // cell) + (xx // cell)) % 2) * 255
+    return np.repeat(pattern[:, :, np.newaxis].astype(np.uint8), 3, axis=2)
+
+
+def _laplacian_variance(image_bgr: np.ndarray) -> float:
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def test_select_execution_providers_priority_and_fallback() -> None:
+    providers, name = select_execution_providers(
+        ["CPUExecutionProvider", "OpenVINOExecutionProvider", "CUDAExecutionProvider"]
+    )
+    assert name == "CUDA"
+    assert providers == [
+        "CUDAExecutionProvider",
+        "OpenVINOExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+
+    providers, name = select_execution_providers(
+        ["CPUExecutionProvider", "OpenVINOExecutionProvider"]
+    )
+    assert name == "OPENVINO"
+    assert providers == ["OpenVINOExecutionProvider", "CPUExecutionProvider"]
+
+    providers, name = select_execution_providers(["CPUExecutionProvider"])
+    assert name == "CPU"
+    assert providers == ["CPUExecutionProvider"]
+
+    assert select_execution_providers([]) == (["CPUExecutionProvider"], "CPU")
+    assert select_execution_providers(["UnknownExecutionProvider"]) == (
+        ["CPUExecutionProvider"],
+        "CPU",
+    )
+
+    real_providers, real_name = select_execution_providers()
+    assert real_name in _VALID_PROVIDERS
+    assert "CPUExecutionProvider" in real_providers
+
+
+def test_letterbox_bgr_shape_dtype_range_and_padding() -> None:
+    frame = np.full((360, 640, 3), 255, dtype=np.uint8)
+    blob, scale, (pad_x, pad_y) = letterbox_bgr(frame, input_size=640)
+
+    assert blob.shape == (1, 3, 640, 640)
+    assert blob.dtype == np.float32
+    assert float(blob.min()) >= 0.0
+    assert float(blob.max()) <= 1.0
+    assert scale == pytest.approx(1.0)
+    assert (pad_x, pad_y) == pytest.approx((0.0, 140.0))
+    assert float(blob[0, 0, 0, 0]) == pytest.approx(114.0 / 255.0, abs=1e-4)
+    assert float(blob[0, 0, 320, 320]) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_nms_xyxy_empty_and_suppression() -> None:
+    assert nms_xyxy(np.empty((0, 4), dtype=np.float32), np.empty((0,), dtype=np.float32)) == []
+
+    boxes = np.array(
+        [
+            [0.10, 0.10, 0.50, 0.50],
+            [0.12, 0.12, 0.52, 0.52],
+            [0.70, 0.70, 0.90, 0.90],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.60, 0.90, 0.80], dtype=np.float32)
+
+    assert nms_xyxy(boxes, scores, iou_threshold=0.45) == [1, 2]
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_decode_yolo_output_both_layouts(transpose: bool) -> None:
+    # 5 anchors with 84 channels (4 box + 80 COCO classes)
+    anchors = np.zeros((5, 84), dtype=np.float32)
+
+    # Anchor 0: car (class 2), lower score, overlaps anchor 1
+    anchors[0, :4] = [320.0, 320.0, 120.0, 80.0]
+    anchors[0, 4 + 2] = 0.60
+
+    # Anchor 1: car (class 2), higher score, overlaps anchor 0
+    anchors[1, :4] = [324.0, 322.0, 120.0, 80.0]
+    anchors[1, 4 + 2] = 0.90
+
+    # Anchor 2: person (class 0)
+    anchors[2, :4] = [100.0, 300.0, 60.0, 140.0]
+    anchors[2, 4 + 0] = 0.85
+
+    # Anchor 3: dog (class 16), must be dropped
+    anchors[3, :4] = [500.0, 360.0, 80.0, 60.0]
+    anchors[3, 4 + 16] = 0.95
+
+    # Anchor 4: low-confidence truck (class 7), must be dropped
+    anchors[4, :4] = [420.0, 340.0, 100.0, 90.0]
+    anchors[4, 4 + 7] = 0.10
+
+    raw = anchors.T[np.newaxis, ...] if not transpose else anchors[np.newaxis, ...]
+    expected_shape = (1, 5, 84) if transpose else (1, 84, 5)
+    assert raw.shape == expected_shape
+
+    vehicles, persons = decode_yolo_output(
+        raw,
+        orig_shape=(720, 1280),
+        input_size=640,
+        scale=0.5,
+        pad_xy=(0.0, 140.0),
+        conf_threshold=0.25,
+        iou_threshold=0.45,
+    )
+
+    assert len(vehicles) == 1
+    car = vehicles[0]
+    assert car.label == "car"
+    assert car.confidence == pytest.approx(0.90, abs=1e-4)
+    assert 0.0 <= car.bbox.x1 < car.bbox.x2 <= 1.0
+    assert 0.0 <= car.bbox.y1 < car.bbox.y2 <= 1.0
+    assert car.bbox.x1 == pytest.approx((264.0 / 0.5) / 1280.0, abs=1e-3)
+    assert car.bbox.y1 == pytest.approx(((282.0 - 140.0) / 0.5) / 720.0, abs=1e-3)
+
+    assert len(persons) == 1
+    person = persons[0]
+    assert 0.0 <= person.x1 < person.x2 <= 1.0
+    assert 0.0 <= person.y1 < person.y2 <= 1.0
+
+
+def test_null_detector_contract() -> None:
+    detector = NullDetector(provider="CPU")
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    detections = detector.detect(frame)
+
+    assert detector.provider == "CPU"
+    assert isinstance(detections, FrameDetections)
+    assert detections == FrameDetections(vehicles=(), persons=(), inference_ms=0.0)
+    detector.close()
+
+
+def test_anonymize_frame_blurs_plates_and_faces_without_mutating_original() -> None:
+    frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    vehicle = VehicleDetection(
+        label="car",
+        confidence=0.92,
+        bbox=NormalizedBBox(x1=0.10, y1=0.20, x2=0.40, y2=0.70),
+    )
+    person = NormalizedBBox(x1=0.60, y1=0.15, x2=0.75, y2=0.65)
+
+    plate_rois = compute_plate_regions([vehicle], frame_width=1280, frame_height=720)
+    face_rois = compute_face_regions([person], frame_width=1280, frame_height=720)
+    assert len(plate_rois) == 1
+    assert len(face_rois) == 1
+
+    px1, py1, px2, py2 = plate_rois[0]
+    fx1, fy1, fx2, fy2 = face_rois[0]
+    bg_roi = (1000, 500, 1180, 650)
+
+    frame[py1:py2, px1:px2] = _make_checkerboard(py2 - py1, px2 - px1)
+    frame[fy1:fy2, fx1:fx2] = _make_checkerboard(fy2 - fy1, fx2 - fx1)
+    frame[bg_roi[1] : bg_roi[3], bg_roi[0] : bg_roi[2]] = _make_checkerboard(
+        bg_roi[3] - bg_roi[1], bg_roi[2] - bg_roi[0]
+    )
+
+    original_copy = frame.copy()
+    plate_var_before = _laplacian_variance(frame[py1:py2, px1:px2])
+    face_var_before = _laplacian_variance(frame[fy1:fy2, fx1:fx2])
+
+    anonymized = anonymize_frame_in_memory(frame, [vehicle], [person])
+
+    assert np.array_equal(frame, original_copy)
+    plate_var_after = _laplacian_variance(anonymized[py1:py2, px1:px2])
+    face_var_after = _laplacian_variance(anonymized[fy1:fy2, fx1:fx2])
+    assert plate_var_after < plate_var_before * 0.1
+    assert face_var_after < face_var_before * 0.1
+    assert np.array_equal(
+        anonymized[bg_roi[1] : bg_roi[3], bg_roi[0] : bg_roi[2]],
+        original_copy[bg_roi[1] : bg_roi[3], bg_roi[0] : bg_roi[2]],
+    )
+
+
+def test_anonymize_frame_handles_tiny_roi() -> None:
+    frame = np.full((10, 10, 3), 180, dtype=np.uint8)
+    tiny_vehicle = VehicleDetection(
+        label="car",
+        confidence=0.8,
+        bbox=NormalizedBBox(x1=0.1, y1=0.1, x2=0.15, y2=0.15),
+    )
+    tiny_person = NormalizedBBox(x1=0.5, y1=0.5, x2=0.55, y2=0.55)
+    out = anonymize_frame_in_memory(frame, [tiny_vehicle], [tiny_person])
+    assert out.shape == frame.shape
+    assert out.dtype == frame.dtype
+
+
+def test_build_anonymized_snapshot_payload_matches_schema() -> None:
+    schema_doc = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+    snapshot_schema = {
+        "$schema": schema_doc["$schema"],
+        "$defs": schema_doc["$defs"],
+        "$ref": "#/$defs/AnonymizedSnapshotPayload",
+    }
+    validator = jsonschema.Draft202012Validator(snapshot_schema)
+
+    rng = np.random.default_rng(42)
+    frame = rng.integers(0, 256, size=(720, 1280, 3), dtype=np.uint8)
+    vehicle = VehicleDetection(
+        label="car",
+        confidence=0.9,
+        bbox=NormalizedBBox(x1=0.2, y1=0.3, x2=0.5, y2=0.8),
+    )
+    person = NormalizedBBox(x1=0.7, y1=0.2, x2=0.85, y2=0.7)
+
+    payload = build_anonymized_snapshot_payload(
+        frame,
+        [vehicle],
+        [person],
+        snapshot_id="snap-001",
+        captured_at="2026-12-24T12:00:00Z",
+    )
+
+    validator.validate(payload)
+    assert payload["anonymized"] is True
+    assert payload["mime_type"] == "image/jpeg"
+    assert len(payload["image_base64"]) <= MAX_SNAPSHOT_BASE64_LEN
+
+    raw_bytes = base64.b64decode(payload["image_base64"], validate=True)
+    assert raw_bytes.startswith(b"\xff\xd8\xff")
+    assert len(raw_bytes) <= MAX_SNAPSHOT_BYTES
+
+
+def test_encode_jpeg_bounded_respects_max_height_and_max_bytes() -> None:
+    rng = np.random.default_rng(7)
+    tall_frame = rng.integers(0, 256, size=(1080, 1920, 3), dtype=np.uint8)
+
+    jpeg_height = encode_jpeg_bounded(tall_frame, max_bytes=MAX_SNAPSHOT_BYTES, max_height=720)
+    assert jpeg_height.startswith(b"\xff\xd8\xff")
+    decoded = cv2.imdecode(np.frombuffer(jpeg_height, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    assert decoded.shape[0] <= 720
+
+    tight_limit = 20 * 1024
+    jpeg_small = encode_jpeg_bounded(tall_frame, max_bytes=tight_limit, max_height=720)
+    assert jpeg_small.startswith(b"\xff\xd8\xff")
+    assert len(jpeg_small) <= tight_limit
