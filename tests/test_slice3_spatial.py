@@ -1,0 +1,125 @@
+"""Pure deterministic unit tests for apps/cv_worker/spatial.py (Slice 3)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from apps.cv_worker.spatial import (
+    NormalizedBBox,
+    VehicleDetection,
+    ZoneGeometry,
+    compute_bottom_band_coverage,
+    evaluate_zones_occupancy,
+    filter_vehicle_detections,
+    is_valid_simple_polygon,
+    validate_normalized_polygon,
+)
+
+
+def test_validate_normalized_polygon_accepts_convex_and_concave() -> None:
+    convex = [(0.1, 0.1), (0.4, 0.1), (0.4, 0.4), (0.1, 0.4)]
+    concave_l = [(0.1, 0.1), (0.5, 0.1), (0.5, 0.2), (0.2, 0.2), (0.2, 0.6), (0.1, 0.6)]
+    assert is_valid_simple_polygon(convex) is True
+    assert is_valid_simple_polygon(concave_l) is True
+    assert len(validate_normalized_polygon(concave_l)) == 6
+
+
+@pytest.mark.parametrize(
+    "bad_polygon",
+    [
+        [(0.1, 0.1), (0.2, 0.2)],
+        [(0.1, 0.1), (1.1, 0.1), (0.5, 0.5)],
+        [(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)],
+        [(0.1, 0.1), (0.5, 0.5), (0.5, 0.1), (0.1, 0.5)],
+        [(0.1, 0.1), (0.5, 0.1), (0.3, 0.1), (0.3, 0.5), (0.1, 0.5)],
+        [(True, 0.1), (0.5, 0.1), (0.5, 0.5)],
+        [(math.nan, 0.1), (0.5, 0.1), (0.5, 0.5)],
+    ],
+)
+def test_validate_normalized_polygon_rejects_invalid_shapes(bad_polygon: list[object]) -> None:
+    assert is_valid_simple_polygon(bad_polygon) is False  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        validate_normalized_polygon(bad_polygon)  # type: ignore[arg-type]
+
+
+def test_filter_vehicle_detections_excludes_non_vehicles() -> None:
+    box = NormalizedBBox(0.2, 0.2, 0.4, 0.6)
+    dets = [
+        VehicleDetection("person", 0.99, box),
+        VehicleDetection("bicycle", 0.95, box),
+        VehicleDetection("motorcycle", 0.95, box),
+        VehicleDetection("shadow", 0.80, box),
+        VehicleDetection("CAR", 0.82, box),
+        VehicleDetection("truck", 0.78, box),
+        VehicleDetection("Bus", 0.70, box),
+    ]
+    kept = filter_vehicle_detections(dets)
+    assert [d.label.lower() for d in kept] == ["car", "truck", "bus"]
+
+    zone = ZoneGeometry("slot-1", ((0.1, 0.1), (0.5, 0.1), (0.5, 0.7), (0.1, 0.7)))
+    obs = evaluate_zones_occupancy([zone], [VehicleDetection("person", 0.99, box)])
+    assert obs["slot-1"].occupied is False
+    assert obs["slot-1"].coverage_ratio == 0.0
+    assert obs["slot-1"].confidence is None
+
+
+def test_perspective_roof_overlap_does_not_occupy_back_row_slot() -> None:
+    front_slot = ZoneGeometry("front", ((0.2, 0.6), (0.8, 0.6), (0.8, 0.95), (0.2, 0.95)))
+    back_slot = ZoneGeometry("back", ((0.2, 0.2), (0.8, 0.2), (0.8, 0.55), (0.2, 0.55)))
+    tall_car = VehicleDetection("car", 0.92, NormalizedBBox(0.3, 0.25, 0.7, 0.90))
+
+    obs = evaluate_zones_occupancy([front_slot, back_slot], [tall_car])
+    assert obs["front"].occupied is True
+    assert obs["front"].coverage_ratio == pytest.approx(1.0)
+    assert obs["back"].occupied is False
+    assert obs["back"].coverage_ratio == pytest.approx(0.0)
+
+
+def test_bottom_band_threshold_boundaries_and_straddling_two_slots() -> None:
+    slot_a = ZoneGeometry("slot-a", ((0.0, 0.5), (0.5, 0.5), (0.5, 0.9), (0.0, 0.9)))
+    slot_b = ZoneGeometry("slot-b", ((0.5, 0.5), (1.0, 0.5), (1.0, 0.9), (0.5, 0.9)))
+
+    # Bottom width is 0.40: 24.9% in slot-b means x2 = 0.5 + 0.0996 = 0.5996.
+    car_249 = VehicleDetection("car", 0.85, NormalizedBBox(0.1996, 0.4, 0.5996, 0.8))
+    obs_249 = evaluate_zones_occupancy([slot_a, slot_b], [car_249], bottom_band_ratio=0.25)
+    assert obs_249["slot-a"].occupied is True
+    assert obs_249["slot-b"].occupied is False
+    assert obs_249["slot-b"].coverage_ratio == pytest.approx(0.249, abs=1e-6)
+
+    # Exact 25.0% in slot-b (x1 = 0.20, x2 = 0.60, 0.10 / 0.40 = 0.25).
+    car_250 = VehicleDetection("car", 0.88, NormalizedBBox(0.20, 0.4, 0.60, 0.8))
+    obs_250 = evaluate_zones_occupancy([slot_a, slot_b], [car_250], bottom_band_ratio=0.25)
+    assert obs_250["slot-a"].occupied is True
+    assert obs_250["slot-a"].coverage_ratio == pytest.approx(0.75)
+    assert obs_250["slot-b"].occupied is True
+    assert obs_250["slot-b"].coverage_ratio == pytest.approx(0.25)
+    assert obs_250["slot-b"].confidence == pytest.approx(0.88)
+
+
+def test_concave_l_shaped_zone_coverage_uses_sutherland_hodgman() -> None:
+    l_zone = (
+        (0.2, 0.2),
+        (0.8, 0.2),
+        (0.8, 0.4),
+        (0.4, 0.4),
+        (0.4, 0.8),
+        (0.2, 0.8),
+    )
+    # Bottom band covers x=[0.2, 0.8], y=[0.7, 0.8]; only left third [0.2, 0.4] overlaps L-leg.
+    bbox = NormalizedBBox(0.2, 0.3, 0.8, 0.8)
+    coverage = compute_bottom_band_coverage(bbox, l_zone, strip_height_ratio=0.20)
+    assert coverage == pytest.approx(1.0 / 3.0, abs=1e-6)
+
+
+def test_resolution_invariance_with_normalized_coordinates() -> None:
+    def _normalize_bbox(px: tuple[int, int, int, int], w: int, h: int) -> NormalizedBBox:
+        return NormalizedBBox(px[0] / w, px[1] / h, px[2] / w, px[3] / h)
+
+    zone = ZoneGeometry("s1", ((0.2, 0.5), (0.6, 0.5), (0.6, 0.9), (0.2, 0.9)))
+    det_720p = VehicleDetection("car", 0.9, _normalize_bbox((384, 360, 768, 576), 1280, 720))
+    det_416 = VehicleDetection("car", 0.9, _normalize_bbox((1248, 1040, 2496, 1664), 4160, 2080))
+    assert evaluate_zones_occupancy([zone], [det_720p]) == evaluate_zones_occupancy(
+        [zone], [det_416]
+    )
