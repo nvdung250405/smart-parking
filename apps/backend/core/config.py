@@ -13,6 +13,7 @@ ENV_APP_PORT = "APP_PORT"
 ENV_APP_LAUNCH_TOKEN = "APP_LAUNCH_TOKEN"
 ENV_APP_SHUTDOWN_TOKEN = "APP_SHUTDOWN_TOKEN"
 ENV_APP_DB_PATH = "APP_DB_PATH"
+ENV_APP_EXTERNAL_API_KEY = "APP_EXTERNAL_API_KEY"
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "parking.db"
@@ -39,6 +40,7 @@ class AppSettings:
     shutdown_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     db_path: Path = DEFAULT_DB_PATH
     schema_path: Path = DEFAULT_SCHEMA_PATH
+    external_api_key: str | None = None
     extra_allowed_hosts: frozenset[str] = field(default_factory=frozenset)
 
     @property
@@ -91,11 +93,15 @@ class AppSettings:
         raw_db_path = source.get(ENV_APP_DB_PATH, "").strip()
         db_path = Path(raw_db_path).expanduser() if raw_db_path else DEFAULT_DB_PATH
 
+        raw_external_key = source.get(ENV_APP_EXTERNAL_API_KEY, "").strip()
+        external_api_key = raw_external_key or None
+
         return cls(
             host=host,
             port=port,
             launch_token=launch_token,
             shutdown_token=shutdown_token,
             db_path=db_path,
+            external_api_key=external_api_key,
             extra_allowed_hosts=frozenset(extra_allowed_hosts),
         )

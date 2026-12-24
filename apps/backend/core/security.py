@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hmac
+import re
 import secrets
 import threading
+from collections.abc import Callable
 from http.cookies import SimpleCookie
 from uuid import uuid4
 
@@ -16,8 +18,15 @@ from .errors import apply_security_headers, build_error_response
 
 SESSION_COOKIE_NAME = "sp_session"
 SHUTDOWN_TOKEN_HEADER = "X-Shutdown-Token"
+EXTERNAL_API_KEY_HEADER = "X-API-Key"
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+_LAN_READONLY_PATH_PATTERNS = (
+    re.compile(r"^/api/v1/lots/[^/]+/summary$"),
+    re.compile(r"^/api/v1/lots/[^/]+/slots$"),
+    re.compile(r"^/api/v1/cameras/[^/]+/slots$"),
+)
 
 
 class LocalSessionManager:
@@ -86,18 +95,26 @@ def _is_api_v1_path(path: str) -> bool:
     return path == "/api/v1" or path.startswith("/api/v1/")
 
 
+def _is_lan_readonly_path(path: str) -> bool:
+    return any(pattern.match(path) for pattern in _LAN_READONLY_PATH_PATTERNS)
+
+
 class LocalSecurityMiddleware:
-    """Enforces Host allowlist, loopback-only client check, CSRF controls, and security headers."""
+    """Enforces Host allowlist, loopback/LAN FR-05 controls, CSRF checks, and security headers."""
 
     def __init__(
         self,
         app: ASGIApp,
         settings: AppSettings,
         session_manager: LocalSessionManager,
+        is_lan_readonly_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.app = app
         self.settings = settings
         self.session_manager = session_manager
+        self._is_lan_readonly_enabled = (
+            is_lan_readonly_enabled if is_lan_readonly_enabled is not None else lambda: False
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -128,8 +145,27 @@ class LocalSecurityMiddleware:
         if client is not None:
             client_host = str(client[0]).strip().lower().strip("[]")
             if client_host not in LOOPBACK_CLIENTS:
-                await reject(403, "FORBIDDEN_ORIGIN", "Client address is not allowed.")
-                return
+                if (
+                    not self._is_lan_readonly_enabled()
+                    or method != "GET"
+                    or not _is_lan_readonly_path(path)
+                ):
+                    await reject(403, "FORBIDDEN_ORIGIN", "Client address is not allowed.")
+                    return
+
+                expected_key = self.settings.external_api_key
+                api_key = _get_header(raw_headers, EXTERNAL_API_KEY_HEADER)
+                if (
+                    not expected_key
+                    or not api_key
+                    or not hmac.compare_digest(api_key, expected_key)
+                ):
+                    await reject(
+                        401,
+                        "UNAUTHORIZED",
+                        "Valid X-API-Key header required for LAN access.",
+                    )
+                    return
 
         if method in MUTATING_METHODS and _is_api_v1_path(path):
             session_cookie = _get_cookie(raw_headers, SESSION_COOKIE_NAME)

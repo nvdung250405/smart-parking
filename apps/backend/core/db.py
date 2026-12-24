@@ -103,6 +103,36 @@ class DatabaseManager:
         except (sqlite3.Error, OSError):
             return (False, 0, 0)
 
+    @staticmethod
+    def bump_config_version(conn: sqlite3.Connection, updated_at: str) -> int:
+        """Increment global config_version inside an active write transaction."""
+        row = conn.execute(
+            """
+            UPDATE system_settings
+            SET config_version = config_version + 1,
+                updated_at = ?
+            WHERE id = 1
+            RETURNING config_version
+            """,
+            (updated_at,),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("Required system_settings row (id=1) is missing")
+        return int(row["config_version"])
+
+    def is_lan_readonly_enabled(self) -> bool:
+        """Return whether LAN read-only mode (FR-05) is currently enabled."""
+        if not self.db_path.is_file():
+            return False
+        try:
+            with self.connection() as conn:
+                row = conn.execute(
+                    "SELECT lan_readonly_enabled FROM system_settings WHERE id = 1"
+                ).fetchone()
+                return bool(row["lan_readonly_enabled"]) if row is not None else False
+        except (sqlite3.Error, OSError):
+            return False
+
     def checkpoint_and_close(self) -> None:
         """Checkpoint and truncate WAL file safely during shutdown."""
         with self._write_lock:
