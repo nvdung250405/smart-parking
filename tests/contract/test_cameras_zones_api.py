@@ -6,18 +6,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
 from apps.backend.core.config import AppSettings
 from apps.backend.core.time_utils import utc_now_iso
 from apps.backend.main import create_app
+from tests._helpers import load_openapi_spec
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OPENAPI_SPEC: dict[str, Any] = yaml.safe_load(
-    (REPO_ROOT / "docs" / "contracts" / "openapi.yaml").read_text(encoding="utf-8")
-)
+OPENAPI_SPEC: dict[str, Any] = load_openapi_spec()
 ORIGIN_HEADER = {"Origin": "http://127.0.0.1:8000"}
 
 

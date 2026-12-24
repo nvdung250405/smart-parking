@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-from pathlib import Path
 
 import cv2
 import jsonschema
@@ -29,10 +28,8 @@ from apps.cv_worker.privacy import (
     encode_jpeg_bounded,
 )
 from apps.cv_worker.spatial import NormalizedBBox, VehicleDetection
+from tests._helpers import CV_SCHEMA_PATH as _SCHEMA_PATH
 
-_SCHEMA_PATH = (
-    Path(__file__).resolve().parents[1] / "docs" / "contracts" / "cv-pipeline.schema.json"
-)
 _VALID_PROVIDERS = {"CUDA", "OPENVINO", "CPU"}
 
 

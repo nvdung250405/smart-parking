@@ -8,16 +8,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
 from apps.backend.core.config import AppSettings
 from apps.backend.core.logging import mask_sensitive_text
 from apps.backend.main import create_app
+from tests._helpers import load_openapi_spec
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OPENAPI_PATH = REPO_ROOT / "docs" / "contracts" / "openapi.yaml"
 UTC_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 REQUIRED_SECURITY_HEADERS = (
@@ -27,7 +25,7 @@ REQUIRED_SECURITY_HEADERS = (
     "x-frame-options",
 )
 
-_OPENAPI_SPEC: dict[str, Any] = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+_OPENAPI_SPEC: dict[str, Any] = load_openapi_spec()
 
 
 def _validate_openapi_schema(schema_name: str, payload: dict[str, Any]) -> None:

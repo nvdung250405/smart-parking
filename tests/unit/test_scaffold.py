@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import importlib
 import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from tests._helpers import REPO_ROOT
 
 
 def test_python_runtime_supported() -> None:

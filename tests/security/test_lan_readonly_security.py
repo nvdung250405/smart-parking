@@ -7,17 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
 from apps.backend.core.config import AppSettings
 from apps.backend.main import create_app
+from tests._helpers import load_openapi_spec
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OPENAPI_SPEC: dict[str, Any] = yaml.safe_load(
-    (REPO_ROOT / "docs" / "contracts" / "openapi.yaml").read_text(encoding="utf-8")
-)
+OPENAPI_SPEC: dict[str, Any] = load_openapi_spec()
 LOCAL_ORIGIN = {"Origin": "http://127.0.0.1:8000"}
 LAN_HOST = "192.168.1.50:8000"
 LAN_API_KEY = "ext-lan-secret-key"

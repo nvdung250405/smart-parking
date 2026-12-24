@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
@@ -16,14 +15,10 @@ from apps.backend.core.config import AppSettings
 from apps.backend.core.snapshot_storage import MAX_JPEG_BYTES
 from apps.backend.core.time_utils import utc_now_iso
 from apps.backend.main import create_app
+from tests._helpers import load_cv_schema, load_openapi_spec
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OPENAPI_SPEC: dict[str, Any] = yaml.safe_load(
-    (REPO_ROOT / "docs" / "contracts" / "openapi.yaml").read_text(encoding="utf-8")
-)
-CV_SCHEMA: dict[str, Any] = json.loads(
-    (REPO_ROOT / "docs" / "contracts" / "cv-pipeline.schema.json").read_text(encoding="utf-8")
-)
+OPENAPI_SPEC: dict[str, Any] = load_openapi_spec()
+CV_SCHEMA: dict[str, Any] = load_cv_schema()
 FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 FAKE_JPEG_B64 = base64.b64encode(FAKE_JPEG).decode("ascii")
 ORIGIN = {"Origin": "http://127.0.0.1:8000"}

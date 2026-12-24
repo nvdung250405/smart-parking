@@ -25,11 +25,9 @@ from apps.cv_worker.ingestion import (
     mask_rtsp_uri,
 )
 from apps.cv_worker.reporter import WorkerReporter
+from tests._helpers import load_cv_schema
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-CV_SCHEMA: dict[str, Any] = json.loads(
-    (REPO_ROOT / "docs" / "contracts" / "cv-pipeline.schema.json").read_text(encoding="utf-8")
-)
+CV_SCHEMA: dict[str, Any] = load_cv_schema()
 ORIGIN = {"Origin": "http://127.0.0.1:8000"}
 WORKER_TOKEN = "slice4a-worker-token"
 
