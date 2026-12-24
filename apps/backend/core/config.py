@@ -14,6 +14,8 @@ ENV_APP_LAUNCH_TOKEN = "APP_LAUNCH_TOKEN"
 ENV_APP_SHUTDOWN_TOKEN = "APP_SHUTDOWN_TOKEN"
 ENV_APP_DB_PATH = "APP_DB_PATH"
 ENV_APP_EXTERNAL_API_KEY = "APP_EXTERNAL_API_KEY"
+ENV_APP_WORKER_TOKEN = "APP_WORKER_TOKEN"
+ENV_APP_WORKER_SPAWN_ENABLED = "APP_WORKER_SPAWN_ENABLED"
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "parking.db"
@@ -41,11 +43,17 @@ class AppSettings:
     db_path: Path = DEFAULT_DB_PATH
     schema_path: Path = DEFAULT_SCHEMA_PATH
     external_api_key: str | None = None
+    worker_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    worker_spawn_enabled: bool = False
     extra_allowed_hosts: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def log_dir(self) -> Path:
         return self.db_path.parent / "logs"
+
+    @property
+    def snapshot_dir(self) -> Path:
+        return self.db_path.parent / "snapshots"
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
@@ -96,6 +104,17 @@ class AppSettings:
         raw_external_key = source.get(ENV_APP_EXTERNAL_API_KEY, "").strip()
         external_api_key = raw_external_key or None
 
+        raw_worker_token = source.get(ENV_APP_WORKER_TOKEN, "").strip()
+        worker_token = raw_worker_token or secrets.token_urlsafe(32)
+
+        raw_spawn = source.get(ENV_APP_WORKER_SPAWN_ENABLED, "").strip().lower()
+        if raw_spawn in ("0", "false", "no", "off"):
+            worker_spawn_enabled = False
+        elif raw_spawn in ("1", "true", "yes", "on"):
+            worker_spawn_enabled = True
+        else:
+            worker_spawn_enabled = True
+
         return cls(
             host=host,
             port=port,
@@ -103,5 +122,7 @@ class AppSettings:
             shutdown_token=shutdown_token,
             db_path=db_path,
             external_api_key=external_api_key,
+            worker_token=worker_token,
+            worker_spawn_enabled=worker_spawn_enabled,
             extra_allowed_hosts=frozenset(extra_allowed_hosts),
         )
