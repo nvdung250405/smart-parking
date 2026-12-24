@@ -35,6 +35,7 @@ Trang này chỉ đóng vai trò điều hướng và quy ước quản trị th
 | --- | --- | :---: | --- | --- |
 | [spec.md](spec.md) | `DOC-SPEC` | `draft` | Đặc tả PRD + SRS + Business Rules (`BR-01`–`BR-07`, `FR-01`–`FR-06`, `NFR-01`–`NFR-08`) và 4 Open Questions | `[]` |
 | [architecture.md](architecture.md) | `DOC-ARCH` | `draft` | Kiến trúc tổng thể, luồng runtime, `Desktop Shell Seam`, kiểm soát STRIDE và 5 Architecture Fitness Functions | `spec.md` |
+| [construction-plan.md](construction-plan.md) | `DOC-PLAN` | `draft` | Kế hoạch thi công 6 lát cắt dọc (`Vertical Slices`), độ phủ 31/31 OpenAPI operations, Fitness Functions và kiểm chứng thủ công | `spec.md`, `architecture.md`, `adr/`, `contracts/` |
 | [adr/0001-yolo-ground-contact-detection.md](adr/0001-yolo-ground-contact-detection.md) | `ADR-0001` | `accepted` | Quyết định YOLO Object Detection kết hợp dải đáy tiếp xúc mặt đất (`BR-01`, `BR-02`) | `../spec.md` |
 | [adr/0002-onnx-cpu-first-inference.md](adr/0002-onnx-cpu-first-inference.md) | `ADR-0002` | `accepted` | Quyết định suy luận ONNX Runtime CPU-first (`CUDA → OpenVINO → CPU`) và tách rời `training/` | `../spec.md` |
 | [adr/0003-zone-state-machine-debounce-grace.md](adr/0003-zone-state-machine-debounce-grace.md) | `ADR-0003` | `accepted` | Quyết định máy trạng thái xác định theo vùng (debounce 5s/3s, grace period 5s, tách khỏi Tracker ID) | `../spec.md` |
@@ -54,7 +55,7 @@ Mọi lập trình viên và coding agent phải đọc theo đúng trình tự 
 2. **[architecture.md](architecture.md):** nắm các khối chức năng, luật phụ thuộc một chiều, hợp đồng `Desktop Shell Seam`, kiểm soát STRIDE và 5 Architecture Fitness Functions.
 3. **[adr/0001](adr/0001-yolo-ground-contact-detection.md)–[0005](adr/0005-hybrid-local-desktop-sqlite-wal.md):** đọc các ADR liên quan tới module sắp triển khai để giữ đúng lý do kỹ thuật và các đánh đổi đã chấp nhận.
 4. **Hợp đồng máy kiểm chứng được:** đọc tuần tự [contracts/schema.sql](contracts/schema.sql) → [contracts/cv-pipeline.schema.json](contracts/cv-pipeline.schema.json) → [contracts/openapi.yaml](contracts/openapi.yaml).
-5. **Mã nguồn & kiểm thử:** chỉ bắt đầu cài đặt code sau khi nắm đủ bước 1–4, bám sát 100% tên trường, enum, mã lỗi và ràng buộc bảo mật.
+5. **Mã nguồn & kiểm thử:** đọc [construction-plan.md](construction-plan.md) để bám đúng thứ tự lát cắt dọc (`Vertical Slices`) và *Definition of Done*, sau đó chỉ bắt đầu cài đặt code khi nắm đủ bước 1–4, tuân thủ 100% tên trường, enum, mã lỗi và ràng buộc bảo mật.
 
 ---
 
