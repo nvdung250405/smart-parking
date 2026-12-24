@@ -1,0 +1,279 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  CameraListResponse,
+  CameraStatusLogListResponse,
+  SystemHealthResponse,
+  SystemSettingsResponse,
+} from "../../../api/types";
+import { SystemHealthPage } from "../SystemHealthPage";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function makeHealth(
+  overrides: Partial<SystemHealthResponse> = {},
+): SystemHealthResponse {
+  return {
+    worker_status: "READY",
+    worker_pid: 4321,
+    worker_rss_mb: 312.5,
+    execution_provider: "CPU",
+    snapshot_storage_used_mb: 120,
+    snapshot_quota_mb: 500,
+    config_version: 3,
+    server_time: "2026-05-01T10:00:00Z",
+    cameras: [
+      {
+        camera_id: "cam-1",
+        name: "Cổng A",
+        enabled: true,
+        connectivity: "ONLINE",
+        fps: 12.4,
+        inference_ms: 48.2,
+        last_frame_at: "2026-05-01T09:59:59Z",
+        last_heartbeat_at: "2026-05-01T10:00:00Z",
+        last_error_message: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeCameras(): CameraListResponse {
+  return {
+    items: [
+      {
+        camera_id: "cam-1",
+        lot_id: "default-lot",
+        name: "Cổng A",
+        source_type: "RTSP",
+        source_uri_masked: "rtsp://***@192.168.1.10/stream",
+        loop_enabled: false,
+        enabled: true,
+        connectivity: "ONLINE",
+        last_frame_at: "2026-05-01T09:59:59Z",
+        last_heartbeat_at: "2026-05-01T10:00:00Z",
+        last_error_message: null,
+        created_at: "2026-05-01T08:00:00Z",
+        updated_at: "2026-05-01T10:00:00Z",
+      },
+    ],
+  };
+}
+
+function makeSettings(): SystemSettingsResponse {
+  return {
+    ttl_days: 14,
+    debounce_occupied_sec: 2,
+    debounce_empty_sec: 2,
+    grace_period_sec: 3,
+    default_violation_threshold_sec: 30,
+    camera_offline_timeout_sec: 15,
+    bottom_band_ratio: 0.25,
+    snapshot_quota_mb: 500,
+    config_version: 3,
+    lan_readonly_enabled: false,
+    updated_at: "2026-05-01T09:00:00Z",
+  };
+}
+
+function makeLogs(): CameraStatusLogListResponse {
+  return {
+    items: [],
+    pagination: {
+      limit: 20,
+      next_cursor: null,
+      has_more: false,
+    },
+  };
+}
+
+function mockDefaultApi(
+  onRequest?: (method: string, url: string) => Response | undefined,
+): void {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+
+    const override = onRequest?.(method, url);
+    if (override) {
+      return override;
+    }
+
+    if (method === "GET" && url === "/api/v1/system/health") {
+      return jsonResponse(makeHealth());
+    }
+    if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+      return jsonResponse(makeCameras());
+    }
+    if (method === "GET" && url === "/api/v1/system/settings") {
+      return jsonResponse(makeSettings());
+    }
+    if (method === "GET" && url.startsWith("/api/v1/system/logs")) {
+      return jsonResponse(makeLogs());
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  });
+}
+
+describe("SystemHealthPage", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("displays CPU-only note and snapshot storage usage", async () => {
+    mockDefaultApi();
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Đang chạy chế độ CPU-only"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("120 / 500 MB")).toBeInTheDocument();
+    expect(screen.getByText("PID 4321")).toBeInTheDocument();
+    expect(screen.getByText("RSS: 312.5 MB")).toBeInTheDocument();
+    expect(screen.getByText("v3")).toBeInTheDocument();
+  });
+
+  it("opens ConfirmDialog before sending DELETE /api/v1/cameras/{id}", async () => {
+    const user = userEvent.setup();
+    const deleteCalls: string[] = [];
+
+    mockDefaultApi((method, url) => {
+      if (method === "DELETE" && url === "/api/v1/cameras/cam-1") {
+        deleteCalls.push(`${method} ${url}`);
+        return new Response(null, { status: 204 });
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const cameraSection = await screen.findByRole("region", {
+      name: "Quản lý camera",
+    });
+    const deleteBtn = await within(cameraSection).findByRole("button", {
+      name: "Xóa",
+    });
+    await user.click(deleteBtn);
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Cổng A");
+    expect(dialog).toHaveTextContent("lịch sử vi phạm");
+    expect(deleteCalls).toHaveLength(0);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận xóa" }),
+    );
+
+    await waitFor(() => {
+      expect(deleteCalls).toEqual(["DELETE /api/v1/cameras/cam-1"]);
+    });
+  });
+
+  it("validates ttl_days range 7-30 inline and blocks PATCH request", async () => {
+    const user = userEvent.setup();
+    const patchCalls: string[] = [];
+
+    mockDefaultApi((method, url) => {
+      if (method === "PATCH" && url === "/api/v1/system/settings") {
+        patchCalls.push(`${method} ${url}`);
+        return jsonResponse(makeSettings());
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const ttlInput = await screen.findByLabelText(
+      /Thời gian lưu ảnh bằng chứng/,
+    );
+    const saveBtn = screen.getByRole("button", { name: "Lưu cấu hình" });
+
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "3");
+    await user.click(saveBtn);
+
+    expect(
+      await screen.findByText(
+        /Thời gian lưu ảnh \(TTL\) phải là số nguyên từ 7 đến 30 ngày/,
+      ),
+    ).toBeInTheDocument();
+    expect(ttlInput).toHaveAttribute("aria-invalid", "true");
+    expect(patchCalls).toHaveLength(0);
+
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "45");
+    await user.click(saveBtn);
+
+    expect(
+      await screen.findByText(
+        /Thời gian lưu ảnh \(TTL\) phải là số nguyên từ 7 đến 30 ngày/,
+      ),
+    ).toBeInTheDocument();
+    expect(patchCalls).toHaveLength(0);
+  });
+
+  it("rejects decimal values for integer settings fields and blocks PATCH", async () => {
+    const user = userEvent.setup();
+    const patchCalls: string[] = [];
+
+    mockDefaultApi((method, url) => {
+      if (method === "PATCH" && url === "/api/v1/system/settings") {
+        patchCalls.push(`${method} ${url}`);
+        return jsonResponse(makeSettings());
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const debounceInput = await screen.findByLabelText(
+      /Debounce chuyển sang có xe/,
+    );
+    const saveBtn = screen.getByRole("button", { name: "Lưu cấu hình" });
+
+    await user.clear(debounceInput);
+    await user.type(debounceInput, "2.5");
+    await user.click(saveBtn);
+
+    expect(
+      await screen.findByText(
+        /Giá trị phải là số nguyên lớn hơn hoặc bằng 1 giây/,
+      ),
+    ).toBeInTheDocument();
+    expect(debounceInput).toHaveAttribute("aria-invalid", "true");
+    expect(patchCalls).toHaveLength(0);
+  });
+
+  it("clears the health polling interval timer on unmount", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+
+    mockDefaultApi();
+
+    const { unmount } = render(<SystemHealthPage onNavigate={vi.fn()} />);
+    await screen.findByText("Đang chạy chế độ CPU-only");
+
+    const healthCalls = setIntervalSpy.mock.calls
+      .map((args, index) => ({
+        delay: args[1],
+        handle: setIntervalSpy.mock.results[index]?.value,
+      }))
+      .filter((entry) => entry.delay === 5000);
+
+    expect(healthCalls).toHaveLength(1);
+    const intervalHandle = healthCalls[0]?.handle;
+    expect(intervalHandle).toBeDefined();
+
+    unmount();
+
+    expect(clearIntervalSpy).toHaveBeenCalledWith(intervalHandle);
+  });
+});

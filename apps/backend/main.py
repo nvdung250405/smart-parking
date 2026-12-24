@@ -6,12 +6,13 @@ import signal
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, Header, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from .core.config import DEFAULT_FRONTEND_DIST_DIR, AppSettings
+from .core.config import AppSettings
 from .core.db import DatabaseManager
 from .core.errors import AppError, register_exception_handlers
 from .core.event_bus import EventBus
@@ -76,6 +77,22 @@ def _run_storage_cleanup(
         row = conn.execute("SELECT snapshot_quota_mb FROM system_settings WHERE id = 1").fetchone()
     quota_mb = int(row["snapshot_quota_mb"]) if row is not None else 500
     snapshot_storage.enforce_quota(db, quota_mb, now_utc, logger)
+
+
+def _resolve_static_asset(dist_dir: Path, requested_path: str) -> Path | None:
+    if not requested_path or "\x00" in requested_path or "\\" in requested_path:
+        return None
+    dist_root = dist_dir.resolve()
+    if not dist_root.is_dir():
+        return None
+    candidate = (dist_root / requested_path).resolve()
+    try:
+        candidate.relative_to(dist_root)
+    except ValueError:
+        return None
+    if candidate.is_file():
+        return candidate
+    return None
 
 
 def create_app(
@@ -182,11 +199,39 @@ def create_app(
     app.include_router(worker_bridge_router)
 
     @app.get("/", include_in_schema=False)
-    async def index_page() -> Any:
-        dist_index = DEFAULT_FRONTEND_DIST_DIR / "index.html"
+    @app.get("/zones", include_in_schema=False)
+    @app.get("/violations", include_in_schema=False)
+    @app.get("/health", include_in_schema=False)
+    async def spa_index_page() -> Any:
+        dist_index = resolved_settings.frontend_dist_dir / "index.html"
         if dist_index.is_file():
             return FileResponse(dist_index)
         return HTMLResponse(content=_PLACEHOLDER_HTML, status_code=200)
+
+    @app.get("/assets/{asset_path:path}", include_in_schema=False)
+    async def spa_asset_file(asset_path: str) -> FileResponse:
+        resolved = _resolve_static_asset(
+            resolved_settings.frontend_dist_dir,
+            f"assets/{asset_path}",
+        )
+        if resolved is None:
+            raise AppError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message="Static asset not found.",
+            )
+        return FileResponse(resolved)
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def spa_favicon() -> FileResponse:
+        resolved = _resolve_static_asset(resolved_settings.frontend_dist_dir, "favicon.svg")
+        if resolved is None:
+            raise AppError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message="Static asset not found.",
+            )
+        return FileResponse(resolved)
 
     @app.get("/api/health/live", operation_id="get_health_live")
     async def get_health_live() -> dict[str, Any]:

@@ -42,6 +42,7 @@ class AppSettings:
     shutdown_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     db_path: Path = DEFAULT_DB_PATH
     schema_path: Path = DEFAULT_SCHEMA_PATH
+    frontend_dist_dir: Path = DEFAULT_FRONTEND_DIST_DIR
     external_api_key: str | None = None
     worker_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     worker_spawn_enabled: bool = False
