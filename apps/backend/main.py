@@ -22,6 +22,10 @@ from .core.security import (
     LocalSessionManager,
 )
 from .core.time_utils import utc_now_iso
+from .domains.cameras.router import router as cameras_router
+from .domains.monitoring.router import router as monitoring_router
+from .domains.settings.router import router as settings_router
+from .domains.zones.router import router as zones_router
 
 APP_TITLE = "Smart Parking Local API"
 _PLACEHOLDER_HTML = """<!DOCTYPE html>
@@ -56,9 +60,15 @@ def create_app(
 ) -> FastAPI:
     """Create the FastAPI application configured for Desktop Shell Seam."""
     resolved_settings = settings if settings is not None else AppSettings.from_env()
+    secrets_to_mask = [
+        resolved_settings.launch_token,
+        resolved_settings.shutdown_token,
+    ]
+    if resolved_settings.external_api_key:
+        secrets_to_mask.append(resolved_settings.external_api_key)
     logger = configure_logging(
         resolved_settings.log_dir,
-        secrets_to_mask=(resolved_settings.launch_token, resolved_settings.shutdown_token),
+        secrets_to_mask=tuple(secrets_to_mask),
     )
     db = DatabaseManager(resolved_settings.db_path, resolved_settings.schema_path)
     session_manager = LocalSessionManager(
@@ -88,7 +98,13 @@ def create_app(
         LocalSecurityMiddleware,
         settings=resolved_settings,
         session_manager=session_manager,
+        is_lan_readonly_enabled=db.is_lan_readonly_enabled,
     )
+
+    app.include_router(cameras_router)
+    app.include_router(zones_router)
+    app.include_router(monitoring_router)
+    app.include_router(settings_router)
 
     @app.get("/", include_in_schema=False)
     async def index_page() -> Any:
