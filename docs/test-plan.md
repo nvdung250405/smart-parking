@@ -21,7 +21,7 @@ Toàn bộ bộ kiểm thử `pytest` trong `tests/` được tổ chức thành
 
 | Nhóm | Vị trí | Phạm vi chính | Số test | Lệnh chạy nhanh |
 | --- | --- | --- | :---: | --- |
-| **Unit** | `tests/unit/` | Scaffold gói, hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`), hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập & cú pháp YAML harness | `41` | `.\.venv\Scripts\python.exe -m pytest -q tests/unit` |
+| **Unit** | `tests/unit/` | Scaffold gói, hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`), hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `42` | `.\.venv\Scripts\python.exe -m pytest -q tests/unit` |
 | **Contract** | `tests/contract/` | SQLite WAL `schema.sql` (`BR-05`, soft/hard delete), OpenAPI `3.1.0` & JSON Schema cho CRUD Camera/Zone, Monitoring/Settings, Worker Bridge, SSE/MJPEG, Violations/Privacy (`410 Gone`) và phục vụ SPA tĩnh | `31` | `.\.venv\Scripts\python.exe -m pytest -q tests/contract` |
 | **Security** | `tests/security/` | Middleware bảo mật cục bộ (`Host` allowlist chống DNS Rebinding cả `GET`, cookie `sp_session` + `Origin`, 4 security headers, token 1 lần, mask log) và chế độ LAN chỉ đọc `FR-05` + `X-API-Key` | `11` | `.\.venv\Scripts\python.exe -m pytest -q tests/security` |
 | **Integration** | `tests/integration/` | Vòng đời `apps/desktop/launcher.py`, Heartbeat Watchdog & Worker-Kill fault safety (`CAMERA_OFFLINE`), ingestion `drop-oldest`/EOF loop + HTTP reporter, pipeline `cv_worker → backend → SQLite`, và smoke test `soak_test.py` | `22` | `.\.venv\Scripts\python.exe -m pytest -q tests/integration` |
@@ -29,7 +29,7 @@ Toàn bộ bộ kiểm thử `pytest` trong `tests/` được tổ chức thành
 
 ---
 
-## 2. Phạm vi & Ranh giới Stage Testing
+## 2. Phạm vi, Phân chặng & Cổng kiểm soát Stage Testing
 
 Sau khi các tầng kiểm thử tự động ở Mục 1 và cổng `scripts/verify/run_all.py --strict-tools` đạt exit code `0`, hệ thống thực hiện **4 tầng kiểm thử Stage** nối tiếp nhau:
 
@@ -40,38 +40,63 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
    → Tầng 4: Exploratory, Abuse-Case & AI Evaluation (ST-11 .. ST-12 + Mục 4–5)
 ```
 
+- **Phân chặng dữ liệu để tránh tắc tiến độ:**
+  - **Chặng A (chạy ngay với video tổng hợp + RTSP harness + `models/yolo.onnx` pretrained):** `ST-01`, `ST-02`, `ST-05`, `ST-06`, `ST-07`, `ST-08`, `ST-09`, `ST-10` (gồm Pipe-clean và 30-min Soak).
+  - **Chặng B (bắt buộc ảnh `PKLot`/`CNRPark+EXT` + 1–2 clip bãi xe thật):** `ST-03`, `ST-04`, `ST-11`, `ST-12` và soi trực quan ảnh che mờ `NFR-07`.
 - **Ngoài phạm vi Stage Test:** Kiểm thử tải đa người dùng/multi-tenant, đăng nhập tài khoản, PostgreSQL, Docker/Kafka, ALPR, xe máy hay thanh toán ([spec.md](spec.md) Mục 2.2).
-- **Quy ước bằng chứng:** Lưu log/JSON kết quả vào thư mục cục bộ ngoài Git (không commit `.db`, ảnh/video thật hoặc tệp kết quả tạm).
+- **Quy ước bằng chứng:** Lưu log/JSON/CSV kết quả vào thư mục cục bộ ngoài Git (`data/reports/` đã được ignore; không commit `.db`, ảnh/video thật hoặc tệp kết quả tạm).
+
+### 2.1. Cổng kiểm soát quy trình (Entry / Suspension / Resumption / Exit & Defect Severity)
+
+- **Entry Criteria (Điều kiện vào Stage):**
+  - Khóa bản dựng theo 1 commit SHA cụ thể trên `main` (*code freeze* cho mỗi chu kỳ test).
+  - `run_all.py --strict-tools` (`106 passed, 0 skipped`) và Frontend CI (`typecheck`, `lint`, `test` 23 passed, `build` tạo `apps/frontend/dist/`) đều đạt exit code `0`.
+  - Ghi biên bản cấu hình máy thử cố định (CPU, RAM, GPU, phiên bản Windows, cắm sạc nguồn điện, tắt tác vụ nặng nền trước khi đo `ST-10`).
+- **Phân loại mức độ lỗi (Defect Severity):**
+  - **`Sev-1 (Blocker)`:** crash tiến trình, lộ mật khẩu RTSP/token, camera `OFFLINE` báo `EMPTY`, ảnh vi phạm chưa che mờ, mất dữ liệu `violations` khi xóa mềm camera/vùng.
+  - **`Sev-2 (Major)`:** sai ngưỡng `NFR`, lỗi chức năng chính trên 4 màn hình, rò rỉ `EventSource`/MJPEG/tiến trình con.
+  - **`Sev-3 (Minor)`:** lỗi hiển thị nhỏ, thông điệp chưa mượt nhưng không sai nghiệp vụ.
+- **Suspension Criteria (Điều kiện tạm dừng):** Tạm dừng ngay chu kỳ Stage nếu xuất hiện bất kỳ lỗi `Sev-1` nào hoặc trượt `ST-01`/`ST-06` (không chạy tiếp 30 phút soak trên bản lỗi).
+- **Resumption Criteria (Điều kiện tiếp tục):** Chỉ tiếp tục sau khi vá trên nhánh `fix/`, chạy xanh 100% Mục 1 và dựng lại Clean-Room Staging mới.
+- **Exit Criteria (Điều kiện chốt nghiệm thu):** `0` lỗi `Sev-1`, `0` lỗi `Sev-2`, đạt tối thiểu toàn bộ `NFR-01`–`NFR-08`, và hoàn tất 100% `Human-Only Checks` ở Mục 5.
 
 ---
 
 ## 3. Ma trận kịch bản kiểm thử Stage (`ST-01`–`ST-12`)
 
-| Mã | Tầng | Tham chiếu | Thao tác / Lệnh thực hiện | Tiêu chí đạt (`Pass Criteria`) |
-| --- | :---: | --- | --- | --- |
-| `ST-01` | 1 | `NFR-05`, `NFR-06`, `ADR-0005` | Chạy `scripts/staging/prepare_clean_room.ps1` rồi khởi chạy `apps.desktop.launcher` trên DB rỗng. | `GET /api/health/ready` trả `200 OK` (`worker_status = NO_CAMERAS`), cửa sổ `Browser App-Mode Shell` mở sạch không lỗi console; đóng cửa sổ thì `backend/` tắt mềm và checkpoint WAL sạch. |
-| `ST-02` | 1 | `FR-01`, `FR-02`, `BR-07` | Thêm camera `VIDEO_FILE`, tạo/sửa/xóa vùng `PARKING_SLOT` và `NO_PARKING` trên **Zone Editor**; thử lưu đa giác `< 3` đỉnh, tự cắt và trùng nhãn. | Đa giác chuẩn hóa `[0..1]` được lưu và nạp lại đúng vị trí; các đầu vào lỗi bị từ chối rõ ràng (`INVALID_POLYGON`, `DUPLICATE_NAME`); xóa vùng không làm mất lịch sử `Violation`. |
-| `ST-03` | 1 | `FR-03`, `BR-01`–`BR-03`, `NFR-03` | Phát video có xe vào/ra trên **Live Monitor**; theo dõi SSE và MJPEG; chuyển tab rồi quay lại. | Trạng thái `EMPTY`/`OCCUPIED` đổi đúng sau debounce `5s`/`3s`; SSE cập nhật P95 `≤ 5s`; `EventSource`/MJPEG được ngắt sạch khi rời màn hình. |
-| `ST-04` | 1 | `FR-04`, `BR-04`, `BR-06`, `NFR-07` | Để xe dừng trong vùng `NO_PARKING` vượt ngưỡng `T`; mở **Violations**, soi `Snapshot`, bấm `ACKNOWLEDGED` rồi `RESOLVED`. | Chỉ tạo **1** `Violation` `OPEN` cho đợt dừng liên tục; ảnh đã che mờ (`anonymized = true`) trước khi ghi đĩa; chuyển trạng thái xử lý đúng và không đổi `ended_at` đã chốt. |
-| `ST-05` | 1 | `BR-06`, `FR-04`, `NFR-07` | Giả lập ảnh hết hạn TTL và vượt hạn mức `data/snapshots/` 500 MB (FIFO) rồi gọi `GET /api/v1/snapshots/{id}/image`. | Trả đúng HTTP `410 Gone` (`SNAPSHOT_EXPIRED_TTL` / `SNAPSHOT_EVICTED_QUOTA`); UI hiển thị thông báo hết hạn lưu trữ (không vỡ trang) và giữ nguyên siêu dữ liệu `Violation`. |
-| `ST-06` | 2 | `BR-05`, `NFR-05`, `ADR-0005` | Khi 2 camera đang chạy và có 1 `Violation` chưa chốt `ended_at`, buộc dừng tiến trình `cv_worker/`. | Trong `≤ 10s`, Heartbeat Watchdog chuyển camera sang `OFFLINE`, toàn bộ ô sang `UNKNOWN`, chốt `ended_at = last_frame_at` (`CAMERA_OFFLINE`, giữ nguyên `Violation.status`) và tự restart có giới hạn. |
-| `ST-07` | 2 | `FR-01`, `BR-05`, `NFR-05` | Khởi chạy RTSP giả lập qua `scripts/staging/rtsp-harness`; cắt luồng `> 10s`, sau đó bật lại; thử cấu hình sai mật khẩu RTSP. | Cắt luồng → `OFFLINE`/`UNKNOWN`; bật lại → tự khôi phục trong `≤ 15s`; mật khẩu bị mask trên `CameraResponse`/log và không làm gián đoạn camera còn lại. |
-| `ST-08` | 2 | `FR-05`, `BR-05`, `NFR-06` | Bật `lan_readonly_enabled = true` kèm `APP_EXTERNAL_API_KEY`; gọi 3 API chỉ đọc `FR-05` từ LAN có/không `X-API-Key` và gọi endpoint UI/ghi từ LAN. | Có `X-API-Key` đúng → `200 OK` (ô camera `OFFLINE` hiển thị `UNKNOWN`, không gộp vào `EMPTY`); thiếu/sai khóa → `401`; đường dẫn UI hoặc ghi từ LAN → `403`. |
-| `ST-09` | 2 | `NFR-06`, STRIDE | Gửi request `GET` có header `Host` lạ (DNS Rebinding), gọi `POST`/`PATCH` thiếu cookie `sp_session` hoặc sai `Origin`, gọi `/__launch` lại lần 2 và `/__internal/worker/*` sai `X-Worker-Token`. | `Host` lạ → `403`; thiếu cookie/sai `Origin` → `401`/`403`; launch token dùng lại → `401`; sai `X-Worker-Token` → `401`; đủ 4 security headers trên phản hồi. |
-| `ST-10` | 3 | `NFR-04`, `NFR-05`, `NFR-03` | Chạy `scripts/benchmark/soak_test.py` liên tục `≥ 30` phút với 2 luồng video giả lập trên cấu hình CPU-only (và GPU nếu khả dụng). | `0` crash, RAM tăng ròng `< 10%` sau giai đoạn ổn định, API P95 `≤ 300 ms`, SSE P95 `≤ 5s`, tốc độ xử lý `1–2 FPS/camera` (CPU-only) hoặc `≥ 5 FPS/camera` (GPU). |
-| `ST-11` | 4 | `NFR-01`, `BR-01`, `BR-02` | Chạy `training/eval_nfr.py` trên hai lát cắt `day_shadow` và `night_wet` (`PKLot`/`CNRPark+EXT` + video thực tế). | `day_shadow`: `F1 ≥ 88%` (mục tiêu `≥ 92%`), `Precision(EMPTY) ≥ 90%` (mục tiêu `≥ 94%`); `night_wet`: `F1 ≥ 78%` (mục tiêu `≥ 85%`). |
-| `ST-12` | 4 | `NFR-02`, `BR-04` | Chạy `training/eval_nfr.py` trên tập kịch bản đỗ sai vùng cấm (có che khuất ngắn `≤ 5s` và rời vùng). | `Precision ≥ 75%`, `Recall ≥ 80%` (mục tiêu `≥ 85%`); sai số thời lượng dừng `≤ ±10s` (mục tiêu `≤ ±5s`) so với đo tay. |
+| Mã | Chặng | Tầng | Tham chiếu | Thao tác / Lệnh thực hiện | Tiêu chí đạt (`Pass Criteria` / Oracle) |
+| --- | :---: | :---: | --- | --- | --- |
+| `ST-01` | A | 1 | `NFR-05`, `NFR-06`, `ADR-0005` | Chạy `scripts/staging/prepare_clean_room.ps1` rồi khởi chạy `apps.desktop.launcher` trên DB rỗng. | `GET /api/health/ready` trả `200 OK` (`worker_status = NO_CAMERAS`), cửa sổ `Browser App-Mode Shell` mở sạch không lỗi console; đóng cửa sổ thì `backend/` tắt mềm và checkpoint WAL sạch. |
+| `ST-02` | A | 1 | `FR-01`, `FR-02`, `BR-07` | Thêm camera `VIDEO_FILE`, tạo/sửa/xóa vùng `PARKING_SLOT` và `NO_PARKING` trên **Zone Editor**; thử lưu đa giác `< 3` đỉnh, tự cắt và trùng nhãn. | Đa giác chuẩn hóa `[0..1]` được lưu và nạp lại đúng vị trí; các đầu vào lỗi bị từ chối rõ ràng (`INVALID_POLYGON`, `DUPLICATE_NAME`); xóa vùng không làm mất lịch sử `Violation`. |
+| `ST-03` | B | 1 | `FR-03`, `BR-01`–`BR-03`, `NFR-03` | Tiền điều kiện: có `models/yolo.onnx` (không dùng `NullDetector`). Phát video thật có xe vào/ra và xe đỗ lấn 2 ô trên **Live Monitor**; theo dõi SSE/MJPEG; chuyển tab rồi quay lại. Đo SSE P95 bằng `soak_test.py` hoặc log timestamp DevTools/SSE. | `EMPTY`/`OCCUPIED` đổi đúng sau debounce `5s`/`3s`; xe đỗ lấn 2 ô đánh dấu cả 2 `OCCUPIED` (`BR-02`); SSE cập nhật P95 `≤ 5s`; `EventSource`/MJPEG ngắt sạch khi rời màn hình. |
+| `ST-04` | B | 1 | `FR-01`, `FR-04`, `BR-04`, `BR-06`, `NFR-07` | Tiền điều kiện: có `models/yolo.onnx`. Để xe dừng trong vùng `NO_PARKING` vượt ngưỡng `T`; để video lặp qua biên EOF (`EOF_LOOP_RESET`); mở **Violations**, soi `Snapshot`, bấm `ACKNOWLEDGED` rồi `RESOLVED`. | Chỉ tạo **1** `Violation` `OPEN` cho đợt dừng liên tục; phát hết clip lặp lại không cộng dồn thời lượng dừng xuyên biên vòng lặp (`EOF_LOOP_RESET`); ảnh `anonymized = true` trước khi ghi đĩa; chuyển trạng thái không đổi `ended_at` đã chốt. |
+| `ST-05` | A | 1 | `BR-06`, `FR-04`, `NFR-07` | Trên DB staging: (a) cập nhật `snapshots.expires_at` về quá khứ rồi khởi động lại `backend/` để kích hoạt `enforce_ttl`; (b) đặt `snapshot_quota_mb = 50` và nạp đủ ảnh vượt ngưỡng để kích hoạt FIFO; gọi `GET /api/v1/snapshots/{id}/image`. | Trả đúng HTTP `410 Gone` với mã `SNAPSHOT_EXPIRED_TTL` (ca a) và `SNAPSHOT_EVICTED_QUOTA` (ca b); UI hiển thị thông báo hết hạn lưu trữ (không vỡ trang) và giữ nguyên siêu dữ liệu `Violation`. |
+| `ST-06` | A | 2 | `BR-05`, `NFR-05`, `ADR-0005` | Khi 2 camera đang chạy và có 1 `Violation` chưa chốt `ended_at`, buộc dừng tiến trình `cv_worker/`. | Trong `≤ 10s`, Heartbeat Watchdog chuyển camera sang `OFFLINE`, toàn bộ ô sang `UNKNOWN`, chốt `ended_at = last_frame_at` (`CAMERA_OFFLINE`, giữ nguyên `Violation.status`) và tự restart có giới hạn. |
+| `ST-07` | A | 2 | `FR-01`, `BR-05`, `NFR-05` | Khởi chạy RTSP giả lập qua `scripts/staging/rtsp-harness`; cắt luồng `> 10s`, sau đó bật lại; thử cấu hình sai mật khẩu RTSP. | Cắt luồng → `OFFLINE`/`UNKNOWN`; bật lại → tự khôi phục trong `≤ 15s`; mật khẩu bị mask trên `CameraResponse`/log và không làm gián đoạn camera còn lại. |
+| `ST-08` | A | 2 | `FR-05`, `BR-05`, `NFR-06` | Bật `lan_readonly_enabled = true` kèm `APP_EXTERNAL_API_KEY`; gọi 3 API chỉ đọc `FR-05` từ LAN có/không `X-API-Key` và gọi endpoint UI/ghi từ LAN. | Có `X-API-Key` đúng → `200 OK` (ô camera `OFFLINE` hiển thị `UNKNOWN`, không gộp vào `EMPTY`); thiếu/sai khóa → `401`; đường dẫn UI hoặc ghi từ LAN → `403`. |
+| `ST-09` | A | 2 | `NFR-06`, STRIDE | Gửi request `GET` có header `Host` lạ (DNS Rebinding), gọi `POST`/`PATCH` thiếu cookie `sp_session` hoặc sai `Origin`, gọi `/__launch` lại lần 2 và `/__internal/worker/*` sai `X-Worker-Token`. | `Host` lạ → `403`; thiếu cookie/sai `Origin` → `401`/`403`; launch token dùng lại → `401`; sai `X-Worker-Token` → `401`; đủ 4 security headers trên phản hồi. |
+| `ST-10` | A | 3 | `NFR-04`, `NFR-05`, `NFR-03` | Chạy bước **Pipe-clean** `soak_test.py --duration-sec 180 --cameras 1 --with-mjpeg` trước; sau đó chạy bản nghiệm thu `soak_test.py --duration-sec 1800 --cameras 2 --with-mjpeg --model models/yolo.onnx` (cắm sạc, tắt tác vụ nặng nền). | Bản chốt bắt buộc `detector_mode = "onnx"`: `0` crash, tăng ròng `worker_rss_mb` và `backend_rss_mb` đều `< 10%` sau warmup, ghi nhận `max_wal_size_mb` ổn định, `mjpeg_frames_received > 0`, API P95 `≤ 300 ms`, SSE P95 `≤ 5s`, `1–2 FPS/cam` (CPU-only) hoặc `≥ 5 FPS/cam` (GPU). |
+| `ST-11` | B | 4 | `NFR-01`, `BR-01`, `BR-02` | Chạy `training/eval_nfr.py` trên hai lát cắt `day_shadow` và `night_wet` (`PKLot`/`CNRPark+EXT` + video thực tế), kèm 3 kiểm tra hành vi ML (Mục 3.1). | `day_shadow`: `F1 ≥ 88%` (mục tiêu `≥ 92%`), `Precision(EMPTY) ≥ 90%` (mục tiêu `≥ 94%`); `night_wet`: `F1 ≥ 78%` (mục tiêu `≥ 85%`); đạt 3 kiểm tra hành vi ML. |
+| `ST-12` | B | 4 | `NFR-02`, `BR-04` | Chạy `training/eval_nfr.py` trên tập kịch bản đỗ sai vùng cấm (có che khuất ngắn `≤ 5s` và rời vùng). | `Precision ≥ 75%`, `Recall ≥ 80%` (mục tiêu `≥ 85%`); sai số thời lượng dừng `≤ ±10s` (mục tiêu `≤ ±5s`) so với đo tay. |
+
+### 3.1. ML Behavioral Sanity Checks (bổ sung cho `ST-11`/`ST-12`)
+
+- **Invariance test (`BR-07`, `BR-01`):** Đánh giá cùng cảnh ở độ phân giải `1080p`, `720p`, `416px` và khi thêm đối tượng `person` đi qua ô trống → trạng thái các ô đỗ không thay đổi.
+- **Perturbation test (`NFR-01`):** Giảm độ sáng hoặc thêm nhiễu nhẹ lên tập ảnh ban ngày để đo mức suy giảm `F1` và xác nhận không tụt đột biến trước khi thử video đêm thật.
+- **Directional expectation test (`BR-01`, `BR-02`):** Tăng `bottom_band_ratio` (vd. `0.25 → 0.50`) trên cùng tập bounding box không được làm tăng số ô dự đoán `OCCUPIED`.
 
 ---
 
-## 4. Checklist Exploratory & Abuse-Case cho 4 màn hình UI
+## 4. Session-Based Exploratory Charters (`EC-01`–`EC-04`, 30 phút/phiên)
 
-| Màn hình | Kiểm thử khám phá (`Exploratory`) | Kịch bản lạm dụng / ca biên (`Abuse-Case`) |
+Áp dụng cấu trúc `Explore <phân hệ> with <công cụ/dữ liệu> to discover <rủi ro>` kết hợp heuristics `Zero / One / Many`, `State / Interrupt`, `Boundary on/off point` và `Abuse-case`:
+
+| Mã | Charter (30 phút/phiên) | Heuristics & Mũi nhọn kiểm tra |
 | --- | --- | --- |
-| **Live Monitor** | Chuyển qua lại giữa các camera, bật/tắt stream, kiểm tra trạng thái `Empty` khi chưa có vùng và `UNKNOWN` khi mất tín hiệu. | Mạng cục bộ gián đoạn thoáng qua / khởi động lại `backend/`: SSE phải tự khôi phục hoặc hiển thị `Error` rõ ràng, không cộng nhầm `UNKNOWN` vào `EMPTY`. |
-| **Zone Editor** | Vẽ nhiều ô liền kề, sửa đỉnh và ngưỡng `T` khi camera `ONLINE`; kiểm tra độ khớp tọa độ khi thu phóng cửa sổ trình duyệt (`BR-07`). | Cố vẽ khi camera `OFFLINE`; nhập `T = 0`, `T = -5`, tên vùng chứa ký tự đặc biệt/XSS (`<script>`) → bị escape/chặn an toàn và gắn lỗi cạnh trường nhập. |
-| **Violations** | Lọc kết hợp ngày/camera/trạng thái, duyệt phân trang `cursor`, mở ảnh `Snapshot` và thực hiện `OPEN → ACKNOWLEDGED → RESOLVED`. | Bấm đóng ngược từ `RESOLVED → OPEN` hoặc bấm kép nút xác nhận liên tục → backend trả `409 INVALID_STATUS_TRANSITION`, UI không treo; mở ảnh hết TTL thấy thông báo rõ ràng. |
-| **Camera & System Health** | Sửa tham số toàn cục (debounce, grace period, TTL), bật/tắt camera, xem log xoay vòng và chỉ số FPS/provider. | Nhập `source_uri` dạng `file:///etc/passwd`, `http://...`, tệp `.txt` hoặc TTL ngoài `7–30` ngày → bị từ chối rõ ràng; kiểm tra không lộ mật khẩu RTSP trong DOM/DevTools Network. |
+| `EC-01` | Explore **Live Monitor & Streaming** with `0 / 1 / 2` camera, DevTools Network và thao tác bật/tắt luồng liên tục to discover rò rỉ tài nguyên hoặc hiển thị sai `UNKNOWN`. | `Zero / One / Many`: `0 / 1 / 2` camera, `0 / 1 / 20+` vùng. `State / Interrupt`: ngắt mạng cục bộ, khởi động lại `backend/`, rời/quay lại tab liên tục; xác nhận không cộng nhầm `UNKNOWN` vào `EMPTY` và không rò `EventSource`/MJPEG. |
+| `EC-02` | Explore **Zone Editor & State Interrupt** with camera `ONLINE`/`OFFLINE` và thao tác vẽ/chỉnh/xóa vùng to discover lệch tọa độ, lỗi đồng bộ cấu hình hoặc mất lịch sử vi phạm. | `State / Interrupt`: sửa/xóa vùng `NO_PARKING` đúng lúc có vi phạm đang mở; thu phóng cửa sổ trình duyệt (`BR-07`). `Boundary` & `Abuse-case`: `T = 4 / 5`, đa giác tự cắt, nhập `<script>` vào `label` → escape/chặn an toàn và gắn lỗi cạnh trường. |
+| `EC-03` | Explore **Violations & Evidence Lifecycle** with bộ lọc tổ hợp, phân trang cursor và thao tác xác nhận nhanh to discover sai vòng đời trạng thái hoặc lỗi hiển thị ảnh đã thu hồi. | `Zero / One / Many`: `0` vi phạm, nhiều trang cursor. `Abuse-case`: double-click xác nhận/đóng, gửi chuyển ngược `RESOLVED → OPEN` (`409 INVALID_STATUS_TRANSITION`), mở ảnh `410` TTL/FIFO và xác nhận `Violation` vẫn còn sau xóa mềm camera/vùng. |
+| `EC-04` | Explore **Camera/Settings, Desktop Shell & Security** with biên tham số, URI độc hại và DevTools Network to discover *mock drift*, lộ bí mật hoặc lỗi vòng đời launcher. | `State / Interrupt`: quan sát **Edge Startup Boost** thoát `< 2s`. `Boundary`: `ttl_days = 6 / 7 / 30 / 31`, `debounce = 0 / 1 / 2.5`. `Abuse-case`: `source_uri` `file://`, `http://`, `.txt`; xác nhận `0` lộ mật khẩu RTSP trên DOM/Network và đối chiếu payload thật với mock của Vitest. |
 
 ---
 
@@ -84,7 +109,18 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 
 ---
 
-## 6. Acceptance Report Template (`NFR-01`–`NFR-08`)
+## 6. Risks, Contingencies & Mock-Drift Mitigation
+
+| Rủi ro | Dấu hiệu kích hoạt (*Trigger*) | Kế hoạch dự phòng |
+| --- | --- | --- |
+| **Chưa có video đêm/đường ướt thực tế** | Chưa thu thập đủ clip bãi xe ban đêm trước hạn báo cáo | Nghiệm thu và ghi biên bản **Chặng A** trước; ghi rõ giới hạn trên báo cáo cho tới khi thu được clip thật để hoàn tất **Chặng B**. |
+| **Mô hình ONNX pretrained trượt `NFR-01` trên `night_wet`** | `F1(night_wet) < 78%` khi chạy `ST-11` | Kích hoạt fine-tune tách rời trong `training/` theo `ADR-0002`, xuất lại `models/yolo.onnx` và chạy lại `ST-11`/`ST-12`. |
+| **Thiếu CUDA/cuDNN trên máy chấm** | Log `cv_worker/` ghi fallback `CPUExecutionProvider` | Chuyển chế độ CPU-only fallback (`1–2 FPS/cam`), ghi rõ `execution_provider = CPU` trong báo cáo `ST-10`. |
+| ***Mock drift* giữa Vitest Frontend và Backend thật** | UI lỗi parse/sai trạng thái dù `npm run test` xanh | Bắt buộc đối chiếu trực tiếp Network tab (status code + JSON payload) với hợp đồng trong `ST-02`–`ST-04` và `EC-04`; cập nhật mock khớp payload thật. |
+
+---
+
+## 7. Acceptance Report Template (`NFR-01`–`NFR-08`)
 
 > Điền kết quả sau khi thực thi xong các kịch bản `ST-01`–`ST-12` và checklist Mục 4–5. Tuyệt đối **không** điền số liệu ước lượng hoặc giả lập.
 
@@ -94,7 +130,7 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 | `NFR-02` | Vi phạm vùng cấm: `Precision ≥ 75%`, `Recall ≥ 80%` (MT `≥ 85%`), sai số thời lượng `≤ ±10s` (MT `≤ ±5s`) | — | `PENDING_STAGE_TEST` | Đính kèm báo cáo JSON từ `ST-12` (`training/eval_nfr.py`) |
 | `NFR-03` | Độ trễ cập nhật `Live Monitor` / `FR-05` sau debounce: P95 `≤ 5s` | — | `PENDING_STAGE_TEST` | Đính kèm kết quả SSE latency từ `ST-03`, `ST-10` |
 | `NFR-04` | CPU-only `1–2 FPS/cam`, GPU `≥ 5 FPS/cam`; API cục bộ P95 `≤ 300 ms` (2 cam) | — | `PENDING_STAGE_TEST` | Đính kèm thông tin phần cứng & JSON từ `ST-10` |
-| `NFR-05` | Chạy liên tục `≥ 30` phút: RAM tăng ròng `< 10%`, `0` crash, tự khôi phục RTSP `≤ 15s` | — | `PENDING_STAGE_TEST` | Đính kèm log từ `ST-06`, `ST-07`, `ST-10` |
+| `NFR-05` | Chạy liên tục `≥ 30` phút: RAM tăng ròng `< 10%` (cả worker & backend), `0` crash, tự khôi phục RTSP `≤ 15s` | — | `PENDING_STAGE_TEST` | Đính kèm log từ `ST-06`, `ST-07`, `ST-10` (`soak_report.json`) |
 | `NFR-06` | Bind mặc định `127.0.0.1`; 100% thao tác ghi bảo vệ bằng phiên cục bộ; allowlist `Host` & mask `source_uri` | — | `PENDING_STAGE_TEST` | Đính kèm kết quả từ `ST-08`, `ST-09` |
 | `NFR-07` | 100% `Snapshot` che mờ trước khi ghi; `0` video gốc lưu tích lũy; xóa TTL `7–30` ngày + FIFO 500 MB | — | `PENDING_STAGE_TEST` | Đính kèm biên bản soi trực quan Mục 5 & `ST-04`, `ST-05` |
 | `NFR-08` | 100% ngưỡng (`T`, debounce, TTL, vùng) cấu hình qua UI/API; có log đổi trạng thái & lỗi luồng | — | `PENDING_STAGE_TEST` | Đính kèm kết quả từ `ST-02`, `ST-07` & kiểm tra `data/logs/` |

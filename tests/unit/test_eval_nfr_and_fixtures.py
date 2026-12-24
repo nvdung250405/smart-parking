@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 from pathlib import Path
 
 import cv2
 import pytest
 import yaml
 
-from scripts.benchmark.soak_test import compute_percentile, evaluate_soak_thresholds
+from scripts.benchmark.soak_test import (
+    compute_percentile,
+    evaluate_soak_thresholds,
+    get_pid_rss_mb,
+)
 from tests._helpers import REPO_ROOT
 from training.eval_nfr import (
     SlotEvalRecord,
@@ -247,6 +252,26 @@ def test_compute_percentile_and_soak_threshold_checks() -> None:
     assert bad_api_and_crash["sse_p95_ok"] is False
     assert bad_api_and_crash["avg_fps_ok"] is False
     assert bad_api_and_crash["passed"] is False
+
+    bad_backend_ram = evaluate_soak_thresholds(
+        {
+            "ram_growth_pct": 2.0,
+            "backend_ram_growth_pct": 10.0,
+            "crash_count": 0,
+            "api_p95_ms": 120.0,
+            "sse_p95_sec": 1.5,
+            "avg_fps_per_camera": 2.0,
+        }
+    )
+    assert bad_backend_ram["backend_ram_growth_ok"] is False
+    assert bad_backend_ram["passed"] is False
+
+
+def test_get_pid_rss_mb_reports_current_process_and_rejects_invalid_pid() -> None:
+    rss_mb = get_pid_rss_mb(os.getpid())
+    assert rss_mb is not None
+    assert rss_mb > 0.0
+    assert get_pid_rss_mb(-1) is None
 
 
 def test_rtsp_harness_yaml_configs_are_valid_and_external_only() -> None:
