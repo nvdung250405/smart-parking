@@ -20,8 +20,7 @@ from apps.desktop.launcher import (
     stop_backend_process,
     wait_for_ready,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from tests._helpers import REPO_ROOT
 
 
 def test_find_free_port_returns_bindable_port() -> None:

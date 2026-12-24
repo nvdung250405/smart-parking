@@ -1,0 +1,32 @@
+# External RTSP test simulator configuration only.
+# Smart Parking itself runs natively via apps.desktop.launcher, never in Docker.
+
+logLevel: info
+
+rtsp: true
+rtspAddress: :8554
+rtspTransports: [tcp, udp]
+
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+api: false
+metrics: false
+pprof: false
+playback: false
+
+authMethod: internal
+authInternalUsers:
+  - user: testuser
+    pass: testpass
+    ips: []
+    permissions:
+      - action: publish
+        path: "~^cam[12]$"
+      - action: read
+        path: "~^cam[12]$"
+
+paths:
+  cam1: {}
+  cam2: {}
