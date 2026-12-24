@@ -1,0 +1,544 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://smart-parking.local/schemas/cv-pipeline/v1.json",
+  "title": "Smart Parking CV Pipeline Internal Contract",
+  "description": "Hợp đồng JSON Schema (Draft 2020-12) cho 3 thông điệp JSON trên kênh nội bộ /__internal/worker/* giữa tiến trình cv_worker/ và backend/ (xác thực qua header X-Worker-Token). Lưu ý: kênh truyền khung hình JPEG trực tiếp (PUT /__internal/worker/cameras/{id}/frame, Content-Type: image/jpeg) là kênh binary tách biệt và được đặc tả riêng tại docs/contracts/openapi.yaml.",
+  "oneOf": [
+    { "$ref": "#/$defs/WorkerEventBatchRequest" },
+    { "$ref": "#/$defs/WorkerEventBatchResponse" },
+    { "$ref": "#/$defs/WorkerConfigResponse" }
+  ],
+  "$defs": {
+    "SchemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Phiên bản hợp đồng kênh nội bộ cv_worker/ <-> backend/."
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Chuỗi không rỗng và có ít nhất một ký tự không phải khoảng trắng (hỗ trợ cả chuỗi nhiều dòng)."
+    },
+    "UtcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "Mốc thời gian chuẩn ISO-8601 UTC tròn giây bắt buộc có hậu tố 'Z' (ví dụ: 2026-12-24T03:00:00Z), không có phần lẻ giây để đảm bảo so sánh chuỗi CHECK/ORDER BY trong SQLite chính xác 100%."
+    },
+    "NormalizedPoint": {
+      "type": "array",
+      "description": "Một điểm tọa độ [x, y] chuẩn hóa trong đoạn [0.0, 1.0] theo BR-07.",
+      "prefixItems": [
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      ],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": false
+    },
+    "NormalizedPolygon": {
+      "type": "array",
+      "description": "Đa giác gồm tối thiểu 3 đỉnh chuẩn hóa [0.0, 1.0] (BR-07).",
+      "items": { "$ref": "#/$defs/NormalizedPoint" },
+      "minItems": 3
+    },
+    "SourceType": {
+      "type": "string",
+      "enum": ["RTSP", "VIDEO_FILE"],
+      "description": "Loại nguồn video của camera (khớp cameras.source_type trong schema.sql)."
+    },
+    "CameraConnectivity": {
+      "type": "string",
+      "enum": ["ONLINE", "OFFLINE"],
+      "description": "Trạng thái kết nối của camera (khớp cameras.connectivity trong schema.sql)."
+    },
+    "ZoneType": {
+      "type": "string",
+      "enum": ["PARKING_SLOT", "NO_PARKING"],
+      "description": "Loại vùng đa giác trên khung hình camera (khớp zones.zone_type trong schema.sql)."
+    },
+    "SlotStatus": {
+      "type": "string",
+      "enum": ["EMPTY", "OCCUPIED", "UNKNOWN"],
+      "description": "Trạng thái hiện hành của một ô đỗ PARKING_SLOT (khớp slot_states.status trong schema.sql)."
+    },
+    "TerminationReason": {
+      "type": "string",
+      "enum": ["VEHICLE_LEFT", "CAMERA_OFFLINE"],
+      "description": "Lý do hệ thống tự động chốt ended_at của một Violation (BR-04, BR-05)."
+    },
+    "ExecutionProvider": {
+      "type": "string",
+      "enum": ["CUDA", "OPENVINO", "CPU"],
+      "description": "Execution Provider ONNX Runtime hiện đang dùng trong phiên suy luận (ADR-0002)."
+    },
+    "CameraRuntimeMetrics": {
+      "type": "object",
+      "description": "Chỉ số sức khỏe vận hành của luồng camera và tiến trình cv_worker/ (FR-06, NFR-08).",
+      "additionalProperties": false,
+      "required": [
+        "fps",
+        "inference_ms",
+        "provider",
+        "worker_rss_mb",
+        "last_frame_at"
+      ],
+      "properties": {
+        "fps": {
+          "type": "number",
+          "minimum": 0.0,
+          "description": "Tốc độ xử lý thực tế (khung hình/giây) của camera."
+        },
+        "inference_ms": {
+          "type": "number",
+          "minimum": 0.0,
+          "description": "Thời gian suy luận ONNX trung bình cho mỗi khung hình (ms)."
+        },
+        "provider": {
+          "$ref": "#/$defs/ExecutionProvider"
+        },
+        "worker_rss_mb": {
+          "type": "number",
+          "minimum": 0.0,
+          "description": "Mức tiêu thụ bộ nhớ thường trú (RSS, tính bằng MB) của tiến trình cv_worker/."
+        },
+        "last_frame_at": {
+          "oneOf": [
+            { "$ref": "#/$defs/UtcTimestamp" },
+            { "type": "null" }
+          ],
+          "description": "Mốc UTC nhận khung hình hợp lệ gần nhất của camera (null nếu chưa nhận được khung nào)."
+        }
+      }
+    },
+    "AnonymizedSnapshotPayload": {
+      "type": "object",
+      "description": "Ảnh bằng chứng vi phạm đã được cv_worker/privacy.py che mờ trong RAM trước khi gửi sang backend/ lưu nguyên tử cùng Violation (BR-06, NFR-07, ADR-0004).",
+      "additionalProperties": false,
+      "required": [
+        "snapshot_id",
+        "captured_at",
+        "anonymized",
+        "mime_type",
+        "image_base64"
+      ],
+      "properties": {
+        "snapshot_id": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "captured_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "anonymized": {
+          "type": "boolean",
+          "const": true,
+          "description": "Khóa cứng true ở tầng hợp đồng: tuyệt đối không chấp nhận ảnh chưa che mờ (BR-06, NFR-07)."
+        },
+        "mime_type": {
+          "type": "string",
+          "const": "image/jpeg"
+        },
+        "image_base64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/jpeg",
+          "description": "Dữ liệu JPEG mã hóa base64 (giới hạn ~500 KB sau nén) để ghi nguyên tử cùng Violation trong một transaction SQLite."
+        }
+      }
+    },
+    "SlotStateItem": {
+      "type": "object",
+      "description": "Trạng thái đã qua bộ lọc chống nhiễu (debounce) của một ô PARKING_SLOT (BR-03).",
+      "additionalProperties": false,
+      "required": ["zone_id", "status", "confidence", "updated_at"],
+      "properties": {
+        "zone_id": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "status": {
+          "$ref": "#/$defs/SlotStatus"
+        },
+        "confidence": {
+          "oneOf": [
+            { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            { "type": "null" }
+          ]
+        },
+        "updated_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      }
+    },
+    "SlotStatesSyncEvent": {
+      "type": "object",
+      "description": "Đồng bộ trạng thái một hoặc nhiều ô đỗ của camera sau debounce/reset (BR-03, BR-05).",
+      "additionalProperties": false,
+      "required": ["event_id", "event_type", "occurred_at", "slots"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "SLOT_STATES_SYNC" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/SlotStateItem" }
+        }
+      }
+    },
+    "ViolationOpenedEvent": {
+      "type": "object",
+      "description": "Sự kiện mở Violation mới khi ô tô dừng trong vùng NO_PARKING đạt >= T giây, kèm Snapshot đã che mờ (BR-04, BR-06).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "violation_id",
+        "zone_id",
+        "started_at",
+        "detected_at",
+        "duration_sec",
+        "snapshot"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "VIOLATION_OPENED" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "violation_id": { "$ref": "#/$defs/NonEmptyString" },
+        "zone_id": { "$ref": "#/$defs/NonEmptyString" },
+        "started_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "detected_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "duration_sec": { "type": "integer", "minimum": 0 },
+        "snapshot": { "$ref": "#/$defs/AnonymizedSnapshotPayload" }
+      }
+    },
+    "ViolationUpdatedEvent": {
+      "type": "object",
+      "description": "Cập nhật thời lượng duration_sec cho Violation đang diễn ra trong cùng đợt dừng (BR-04).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "violation_id",
+        "zone_id",
+        "duration_sec"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "VIOLATION_UPDATED" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "violation_id": { "$ref": "#/$defs/NonEmptyString" },
+        "zone_id": { "$ref": "#/$defs/NonEmptyString" },
+        "duration_sec": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ViolationEndedEvent": {
+      "type": "object",
+      "description": "Hệ thống tự chốt ended_at của đợt vi phạm khi xe rời vùng quá grace period hoặc camera mất kết nối (BR-04, BR-05).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "violation_id",
+        "zone_id",
+        "ended_at",
+        "termination_reason",
+        "duration_sec"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "VIOLATION_ENDED" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "violation_id": { "$ref": "#/$defs/NonEmptyString" },
+        "zone_id": { "$ref": "#/$defs/NonEmptyString" },
+        "ended_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "termination_reason": { "$ref": "#/$defs/TerminationReason" },
+        "duration_sec": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ConnectivityChangeEvent": {
+      "type": "object",
+      "description": "Sự kiện chuyển trạng thái kết nối ONLINE/OFFLINE của camera (BR-05, NFR-08).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "previous_connectivity",
+        "new_connectivity",
+        "message"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "CONNECTIVITY_CHANGE" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "previous_connectivity": {
+          "oneOf": [
+            { "$ref": "#/$defs/CameraConnectivity" },
+            { "type": "null" }
+          ]
+        },
+        "new_connectivity": { "$ref": "#/$defs/CameraConnectivity" },
+        "message": { "type": "string" }
+      }
+    },
+    "StreamErrorEvent": {
+      "type": "object",
+      "description": "Sự kiện lỗi đọc luồng video/RTSP; trường message bắt buộc đã mask mật khẩu RTSP (NFR-06, NFR-08).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "error_code",
+        "message"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "STREAM_ERROR" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "error_code": { "$ref": "#/$defs/NonEmptyString" },
+        "message": {
+          "type": "string",
+          "description": "Thông báo lỗi đã ẩn/mask mật khẩu RTSP (không chứa thông tin xác thực thô)."
+        }
+      }
+    },
+    "EofLoopResetEvent": {
+      "type": "object",
+      "description": "Sự kiện nguồn VIDEO_FILE chạm EOF và quay lại đầu clip (loop_enabled = true), xác nhận đã đặt lại toàn bộ bộ đếm trạng thái tạm (FR-01).",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "loop_count",
+        "message"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/NonEmptyString" },
+        "event_type": { "type": "string", "const": "EOF_LOOP_RESET" },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "loop_count": { "type": "integer", "minimum": 1 },
+        "message": { "type": "string" }
+      }
+    },
+    "WorkerDomainEvent": {
+      "description": "Đa hình 7 sự kiện miền do cv_worker/ phát sinh, phân biệt bởi event_type.",
+      "oneOf": [
+        { "$ref": "#/$defs/SlotStatesSyncEvent" },
+        { "$ref": "#/$defs/ViolationOpenedEvent" },
+        { "$ref": "#/$defs/ViolationUpdatedEvent" },
+        { "$ref": "#/$defs/ViolationEndedEvent" },
+        { "$ref": "#/$defs/ConnectivityChangeEvent" },
+        { "$ref": "#/$defs/StreamErrorEvent" },
+        { "$ref": "#/$defs/EofLoopResetEvent" }
+      ]
+    },
+    "WorkerRuntimeSettings": {
+      "type": "object",
+      "description": "Tập tham số vận hành toàn cục đồng bộ từ bảng system_settings xuống cv_worker/ (FR-06).",
+      "additionalProperties": false,
+      "required": [
+        "debounce_occupied_sec",
+        "debounce_empty_sec",
+        "grace_period_sec",
+        "default_violation_threshold_sec",
+        "camera_offline_timeout_sec",
+        "bottom_band_ratio",
+        "ttl_days"
+      ],
+      "properties": {
+        "debounce_occupied_sec": { "type": "integer", "minimum": 1 },
+        "debounce_empty_sec": { "type": "integer", "minimum": 1 },
+        "grace_period_sec": { "type": "integer", "minimum": 0 },
+        "default_violation_threshold_sec": { "type": "integer", "minimum": 5 },
+        "camera_offline_timeout_sec": { "type": "integer", "minimum": 5 },
+        "bottom_band_ratio": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+        "ttl_days": { "type": "integer", "minimum": 7, "maximum": 30 }
+      }
+    },
+    "WorkerZoneConfig": {
+      "type": "object",
+      "description": "Cấu hình một vùng đa giác hoạt động gửi xuống cv_worker/ (khớp bảng zones trong schema.sql).",
+      "additionalProperties": false,
+      "required": [
+        "zone_id",
+        "label",
+        "zone_type",
+        "polygon",
+        "violation_threshold_sec"
+      ],
+      "properties": {
+        "zone_id": { "$ref": "#/$defs/NonEmptyString" },
+        "label": { "$ref": "#/$defs/NonEmptyString" },
+        "zone_type": { "$ref": "#/$defs/ZoneType" },
+        "polygon": { "$ref": "#/$defs/NormalizedPolygon" },
+        "violation_threshold_sec": {
+          "oneOf": [
+            { "type": "integer", "minimum": 5 },
+            { "type": "null" }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "zone_type": { "const": "NO_PARKING" }
+        },
+        "required": ["zone_type"]
+      },
+      "then": {
+        "properties": {
+          "violation_threshold_sec": {
+            "type": "integer",
+            "minimum": 5
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "violation_threshold_sec": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "WorkerCameraConfig": {
+      "type": "object",
+      "description": "Cấu hình một nguồn camera đang hoạt động gửi xuống cv_worker/ (FR-01, FR-02).",
+      "additionalProperties": false,
+      "required": [
+        "camera_id",
+        "lot_id",
+        "name",
+        "source_type",
+        "source_uri",
+        "loop_enabled",
+        "enabled",
+        "zones"
+      ],
+      "properties": {
+        "camera_id": { "$ref": "#/$defs/NonEmptyString" },
+        "lot_id": { "$ref": "#/$defs/NonEmptyString" },
+        "name": { "$ref": "#/$defs/NonEmptyString" },
+        "source_type": { "$ref": "#/$defs/SourceType" },
+        "source_uri": {
+          "$ref": "#/$defs/NonEmptyString",
+          "description": "URI nguồn đầy đủ chỉ truyền nội bộ tới cv_worker/ để kết nối; tuyệt đối không ghi raw source_uri (chứa mật khẩu RTSP) vào log hoặc thông báo lỗi."
+        },
+        "loop_enabled": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "zones": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WorkerZoneConfig" }
+        }
+      }
+    },
+    "WorkerEventBatchRequest": {
+      "type": "object",
+      "description": "Body của POST /__internal/worker/events do cv_worker/ gửi định kỳ hoặc theo sự kiện sang backend/.",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "message_type",
+        "batch_id",
+        "worker_id",
+        "camera_id",
+        "sequence_no",
+        "sent_at",
+        "metrics",
+        "events"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "message_type": { "type": "string", "const": "WORKER_EVENT_BATCH_REQUEST" },
+        "batch_id": {
+          "$ref": "#/$defs/NonEmptyString",
+          "description": "Khóa lũy đẳng (idempotency key) chống xử lý trùng khi retry HTTP nội bộ."
+        },
+        "worker_id": {
+          "$ref": "#/$defs/NonEmptyString",
+          "description": "Định danh tiến trình cv_worker/ hiện hành."
+        },
+        "camera_id": { "$ref": "#/$defs/NonEmptyString" },
+        "sequence_no": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Số thứ tự tăng đơn điệu theo camera trong mỗi vòng đời worker."
+        },
+        "sent_at": {
+          "$ref": "#/$defs/UtcTimestamp",
+          "description": "Dùng để backend/ cập nhật last_heartbeat_at cho Heartbeat Watchdog."
+        },
+        "metrics": { "$ref": "#/$defs/CameraRuntimeMetrics" },
+        "events": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/WorkerDomainEvent" },
+          "description": "Danh sách sự kiện miền; mảng rỗng [] biểu thị gói tin heartbeat thuần."
+        }
+      }
+    },
+    "WorkerEventBatchResponse": {
+      "type": "object",
+      "description": "Phản hồi 200 OK của POST /__internal/worker/events từ backend/ trả về cv_worker/.",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "message_type",
+        "batch_id",
+        "accepted",
+        "config_version",
+        "stream_needed",
+        "server_time"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "message_type": { "type": "string", "const": "WORKER_EVENT_BATCH_RESPONSE" },
+        "batch_id": { "$ref": "#/$defs/NonEmptyString" },
+        "accepted": { "type": "boolean", "const": true },
+        "config_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Phiên bản cấu hình mới nhất; nếu khác bản đang nạp, cv_worker/ gọi GET /__internal/worker/config."
+        },
+        "stream_needed": {
+          "type": "boolean",
+          "description": "Cờ báo cho luồng camera vừa gửi batch có cần đẩy JPEG 640p–720p tới PUT /__internal/worker/cameras/{id}/frame hay không."
+        },
+        "server_time": { "$ref": "#/$defs/UtcTimestamp" }
+      }
+    },
+    "WorkerConfigResponse": {
+      "type": "object",
+      "description": "Phản hồi 200 OK của GET /__internal/worker/config giúp cv_worker/ đồng bộ danh sách camera, vùng và tham số mới mà không đọc trực tiếp SQLite.",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "message_type",
+        "config_version",
+        "generated_at",
+        "settings",
+        "cameras"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/SchemaVersion" },
+        "message_type": { "type": "string", "const": "WORKER_CONFIG_RESPONSE" },
+        "config_version": { "type": "integer", "minimum": 1 },
+        "generated_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "settings": { "$ref": "#/$defs/WorkerRuntimeSettings" },
+        "cameras": {
+          "type": "array",
+          "minItems": 0,
+          "items": { "$ref": "#/$defs/WorkerCameraConfig" }
+        }
+      }
+    }
+  }
+}

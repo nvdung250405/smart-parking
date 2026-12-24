@@ -1,0 +1,40 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Frontend / Node
+node_modules/
+dist/
+
+# Runtime data, databases & secrets (never commit)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+models/
+.env
+.env.*
+!.env.example
+
+# Media & temporary files
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.jpg
+*.jpeg
+*.png
+*.tmp
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db

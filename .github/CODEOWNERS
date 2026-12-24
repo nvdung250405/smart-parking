@@ -1,0 +1,5 @@
+# Default ownership for Smart Parking governance, docs, verification, and runtime apps.
+/.agents/          @nvdung250405
+/docs/             @nvdung250405
+/scripts/verify/   @nvdung250405
+/apps/             @nvdung250405

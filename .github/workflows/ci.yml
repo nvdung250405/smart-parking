@@ -1,0 +1,43 @@
+name: Smart Parking Verification CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install verification dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # Khi bước sang pha code apps/ & tests/, chuyển sang cài từ pyproject.toml
+          # và chạy `python scripts/verify/run_all.py --strict-tools`.
+          python -m pip install pyyaml jsonschema
+
+      - name: Validate GitHub YAML files
+        run: python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in [pathlib.Path('.github/dependabot.yml'), *sorted(pathlib.Path('.github/workflows').glob('*.yml'))]]"
+
+      - name: Run deterministic verification suite
+        run: python scripts/verify/run_all.py

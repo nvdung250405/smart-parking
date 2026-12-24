@@ -1,0 +1,2169 @@
+openapi: 3.1.0
+info:
+  title: Smart Parking Local API
+  version: 1.0.0
+  description: |
+    Hợp đồng API chính thức (OpenAPI 3.1.0) cho hệ thống **Smart Parking (Chủ đề 12)** theo mô hình **Hybrid Local Desktop App** (Local Client–Server co-located).
+
+    ### Nguyên tắc bảo mật & vận hành bắt buộc
+    - **Loopback-Only vs LAN (`FR-05`):** `backend/` mặc định chỉ bind `127.0.0.1:<port>`. Khi bật chế độ LAN (`lan_readonly_enabled = true`), **CHỈ 3 endpoint `FR-05`** (`GET /api/v1/lots/{lot_id}/summary`, `GET /api/v1/lots/{lot_id}/slots`, `GET /api/v1/cameras/{camera_id}/slots`) được phép truy cập từ mạng LAN (bắt buộc kèm `X-API-Key`); mọi đường dẫn khác từ địa chỉ ngoài `127.0.0.1` đều bị middleware từ chối `403 Forbidden`.
+    - **Chống DNS Rebinding:** Middleware kiểm tra allowlist header `Host` cho **100% yêu cầu HTTP (bao gồm cả `GET`)**.
+    - **Bảo vệ thao tác ghi:** Mọi `POST`/`PUT`/`PATCH`/`DELETE` trên `/api/v1/*` bắt buộc có cookie phiên cục bộ `sp_session` (`HttpOnly; SameSite=Strict`) hợp lệ và vượt qua kiểm tra `Origin`/`Host` cùng origin.
+    - **Kênh nội bộ tách biệt:** `/__internal/worker/*` xác thực bằng `X-Worker-Token`; `/__internal/shutdown` xác thực bằng `X-Shutdown-Token`.
+    - **Security Headers bắt buộc trên phản hồi:** `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+    - **Chuẩn thời gian & tọa độ:** Mọi mốc thời gian dùng ISO-8601 UTC tròn giây hậu tố `Z` (`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`); mọi tọa độ đa giác chuẩn hóa trong đoạn `[0.0, 1.0]` (`BR-07`).
+
+servers:
+  - url: http://127.0.0.1:{port}
+    description: Local loopback server spawned by Desktop Shell Seam
+    variables:
+      port:
+        default: "8000"
+
+tags:
+  - name: Health & Desktop Shell
+    description: Health probes, đổi token phiên cục bộ và tắt mềm theo hợp đồng Desktop Shell Seam.
+  - name: Internal Worker
+    description: Kênh nội bộ giữa tiến trình cv_worker/ và backend/ (xác thực X-Worker-Token).
+  - name: Cameras
+    description: Quản lý nguồn camera RTSP / VIDEO_FILE, ảnh tham chiếu và luồng MJPEG (FR-01).
+  - name: Zones
+    description: Quản lý đa giác ô đỗ (PARKING_SLOT) và vùng cấm (NO_PARKING) trên khung hình camera (FR-02).
+  - name: Monitoring & External
+    description: Giám sát trực tiếp, SSE và truy vấn chỗ trống chỉ đọc cho External Consumer App (FR-03, FR-05).
+  - name: Violations
+    description: Tra cứu lịch sử đỗ sai, xác nhận/đóng cảnh báo và truy xuất ảnh bằng chứng đã che mờ (FR-04).
+  - name: System Health & Settings
+    description: Sức khỏe hệ thống, nhật ký kết nối camera và tham số vận hành toàn cục (FR-06, NFR-08).
+
+paths:
+  # ==========================================================================
+  # A. HEALTH & DESKTOP SHELL SEAM
+  # ==========================================================================
+  /api/health/live:
+    get:
+      tags: [Health & Desktop Shell]
+      operationId: get_health_live
+      summary: Liveness probe của tiến trình backend/
+      description: Trả 200 OK khi tiến trình backend/ đang sống. Không yêu cầu xác thực.
+      security: []
+      responses:
+        "200":
+          description: Tiến trình backend/ đang hoạt động.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthLiveResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/health/ready:
+    get:
+      tags: [Health & Desktop Shell]
+      operationId: get_health_ready
+      summary: Readiness probe của backend/ và SQLite
+      description: |
+        Trả `200 OK` ngay khi `backend/` và SQLite sẵn sàng để Desktop Shell Seam luôn mở được giao diện kể cả khi chưa cấu hình camera hoặc camera đang `OFFLINE`.
+        Trạng thái của tiến trình suy luận được phản ánh qua trường `worker_status` (`READY` / `NO_CAMERAS` / `DEGRADED`). Chỉ trả `503` khi DB hoặc backend chưa sẵn sàng.
+      security: []
+      responses:
+        "200":
+          description: Backend và SQLite đã sẵn sàng phục vụ.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReadyResponse"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /__launch:
+    get:
+      tags: [Health & Desktop Shell]
+      operationId: launch_desktop_session
+      summary: Đổi APP_LAUNCH_TOKEN dùng 1 lần lấy cookie phiên cục bộ
+      description: |
+        Điểm vào của Desktop Shell Seam. Kiểm tra token dùng 1 lần `t` (`APP_LAUNCH_TOKEN`), cấp cookie phiên `sp_session` với thuộc tính `HttpOnly; SameSite=Strict; Path=/` và chuyển hướng `302 Found` về `/`.
+      security: []
+      parameters:
+        - name: t
+          in: query
+          required: true
+          description: Token khởi chạy dùng 1 lần (`APP_LAUNCH_TOKEN`) do lớp vỏ desktop/ truyền vào.
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+      responses:
+        "302":
+          description: Cấp cookie phiên thành công và chuyển hướng về trang gốc `/`.
+          headers:
+            Location:
+              required: true
+              description: Đường dẫn chuyển hướng sau khi cấp phiên (luôn là `/`).
+              schema:
+                type: string
+                const: "/"
+            Set-Cookie:
+              required: true
+              description: Cookie phiên cục bộ `sp_session=<token>; HttpOnly; SameSite=Strict; Path=/`.
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /__internal/shutdown:
+    post:
+      tags: [Health & Desktop Shell]
+      operationId: shutdown_backend
+      summary: Yêu cầu backend/ tắt mềm sạch
+      description: |
+        Được lớp vỏ desktop/ gọi khi người dùng đóng cửa sổ ứng dụng hoặc nhấn `Ctrl+C`.
+        Backend dừng `cv_worker/`, chạy `PRAGMA wal_checkpoint(TRUNCATE)` trên SQLite rồi thoát tiến trình.
+      security:
+        - ShutdownTokenAuth: []
+      responses:
+        "202":
+          description: Đã tiếp nhận yêu cầu tắt mềm.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShutdownResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # B. INTERNAL WORKER CHANNEL
+  # ==========================================================================
+  /__internal/worker/events:
+    post:
+      tags: [Internal Worker]
+      operationId: ingest_worker_events
+      summary: Tiếp nhận batch sự kiện và heartbeat từ cv_worker/
+      description: |
+        Kênh JSON nội bộ cho `cv_worker/` gửi định kỳ heartbeat hoặc batch sự kiện miền (`SLOT_STATES_SYNC`, `VIOLATION_*`, `CONNECTIVITY_CHANGE`, `STREAM_ERROR`, `EOF_LOOP_RESET`).
+        Backend ghi SQLite WAL theo mô hình Single-Writer và trả về `config_version` + cờ `stream_needed`.
+      security:
+        - WorkerTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./cv-pipeline.schema.json#/$defs/WorkerEventBatchRequest"
+      responses:
+        "200":
+          description: Đã tiếp nhận và xử lý batch sự kiện (lũy đẳng theo `batch_id`).
+          content:
+            application/json:
+              schema:
+                $ref: "./cv-pipeline.schema.json#/$defs/WorkerEventBatchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /__internal/worker/config:
+    get:
+      tags: [Internal Worker]
+      operationId: get_worker_config
+      summary: Nạp cấu hình camera, vùng và tham số vận hành mới nhất cho cv_worker/
+      description: |
+        Được `cv_worker/` gọi khi khởi động hoặc khi phát hiện `config_version` trả về từ `POST /__internal/worker/events` thay đổi.
+        Đảm bảo `cv_worker/` không bao giờ đọc trực tiếp tệp SQLite.
+      security:
+        - WorkerTokenAuth: []
+      responses:
+        "200":
+          description: Cấu hình đồng bộ mới nhất cho tiến trình `cv_worker/`.
+          content:
+            application/json:
+              schema:
+                $ref: "./cv-pipeline.schema.json#/$defs/WorkerConfigResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /__internal/worker/cameras/{camera_id}/frame:
+    put:
+      tags: [Internal Worker]
+      operationId: upload_worker_camera_frame
+      summary: Đẩy khung hình JPEG (640p–720p) vào ring buffer RAM của backend/
+      description: |
+        Kênh binary tách biệt hoàn toàn khỏi JSON event. `cv_worker/` chỉ đẩy khung hình JPEG (tối đa 512 KB) khi `backend/` báo `stream_needed = true` (mở Live Monitor hoặc cần ảnh tham chiếu cho Zone Editor).
+        Backend lưu vào ring buffer RAM kích thước 1 để phát MJPEG/ảnh tĩnh mà không mở kết nối RTSP thứ hai.
+      security:
+        - WorkerTokenAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CameraIdParam"
+      requestBody:
+        required: true
+        description: Dữ liệu ảnh JPEG (640p–720p, tối đa 512 KB).
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              contentMediaType: image/jpeg
+      responses:
+        "204":
+          description: Đã cập nhật khung hình mới nhất vào ring buffer RAM.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # C. CAMERAS (FR-01)
+  # ==========================================================================
+  /api/v1/cameras:
+    get:
+      tags: [Cameras]
+      operationId: list_cameras
+      summary: Liệt kê danh sách camera đang hoạt động
+      description: Trả danh sách camera chưa bị soft-delete. Trường `source_uri_masked` đã ẩn mật khẩu RTSP theo kiểm soát STRIDE.
+      security: []
+      parameters:
+        - name: lot_id
+          in: query
+          required: false
+          description: Mã bãi đỗ xe cần lọc (mặc định `default-lot`).
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+            default: default-lot
+        - name: enabled
+          in: query
+          required: false
+          description: Lọc theo trạng thái bật/tắt camera.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Danh sách camera đang hoạt động.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    post:
+      tags: [Cameras]
+      operationId: create_camera
+      summary: Thêm mới nguồn camera RTSP hoặc tệp video giả lập
+      description: |
+        Kiểm tra chặt allowlist của `source_uri` (`rtsp://` hoặc `rtsps://` với `RTSP`; đường dẫn tệp `.mp4`, `.mkv`, `.avi` hợp lệ với `VIDEO_FILE`).
+        Tăng `config_version` để đồng bộ xuống `cv_worker/`.
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CameraCreateRequest"
+      responses:
+        "201":
+          description: Tạo camera thành công.
+          headers:
+            Location:
+              required: true
+              description: Đường dẫn tài nguyên camera vừa tạo (`/api/v1/cameras/{camera_id}`).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cameras/{camera_id}:
+    parameters:
+      - $ref: "#/components/parameters/CameraIdParam"
+    get:
+      tags: [Cameras]
+      operationId: get_camera
+      summary: Lấy chi tiết một camera
+      security: []
+      responses:
+        "200":
+          description: Thông tin camera (đã mask mật khẩu RTSP).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      tags: [Cameras]
+      operationId: update_camera
+      summary: Cập nhật từng phần cấu hình camera
+      description: Cho phép cập nhật tên, loại nguồn, `source_uri`, `loop_enabled` hoặc bật/tắt `enabled`. Tăng `config_version` sau khi lưu.
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CameraUpdateRequest"
+      responses:
+        "200":
+          description: Cập nhật camera thành công.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      tags: [Cameras]
+      operationId: delete_camera
+      summary: Xóa mềm (soft-delete) camera và bảo toàn lịch sử vi phạm
+      description: |
+        Đánh dấu `deleted_at != null`, đặt `enabled = false`, `connectivity = OFFLINE` và chuyển toàn bộ ô thuộc camera ngừng cập nhật/sang `UNKNOWN`.
+        Tuyệt đối không xóa lịch sử `violations` đã ghi nhận (`FR-01`).
+      security:
+        - SessionCookieAuth: []
+      responses:
+        "204":
+          description: Đã soft-delete camera thành công.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cameras/{camera_id}/snapshot:
+    get:
+      tags: [Cameras]
+      operationId: get_camera_snapshot
+      summary: Lấy ảnh tĩnh tham chiếu mới nhất cho Zone Editor (FR-02)
+      description: Phục vụ khung hình JPEG mới nhất từ ring buffer RAM của `backend/`. Nếu camera đang `OFFLINE` và chưa có ảnh tham chiếu thì trả `503` (`CAMERA_OFFLINE_NO_FRAME`).
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/CameraIdParam"
+      responses:
+        "200":
+          description: Ảnh tĩnh tham chiếu định dạng JPEG.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cameras/{camera_id}/stream:
+    get:
+      tags: [Cameras]
+      operationId: stream_camera_mjpeg
+      summary: Luồng MJPEG trực tiếp cho Live Monitor (FR-03)
+      description: |
+        Phát luồng video `multipart/x-mixed-replace; boundary=frame` từ ring buffer RAM kích thước 1 (độ phân giải 640p–720p).
+        Khi có ít nhất 1 client kết nối vào endpoint này, `backend/` tự bật cờ `stream_needed = true` trong phản hồi `POST /__internal/worker/events` cho camera tương ứng và tắt khi tất cả client đóng kết nối.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/CameraIdParam"
+      responses:
+        "200":
+          description: Luồng MJPEG trực tiếp (`multipart/x-mixed-replace; boundary=frame`).
+          content:
+            multipart/x-mixed-replace:
+              schema:
+                type: string
+                description: Chuỗi khung hình JPEG phân tách bởi `boundary=frame`.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # D. ZONES (FR-02)
+  # ==========================================================================
+  /api/v1/cameras/{camera_id}/zones:
+    parameters:
+      - $ref: "#/components/parameters/CameraIdParam"
+    get:
+      tags: [Zones]
+      operationId: list_camera_zones
+      summary: Liệt kê danh sách vùng đa giác đang hoạt động của camera
+      security: []
+      parameters:
+        - name: zone_type
+          in: query
+          required: false
+          description: Lọc theo loại vùng (`PARKING_SLOT` hoặc `NO_PARKING`).
+          schema:
+            $ref: "#/components/schemas/ZoneType"
+      responses:
+        "200":
+          description: Danh sách vùng đa giác chuẩn hóa `[0.0, 1.0]`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    post:
+      tags: [Zones]
+      operationId: create_camera_zone
+      summary: Tạo mới vùng ô đỗ hoặc vùng cấm trên camera
+      description: |
+        Xác thực đa giác chuẩn hóa `[0.0, 1.0]` gồm ≥ 3 đỉnh và không tự cắt (`INVALID_POLYGON`), không trùng `label` trong cùng camera (`DUPLICATE_NAME`), và tuân thủ ngưỡng `violation_threshold_sec` (`>= 5` cho `NO_PARKING`, `null` cho `PARKING_SLOT`).
+        Tăng `config_version` để đồng bộ ngay xuống `cv_worker/`.
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZoneCreateRequest"
+      responses:
+        "201":
+          description: Tạo vùng mới thành công.
+          headers:
+            Location:
+              required: true
+              description: Đường dẫn tài nguyên vùng vừa tạo (`/api/v1/zones/{zone_id}`).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/zones/{zone_id}:
+    parameters:
+      - $ref: "#/components/parameters/ZoneIdParam"
+    get:
+      tags: [Zones]
+      operationId: get_zone
+      summary: Lấy chi tiết một vùng đa giác đang hoạt động
+      description: Cho phép truy xuất trực tiếp tài nguyên vùng theo `Location` trả về từ `POST /api/v1/cameras/{camera_id}/zones`.
+      security: []
+      responses:
+        "200":
+          description: Thông tin vùng đa giác chuẩn hóa `[0.0, 1.0]`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      tags: [Zones]
+      operationId: update_zone
+      summary: Cập nhật nhãn, đa giác hoặc ngưỡng T của vùng
+      description: Cho phép cập nhật từng phần `label`, `polygon`, `violation_threshold_sec`. Không cho phép đổi `zone_type` để bảo toàn toàn vẹn `slot_states` và lịch sử `violations`.
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZoneUpdateRequest"
+      responses:
+        "200":
+          description: Cập nhật vùng thành công.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      tags: [Zones]
+      operationId: delete_zone
+      summary: Xóa mềm (soft-delete) vùng và bảo toàn lịch sử vi phạm
+      description: Đánh dấu `deleted_at != null` trên bảng `zones` và tăng `config_version`; giữ nguyên toàn bộ bản ghi `violations` kèm `zone_label_snapshot` (`FR-02`).
+      security:
+        - SessionCookieAuth: []
+      responses:
+        "204":
+          description: Đã soft-delete vùng thành công.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # E. MONITORING & EXTERNAL READ-ONLY CONSUMER (FR-03, FR-05)
+  # ==========================================================================
+  /api/v1/lots/{lot_id}/summary:
+    get:
+      tags: [Monitoring & External]
+      operationId: get_lot_summary
+      summary: Tổng hợp số chỗ trống / đã đỗ / UNKNOWN theo bãi xe (FR-03, FR-05)
+      description: |
+        Endpoint chỉ đọc dùng cho cả `Live Monitor` và `External Consumer App`.
+        Khi bật chế độ LAN (`lan_readonly_enabled = true`), yêu cầu từ ngoài localhost bắt buộc gửi header `X-API-Key`; trên localhost có thể bỏ qua.
+        **Bất biến `BR-05`:** Mọi ô đỗ thuộc camera đang `OFFLINE` hoặc bị tắt luôn được tính vào `unknown_slots`, tuyệt đối không gộp vào `empty_slots`.
+      security:
+        - {}
+        - ExternalApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LotIdParam"
+      responses:
+        "200":
+          description: Tổng hợp sức chứa và trạng thái bãi đỗ xe.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LotOccupancySummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/lots/{lot_id}/slots:
+    get:
+      tags: [Monitoring & External]
+      operationId: list_lot_slots
+      summary: Danh sách trạng thái chi tiết từng ô đỗ theo bãi xe (FR-05)
+      description: |
+        Endpoint chỉ đọc cho phép lọc theo `camera_id` và `status` (`EMPTY` / `OCCUPIED` / `UNKNOWN`).
+        Trên LAN khi `lan_readonly_enabled = true` bắt buộc có `X-API-Key`.
+      security:
+        - {}
+        - ExternalApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LotIdParam"
+        - name: camera_id
+          in: query
+          required: false
+          description: Lọc theo mã camera cụ thể trong bãi.
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+        - name: status
+          in: query
+          required: false
+          description: Lọc theo trạng thái ô đỗ.
+          schema:
+            $ref: "#/components/schemas/SlotStatus"
+      responses:
+        "200":
+          description: Danh sách trạng thái các ô đỗ trong bãi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LotSlotsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/cameras/{camera_id}/slots:
+    get:
+      tags: [Monitoring & External]
+      operationId: list_camera_slots
+      summary: Danh sách trạng thái từng ô đỗ và tổng hợp theo camera (FR-05)
+      description: Trả tổng hợp sức chứa của camera kèm trạng thái chi tiết từng ô `PARKING_SLOT`. Trên LAN khi `lan_readonly_enabled = true` bắt buộc có `X-API-Key`.
+      security:
+        - {}
+        - ExternalApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CameraIdParam"
+      responses:
+        "200":
+          description: Trạng thái các ô đỗ thuộc camera.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraSlotsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/events/stream:
+    get:
+      tags: [Monitoring & External]
+      operationId: stream_monitoring_events
+      summary: Luồng Server-Sent Events (SSE) cập nhật thời gian thực tới Live Monitor
+      description: |
+        Đẩy các sự kiện thay đổi trạng thái tới giao diện vận hành trong độ trễ P95 ≤ 5 giây sau debounce (`NFR-03`).
+        Hỗ trợ đúng 6 tên sự kiện SSE (`event:` + `data:` JSON tương ứng trong `components.schemas`):
+        1. `slot_states_updated` → `SseSlotStatesUpdatedData`
+        2. `violation_opened` → `SseViolationOpenedData`
+        3. `violation_updated` → `SseViolationUpdatedData`
+        4. `violation_ended` → `SseViolationEndedData`
+        5. `camera_connectivity_changed` → `SseCameraConnectivityChangedData`
+        6. `heartbeat` → `SseHeartbeatData`
+      security: []
+      parameters:
+        - name: lot_id
+          in: query
+          required: false
+          description: Mã bãi đỗ xe theo dõi (mặc định `default-lot`).
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+            default: default-lot
+        - name: camera_id
+          in: query
+          required: false
+          description: Tùy chọn lọc chỉ nhận sự kiện của một camera cụ thể.
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+      responses:
+        "200":
+          description: Luồng SSE liên tục (`text/event-stream`).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: "Chuỗi sự kiện SSE gồm `event: <name>` và `data: <json>`."
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # F. VIOLATIONS & EVIDENCE SNAPSHOTS (FR-04)
+  # ==========================================================================
+  /api/v1/violations:
+    get:
+      tags: [Violations]
+      operationId: list_violations
+      summary: Tra cứu & phân trang lịch sử vi phạm đỗ sai (FR-04)
+      description: |
+        Hỗ trợ lọc theo `camera_id`, `status`, khoảng thời gian `[from, to]` và phân trang cursor-based theo thứ tự `(started_at DESC, violation_id DESC)` khớp index `idx_violations_started`.
+      security: []
+      parameters:
+        - name: camera_id
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ViolationStatus"
+        - name: from
+          in: query
+          required: false
+          description: Mốc thời gian bắt đầu lọc (`started_at >= from`, ISO-8601 UTC tròn giây hậu tố `Z`).
+          schema:
+            $ref: "#/components/schemas/UtcTimestamp"
+        - name: to
+          in: query
+          required: false
+          description: Mốc thời gian kết thúc lọc (`started_at <= to`, ISO-8601 UTC tròn giây hậu tố `Z`).
+          schema:
+            $ref: "#/components/schemas/UtcTimestamp"
+        - name: limit
+          in: query
+          required: false
+          description: Số bản ghi tối đa trên mỗi trang (1..100, mặc định 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Con trỏ phân trang opaque từ `pagination.next_cursor` của trang trước.
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+      responses:
+        "200":
+          description: Danh sách vi phạm kèm siêu dữ liệu phân trang cursor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViolationListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/violations/{violation_id}:
+    parameters:
+      - $ref: "#/components/parameters/ViolationIdParam"
+    get:
+      tags: [Violations]
+      operationId: get_violation
+      summary: Lấy chi tiết một bản ghi vi phạm
+      security: []
+      responses:
+        "200":
+          description: Chi tiết vi phạm kèm thông tin ảnh bằng chứng (nếu có).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViolationResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      tags: [Violations]
+      operationId: update_violation_status
+      summary: Xác nhận (ACKNOWLEDGED) hoặc đóng (RESOLVED) cảnh báo vi phạm
+      description: |
+        Cập nhật trạng thái xử lý thủ công của Operator/Admin (`OPEN -> ACKNOWLEDGED -> RESOLVED` hoặc `OPEN -> RESOLVED`).
+        Từ chối `409 Conflict` (`INVALID_STATUS_TRANSITION`) nếu yêu cầu chuyển trạng thái ngược (ví dụ từ `RESOLVED` về `ACKNOWLEDGED`).
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ViolationStatusUpdateRequest"
+      responses:
+        "200":
+          description: Cập nhật trạng thái xử lý vi phạm thành công.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViolationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/snapshots/{snapshot_id}/image:
+    get:
+      tags: [Violations]
+      operationId: get_snapshot_image
+      summary: Tải ảnh bằng chứng vi phạm đã che mờ (FR-04, BR-06)
+      description: |
+        Chỉ trả tệp JPEG đã che mờ khi `storage_status = ACTIVE`.
+        Nếu ảnh đã bị tác vụ nền xóa do hết hạn TTL hoặc vượt hạn mức 500 MB FIFO, trả `410 Gone` (`SNAPSHOT_EXPIRED_TTL` hoặc `SNAPSHOT_EVICTED_QUOTA`) để UI hiển thị thông báo rõ ràng mà không lỗi vỡ trang.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SnapshotIdParam"
+      responses:
+        "200":
+          description: Ảnh bằng chứng vi phạm đã che mờ (JPEG).
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: private, max-age=3600
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  # ==========================================================================
+  # G. SYSTEM HEALTH & SETTINGS (FR-06, NFR-08)
+  # ==========================================================================
+  /api/v1/system/health:
+    get:
+      tags: [System Health & Settings]
+      operationId: get_system_health
+      summary: Lấy tổng quan sức khỏe hệ thống, worker và từng camera (FR-06)
+      security: []
+      responses:
+        "200":
+          description: Trạng thái sức khỏe vận hành hiện tại của hệ thống.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemHealthResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/system/logs:
+    get:
+      tags: [System Health & Settings]
+      operationId: list_system_logs
+      summary: Tra cứu nhật ký chuyển trạng thái kết nối camera & lỗi luồng (NFR-08)
+      description: Hỗ trợ lọc theo `camera_id`, `event_type` và phân trang cursor-based theo thứ tự `(occurred_at DESC, log_id DESC)` khớp index `idx_camera_status_logs_camera_time`.
+      security: []
+      parameters:
+        - name: camera_id
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+        - name: event_type
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CameraLogEventType"
+        - name: limit
+          in: query
+          required: false
+          description: Số bản ghi tối đa trên mỗi trang (1..100, mặc định 50).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/NonEmptyString"
+      responses:
+        "200":
+          description: Danh sách nhật ký sự kiện camera kèm phân trang cursor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraStatusLogListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/system/settings:
+    get:
+      tags: [System Health & Settings]
+      operationId: get_system_settings
+      summary: Lấy cấu hình tham số vận hành toàn cục (FR-06)
+      security: []
+      responses:
+        "200":
+          description: Tham số vận hành toàn cục hiện hành.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSettingsResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      tags: [System Health & Settings]
+      operationId: update_system_settings
+      summary: Cập nhật tham số vận hành toàn cục (FR-06)
+      description: |
+        Cập nhật một hoặc nhiều tham số trong miền hợp lệ khớp `system_settings` (`schema.sql`).
+        Không cho phép client gửi `config_version` hay `updated_at`; `backend/` tự tăng `config_version` để đồng bộ xuống `cv_worker/`.
+      security:
+        - SessionCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SystemSettingsUpdateRequest"
+      responses:
+        "200":
+          description: Cập nhật cấu hình thành công (kèm `config_version` mới).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSettingsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+# ============================================================================
+# COMPONENTS
+# ============================================================================
+components:
+  securitySchemes:
+    SessionCookieAuth:
+      type: apiKey
+      in: cookie
+      name: sp_session
+      description: |
+        Cookie phiên cục bộ (`HttpOnly; SameSite=Strict`) cấp qua `GET /__launch?t=<APP_LAUNCH_TOKEN>`.
+        Áp dụng cho TẤT CẢ thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`) trên `/api/v1/*`, kết hợp kiểm tra header `Origin`/`Host` cùng origin tại middleware.
+    ExternalApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        Khóa API chỉ đọc dành cho `External Consumer App` (`FR-05`) khi bật chế độ LAN (`lan_readonly_enabled = true`).
+        Trên localhost có thể bỏ qua (`security: [ {}, { ExternalApiKeyAuth: [] } ]`).
+    WorkerTokenAuth:
+      type: apiKey
+      in: header
+      name: X-Worker-Token
+      description: Token ngẫu nhiên do `backend/` sinh và truyền qua biến môi trường khi spawn `cv_worker/`; bắt buộc trên toàn bộ `/__internal/worker/*`.
+    ShutdownTokenAuth:
+      type: apiKey
+      in: header
+      name: X-Shutdown-Token
+      description: Token tắt sạch (`APP_SHUTDOWN_TOKEN`) do lớp vỏ `desktop/` truyền qua env; bắt buộc cho `POST /__internal/shutdown`.
+
+  parameters:
+    LotIdParam:
+      name: lot_id
+      in: path
+      required: true
+      description: Mã định danh bãi đỗ xe (mặc định `default-lot`).
+      schema:
+        $ref: "#/components/schemas/NonEmptyString"
+    CameraIdParam:
+      name: camera_id
+      in: path
+      required: true
+      description: Mã định danh camera.
+      schema:
+        $ref: "#/components/schemas/NonEmptyString"
+    ZoneIdParam:
+      name: zone_id
+      in: path
+      required: true
+      description: Mã định danh vùng đa giác (`PARKING_SLOT` hoặc `NO_PARKING`).
+      schema:
+        $ref: "#/components/schemas/NonEmptyString"
+    ViolationIdParam:
+      name: violation_id
+      in: path
+      required: true
+      description: Mã định danh bản ghi vi phạm.
+      schema:
+        $ref: "#/components/schemas/NonEmptyString"
+    SnapshotIdParam:
+      name: snapshot_id
+      in: path
+      required: true
+      description: Mã định danh ảnh bằng chứng vi phạm.
+      schema:
+        $ref: "#/components/schemas/NonEmptyString"
+
+  responses:
+    BadRequest:
+      description: Yêu cầu sai cú pháp hoặc tham số không hợp lệ (400).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Thiếu hoặc sai thông tin xác thực (`sp_session`, `X-API-Key`, `X-Worker-Token`, `X-Shutdown-Token`, hoặc `APP_LAUNCH_TOKEN`) (401).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Bị từ chối quyền truy cập hoặc sai `Origin`/`Host` không cùng origin cục bộ (403).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Không tìm thấy tài nguyên yêu cầu (404).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Xung đột dữ liệu nghiệp vụ (trùng tên/nhãn hoạt động hoặc chuyển trạng thái vi phạm không hợp lệ) (409).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Gone:
+      description: Tệp ảnh bằng chứng đã bị xóa tự động do hết hạn TTL (`SNAPSHOT_EXPIRED_TTL`) hoặc hạn mức dung lượng FIFO (`SNAPSHOT_EVICTED_QUOTA`) (410).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Kích thước dữ liệu vượt giới hạn cho phép (ví dụ khung JPEG > 512 KB) (413).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnsupportedMediaType:
+      description: Sai kiểu nội dung `Content-Type` yêu cầu (415).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnprocessableEntity:
+      description: Dữ liệu JSON hợp lệ cú pháp nhưng vi phạm ràng buộc nghiệp vụ/miền giá trị (422).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalServerError:
+      description: Lỗi hệ thống nội bộ (500). Thông điệp phản hồi luôn ở dạng tổng quát, tuyệt đối không rò rỉ stack trace hay thông tin nhạy cảm nội bộ.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailable:
+      description: Dịch vụ hoặc dữ liệu tạm thời chưa sẵn sàng (DB chưa sẵn sàng hoặc camera OFFLINE chưa có khung hình tham chiếu) (503).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    # ------------------------------------------------------------------------
+    # Shared Primitives & Enums (100% aligned with schema.sql & cv-pipeline.schema.json)
+    # ------------------------------------------------------------------------
+    NonEmptyString:
+      type: string
+      minLength: 1
+      pattern: '\S'
+      description: Chuỗi không rỗng có ít nhất một ký tự không phải khoảng trắng.
+
+    UtcTimestamp:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
+      description: Mốc thời gian chuẩn ISO-8601 UTC tròn giây bắt buộc có hậu tố 'Z' (ví dụ `2026-12-24T03:00:00Z`).
+
+    NormalizedPoint:
+      type: array
+      description: Điểm tọa độ `[x, y]` chuẩn hóa trong đoạn `[0.0, 1.0]` (`BR-07`).
+      prefixItems:
+        - type: number
+          minimum: 0.0
+          maximum: 1.0
+        - type: number
+          minimum: 0.0
+          maximum: 1.0
+      minItems: 2
+      maxItems: 2
+      items: false
+
+    NormalizedPolygon:
+      type: array
+      description: Đa giác gồm tối thiểu 3 đỉnh chuẩn hóa `[0.0, 1.0]` và không tự cắt (`BR-07`, `FR-02`).
+      items:
+        $ref: "#/components/schemas/NormalizedPoint"
+      minItems: 3
+
+    SourceType:
+      type: string
+      enum: [RTSP, VIDEO_FILE]
+
+    CameraConnectivity:
+      type: string
+      enum: [ONLINE, OFFLINE]
+
+    ZoneType:
+      type: string
+      enum: [PARKING_SLOT, NO_PARKING]
+
+    SlotStatus:
+      type: string
+      enum: [EMPTY, OCCUPIED, UNKNOWN]
+
+    ViolationStatus:
+      type: string
+      enum: [OPEN, ACKNOWLEDGED, RESOLVED]
+
+    TerminationReason:
+      type: string
+      enum: [VEHICLE_LEFT, CAMERA_OFFLINE]
+
+    SnapshotStorageStatus:
+      type: string
+      enum: [ACTIVE, DELETED_TTL, DELETED_QUOTA]
+
+    WorkerStatus:
+      type: string
+      enum: [READY, NO_CAMERAS, DEGRADED]
+
+    ExecutionProviderOrNone:
+      type: string
+      enum: [CUDA, OPENVINO, CPU, NONE]
+
+    CameraLogEventType:
+      type: string
+      enum: [CONNECTIVITY_CHANGE, STREAM_ERROR, WORKER_RESTART, EOF_LOOP_RESET]
+
+    # ------------------------------------------------------------------------
+    # Error Model & Pagination
+    # ------------------------------------------------------------------------
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [field, reason]
+      properties:
+        field:
+          type: [string, "null"]
+          description: Tên trường gây lỗi (hoặc `null` nếu là lỗi toàn cục).
+        reason:
+          $ref: "#/components/schemas/NonEmptyString"
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error_code, message, details, request_id]
+      properties:
+        error_code:
+          $ref: "#/components/schemas/NonEmptyString"
+          description: |
+            Mã lỗi chuẩn hóa (ví dụ: `VALIDATION_ERROR`, `INVALID_POLYGON`, `DUPLICATE_NAME`, `CAMERA_OFFLINE_NO_FRAME`,
+            `SNAPSHOT_EXPIRED_TTL`, `SNAPSHOT_EVICTED_QUOTA`, `INVALID_STATUS_TRANSITION`, `UNAUTHORIZED`, `FORBIDDEN_ORIGIN`,
+            `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_SERVER_ERROR`).
+        message:
+          $ref: "#/components/schemas/NonEmptyString"
+          description: Thông điệp an toàn cho người dùng/client (tuyệt đối không lộ mật khẩu RTSP hay stack trace).
+        details:
+          type: array
+          items:
+            $ref: "#/components/schemas/ErrorDetail"
+        request_id:
+          $ref: "#/components/schemas/NonEmptyString"
+
+    CursorPaginationMeta:
+      type: object
+      additionalProperties: false
+      required: [limit, next_cursor, has_more]
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    # ------------------------------------------------------------------------
+    # Health & Desktop Shell Schemas
+    # ------------------------------------------------------------------------
+    HealthLiveResponse:
+      type: object
+      additionalProperties: false
+      required: [status, server_time]
+      properties:
+        status:
+          type: string
+          const: ALIVE
+        server_time:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    HealthReadyResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - db_ready
+        - worker_status
+        - active_cameras
+        - online_cameras
+        - server_time
+      properties:
+        status:
+          type: string
+          const: READY
+        db_ready:
+          type: boolean
+          const: true
+        worker_status:
+          $ref: "#/components/schemas/WorkerStatus"
+        active_cameras:
+          type: integer
+          minimum: 0
+        online_cameras:
+          type: integer
+          minimum: 0
+        server_time:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    ShutdownResponse:
+      type: object
+      additionalProperties: false
+      required: [status, server_time]
+      properties:
+        status:
+          type: string
+          const: SHUTTING_DOWN
+        server_time:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    # ------------------------------------------------------------------------
+    # Camera Schemas (FR-01)
+    # ------------------------------------------------------------------------
+    CameraCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, source_type, source_uri]
+      properties:
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+          default: default-lot
+        name:
+          $ref: "#/components/schemas/NonEmptyString"
+        source_type:
+          $ref: "#/components/schemas/SourceType"
+        source_uri:
+          $ref: "#/components/schemas/NonEmptyString"
+          description: |
+            Địa chỉ nguồn video. Middleware/validator chỉ chấp nhận allowlist:
+            - `RTSP`: bắt buộc scheme `rtsp://` hoặc `rtsps://`.
+            - `VIDEO_FILE`: đường dẫn tệp video cục bộ hợp lệ có phần mở rộng `.mp4`, `.mkv` hoặc `.avi`.
+        loop_enabled:
+          type: boolean
+          default: true
+          description: Tự lặp lại khi `VIDEO_FILE` chạm EOF (mặc định `true`; tự reset bộ đếm trạng thái tạm ở biên vòng lặp).
+        enabled:
+          type: boolean
+          default: true
+
+    CameraUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          $ref: "#/components/schemas/NonEmptyString"
+        source_type:
+          $ref: "#/components/schemas/SourceType"
+        source_uri:
+          $ref: "#/components/schemas/NonEmptyString"
+          description: Tuân thủ cùng allowlist `rtsp://`/`rtsps://` hoặc `.mp4`/`.mkv`/`.avi` như `CameraCreateRequest`.
+        loop_enabled:
+          type: boolean
+        enabled:
+          type: boolean
+
+    CameraResponse:
+      type: object
+      description: Thông tin camera trả về cho UI/client. Tuyệt đối KHÔNG trả `source_uri` thô (chỉ trả `source_uri_masked`).
+      additionalProperties: false
+      required:
+        - camera_id
+        - lot_id
+        - name
+        - source_type
+        - source_uri_masked
+        - loop_enabled
+        - enabled
+        - connectivity
+        - last_frame_at
+        - last_heartbeat_at
+        - last_error_message
+        - created_at
+        - updated_at
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        name:
+          $ref: "#/components/schemas/NonEmptyString"
+        source_type:
+          $ref: "#/components/schemas/SourceType"
+        source_uri_masked:
+          $ref: "#/components/schemas/NonEmptyString"
+          description: URI nguồn đã ẩn/mask mật khẩu RTSP (ví dụ `rtsp://admin:***@192.168.1.10/stream`).
+        loop_enabled:
+          type: boolean
+        enabled:
+          type: boolean
+        connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        last_frame_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        last_heartbeat_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        last_error_message:
+          type: [string, "null"]
+        created_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    CameraListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CameraResponse"
+
+    # ------------------------------------------------------------------------
+    # Zone Schemas (FR-02)
+    # ------------------------------------------------------------------------
+    ZoneCreateRequest:
+      type: object
+      description: Yêu cầu tạo vùng đa giác chuẩn hóa `[0.0, 1.0]`. Backend kiểm tra thêm tính không tự cắt của đa giác (`INVALID_POLYGON`).
+      additionalProperties: false
+      required: [label, zone_type, polygon, violation_threshold_sec]
+      properties:
+        label:
+          $ref: "#/components/schemas/NonEmptyString"
+        zone_type:
+          $ref: "#/components/schemas/ZoneType"
+        polygon:
+          $ref: "#/components/schemas/NormalizedPolygon"
+        violation_threshold_sec:
+          oneOf:
+            - type: integer
+              minimum: 5
+            - type: "null"
+      if:
+        properties:
+          zone_type:
+            const: NO_PARKING
+        required: [zone_type]
+      then:
+        properties:
+          violation_threshold_sec:
+            type: integer
+            minimum: 5
+      else:
+        properties:
+          violation_threshold_sec:
+            type: "null"
+
+    ZoneUpdateRequest:
+      type: object
+      description: Cập nhật từng phần vùng đa giác (không cho đổi `zone_type` để bảo toàn `slot_states` và lịch sử `violations`).
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        label:
+          $ref: "#/components/schemas/NonEmptyString"
+        polygon:
+          $ref: "#/components/schemas/NormalizedPolygon"
+        violation_threshold_sec:
+          oneOf:
+            - type: integer
+              minimum: 5
+            - type: "null"
+
+    ZoneResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - zone_id
+        - camera_id
+        - label
+        - zone_type
+        - polygon
+        - violation_threshold_sec
+        - created_at
+        - updated_at
+      properties:
+        zone_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        label:
+          $ref: "#/components/schemas/NonEmptyString"
+        zone_type:
+          $ref: "#/components/schemas/ZoneType"
+        polygon:
+          $ref: "#/components/schemas/NormalizedPolygon"
+        violation_threshold_sec:
+          oneOf:
+            - type: integer
+              minimum: 5
+            - type: "null"
+        created_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    ZoneListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ZoneResponse"
+
+    # ------------------------------------------------------------------------
+    # Monitoring & External Consumer Schemas (FR-03, FR-05)
+    # ------------------------------------------------------------------------
+    CameraOccupancySummary:
+      type: object
+      additionalProperties: false
+      required:
+        - camera_id
+        - lot_id
+        - camera_name
+        - enabled
+        - connectivity
+        - last_frame_at
+        - total_slots
+        - empty_slots
+        - occupied_slots
+        - unknown_slots
+        - updated_at
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_name:
+          $ref: "#/components/schemas/NonEmptyString"
+        enabled:
+          type: boolean
+        connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        last_frame_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        total_slots:
+          type: integer
+          minimum: 0
+        empty_slots:
+          type: integer
+          minimum: 0
+        occupied_slots:
+          type: integer
+          minimum: 0
+        unknown_slots:
+          type: integer
+          minimum: 0
+        updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+
+    LotOccupancySummary:
+      type: object
+      additionalProperties: false
+      required:
+        - lot_id
+        - lot_name
+        - active_cameras
+        - online_cameras
+        - total_slots
+        - empty_slots
+        - occupied_slots
+        - unknown_slots
+        - updated_at
+        - cameras
+      properties:
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        lot_name:
+          $ref: "#/components/schemas/NonEmptyString"
+        active_cameras:
+          type: integer
+          minimum: 0
+        online_cameras:
+          type: integer
+          minimum: 0
+        total_slots:
+          type: integer
+          minimum: 0
+        empty_slots:
+          type: integer
+          minimum: 0
+        occupied_slots:
+          type: integer
+          minimum: 0
+        unknown_slots:
+          type: integer
+          minimum: 0
+        updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        cameras:
+          type: array
+          items:
+            $ref: "#/components/schemas/CameraOccupancySummary"
+
+    SlotStatusDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - zone_id
+        - camera_id
+        - label
+        - polygon
+        - status
+        - confidence
+        - camera_connectivity
+        - updated_at
+      properties:
+        zone_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        label:
+          $ref: "#/components/schemas/NonEmptyString"
+        polygon:
+          $ref: "#/components/schemas/NormalizedPolygon"
+        status:
+          $ref: "#/components/schemas/SlotStatus"
+        confidence:
+          oneOf:
+            - type: number
+              minimum: 0.0
+              maximum: 1.0
+            - type: "null"
+        camera_connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+
+    LotSlotsResponse:
+      type: object
+      additionalProperties: false
+      required: [lot_id, updated_at, items]
+      properties:
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlotStatusDetail"
+
+    CameraSlotsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - camera_id
+        - lot_id
+        - camera_name
+        - connectivity
+        - last_frame_at
+        - updated_at
+        - summary
+        - items
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        lot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_name:
+          $ref: "#/components/schemas/NonEmptyString"
+        connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        last_frame_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        summary:
+          $ref: "#/components/schemas/CameraOccupancySummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlotStatusDetail"
+
+    # ------------------------------------------------------------------------
+    # SSE Event Payloads (GET /api/v1/events/stream)
+    # ------------------------------------------------------------------------
+    SseSlotStateItem:
+      type: object
+      additionalProperties: false
+      required: [zone_id, status, confidence, updated_at]
+      properties:
+        zone_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        status:
+          $ref: "#/components/schemas/SlotStatus"
+        confidence:
+          oneOf:
+            - type: number
+              minimum: 0.0
+              maximum: 1.0
+            - type: "null"
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    SseSlotStatesUpdatedData:
+      type: object
+      additionalProperties: false
+      required: [camera_id, updated_at, slots]
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        slots:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/SseSlotStateItem"
+
+    SseViolationOpenedData:
+      type: object
+      additionalProperties: false
+      required: [violation]
+      properties:
+        violation:
+          $ref: "#/components/schemas/ViolationResponse"
+
+    SseViolationUpdatedData:
+      type: object
+      additionalProperties: false
+      required: [violation_id, camera_id, zone_id, duration_sec, updated_at]
+      properties:
+        violation_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        zone_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        duration_sec:
+          type: integer
+          minimum: 0
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    SseViolationEndedData:
+      type: object
+      additionalProperties: false
+      required: [violation_id, camera_id, zone_id, ended_at, termination_reason, duration_sec]
+      properties:
+        violation_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        zone_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        ended_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        termination_reason:
+          $ref: "#/components/schemas/TerminationReason"
+        duration_sec:
+          type: integer
+          minimum: 0
+
+    SseCameraConnectivityChangedData:
+      type: object
+      additionalProperties: false
+      required: [camera_id, previous_connectivity, new_connectivity, occurred_at]
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        previous_connectivity:
+          oneOf:
+            - $ref: "#/components/schemas/CameraConnectivity"
+            - type: "null"
+        new_connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        occurred_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    SseHeartbeatData:
+      type: object
+      additionalProperties: false
+      required: [server_time]
+      properties:
+        server_time:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    # ------------------------------------------------------------------------
+    # Violations & Snapshots Schemas (FR-04)
+    # ------------------------------------------------------------------------
+    SnapshotMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshot_id
+        - captured_at
+        - anonymized
+        - expires_at
+        - storage_status
+        - image_url
+        - deleted_at
+      properties:
+        snapshot_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        captured_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        anonymized:
+          type: boolean
+          const: true
+        expires_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        storage_status:
+          $ref: "#/components/schemas/SnapshotStorageStatus"
+        image_url:
+          type: [string, "null"]
+          description: Đường dẫn tải ảnh (`/api/v1/snapshots/{snapshot_id}/image`) khi `storage_status = ACTIVE`, hoặc `null` khi đã xóa theo TTL/FIFO.
+        deleted_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+
+    ViolationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - violation_id
+        - camera_id
+        - zone_id
+        - camera_name_snapshot
+        - zone_label_snapshot
+        - started_at
+        - detected_at
+        - ended_at
+        - termination_reason
+        - duration_sec
+        - status
+        - acknowledged_at
+        - resolved_at
+        - snapshot
+      properties:
+        violation_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        camera_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        zone_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        camera_name_snapshot:
+          $ref: "#/components/schemas/NonEmptyString"
+        zone_label_snapshot:
+          $ref: "#/components/schemas/NonEmptyString"
+        started_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        detected_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+        ended_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        termination_reason:
+          oneOf:
+            - $ref: "#/components/schemas/TerminationReason"
+            - type: "null"
+        duration_sec:
+          type: integer
+          minimum: 0
+        status:
+          $ref: "#/components/schemas/ViolationStatus"
+        acknowledged_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        resolved_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        snapshot:
+          oneOf:
+            - $ref: "#/components/schemas/SnapshotMeta"
+            - type: "null"
+
+    ViolationListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViolationResponse"
+        pagination:
+          $ref: "#/components/schemas/CursorPaginationMeta"
+
+    ViolationStatusUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ACKNOWLEDGED, RESOLVED]
+
+    # ------------------------------------------------------------------------
+    # System Health, Logs & Settings Schemas (FR-06, NFR-08)
+    # ------------------------------------------------------------------------
+    CameraHealthItem:
+      type: object
+      additionalProperties: false
+      required:
+        - camera_id
+        - name
+        - enabled
+        - connectivity
+        - fps
+        - inference_ms
+        - last_frame_at
+        - last_heartbeat_at
+        - last_error_message
+      properties:
+        camera_id:
+          $ref: "#/components/schemas/NonEmptyString"
+        name:
+          $ref: "#/components/schemas/NonEmptyString"
+        enabled:
+          type: boolean
+        connectivity:
+          $ref: "#/components/schemas/CameraConnectivity"
+        fps:
+          type: number
+          minimum: 0.0
+        inference_ms:
+          type: number
+          minimum: 0.0
+        last_frame_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        last_heartbeat_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcTimestamp"
+            - type: "null"
+        last_error_message:
+          type: [string, "null"]
+
+    SystemHealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - worker_status
+        - worker_pid
+        - worker_rss_mb
+        - execution_provider
+        - snapshot_storage_used_mb
+        - snapshot_quota_mb
+        - config_version
+        - server_time
+        - cameras
+      properties:
+        worker_status:
+          $ref: "#/components/schemas/WorkerStatus"
+        worker_pid:
+          type: [integer, "null"]
+          minimum: 1
+        worker_rss_mb:
+          type: [number, "null"]
+          minimum: 0.0
+        execution_provider:
+          $ref: "#/components/schemas/ExecutionProviderOrNone"
+        snapshot_storage_used_mb:
+          type: number
+          minimum: 0.0
+        snapshot_quota_mb:
+          type: integer
+          minimum: 50
+        config_version:
+          type: integer
+          minimum: 1
+        server_time:
+          $ref: "#/components/schemas/UtcTimestamp"
+        cameras:
+          type: array
+          items:
+            $ref: "#/components/schemas/CameraHealthItem"
+
+    CameraStatusLogItem:
+      type: object
+      additionalProperties: false
+      required:
+        - log_id
+        - camera_id
+        - event_type
+        - previous_connectivity
+        - new_connectivity
+        - message
+        - occurred_at
+      properties:
+        log_id:
+          type: integer
+          minimum: 1
+        camera_id:
+          oneOf:
+            - $ref: "#/components/schemas/NonEmptyString"
+            - type: "null"
+        event_type:
+          $ref: "#/components/schemas/CameraLogEventType"
+        previous_connectivity:
+          oneOf:
+            - $ref: "#/components/schemas/CameraConnectivity"
+            - type: "null"
+        new_connectivity:
+          oneOf:
+            - $ref: "#/components/schemas/CameraConnectivity"
+            - type: "null"
+        message:
+          type: string
+        occurred_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    CameraStatusLogListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CameraStatusLogItem"
+        pagination:
+          $ref: "#/components/schemas/CursorPaginationMeta"
+
+    SystemSettingsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ttl_days
+        - debounce_occupied_sec
+        - debounce_empty_sec
+        - grace_period_sec
+        - default_violation_threshold_sec
+        - camera_offline_timeout_sec
+        - bottom_band_ratio
+        - snapshot_quota_mb
+        - config_version
+        - lan_readonly_enabled
+        - updated_at
+      properties:
+        ttl_days:
+          type: integer
+          minimum: 7
+          maximum: 30
+        debounce_occupied_sec:
+          type: integer
+          minimum: 1
+        debounce_empty_sec:
+          type: integer
+          minimum: 1
+        grace_period_sec:
+          type: integer
+          minimum: 0
+        default_violation_threshold_sec:
+          type: integer
+          minimum: 5
+        camera_offline_timeout_sec:
+          type: integer
+          minimum: 5
+        bottom_band_ratio:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 1.0
+        snapshot_quota_mb:
+          type: integer
+          minimum: 50
+        config_version:
+          type: integer
+          minimum: 1
+        lan_readonly_enabled:
+          type: boolean
+        updated_at:
+          $ref: "#/components/schemas/UtcTimestamp"
+
+    SystemSettingsUpdateRequest:
+      type: object
+      description: "Cập nhật từng phần tham số toàn cục. Cấm client gửi `config_version` hay `updated_at` (`additionalProperties: false`)."
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        ttl_days:
+          type: integer
+          minimum: 7
+          maximum: 30
+        debounce_occupied_sec:
+          type: integer
+          minimum: 1
+        debounce_empty_sec:
+          type: integer
+          minimum: 1
+        grace_period_sec:
+          type: integer
+          minimum: 0
+        default_violation_threshold_sec:
+          type: integer
+          minimum: 5
+        camera_offline_timeout_sec:
+          type: integer
+          minimum: 5
+        bottom_band_ratio:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 1.0
+        snapshot_quota_mb:
+          type: integer
+          minimum: 50
+        lan_readonly_enabled:
+          type: boolean
