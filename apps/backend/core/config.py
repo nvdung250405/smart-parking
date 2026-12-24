@@ -1,0 +1,101 @@
+"""Runtime configuration loaded from Desktop Shell Seam environment variables."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ENV_APP_HOST = "APP_HOST"
+ENV_APP_PORT = "APP_PORT"
+ENV_APP_LAUNCH_TOKEN = "APP_LAUNCH_TOKEN"
+ENV_APP_SHUTDOWN_TOKEN = "APP_SHUTDOWN_TOKEN"
+ENV_APP_DB_PATH = "APP_DB_PATH"
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_DB_PATH = REPO_ROOT / "data" / "parking.db"
+DEFAULT_SCHEMA_PATH = REPO_ROOT / "docs" / "contracts" / "schema.sql"
+DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "apps" / "frontend" / "dist"
+
+_LOOPBACK_HOST_BASES = ("127.0.0.1", "localhost", "[::1]")
+
+
+def _format_host_for_header(host: str) -> str:
+    normalized = host.strip().lower()
+    if ":" in normalized and not normalized.startswith("["):
+        return f"[{normalized}]"
+    return normalized
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    """Immutable application settings for the local backend process."""
+
+    host: str = "127.0.0.1"
+    port: int = 8000
+    launch_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    shutdown_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    db_path: Path = DEFAULT_DB_PATH
+    schema_path: Path = DEFAULT_SCHEMA_PATH
+    extra_allowed_hosts: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def log_dir(self) -> Path:
+        return self.db_path.parent / "logs"
+
+    @property
+    def allowed_hosts(self) -> frozenset[str]:
+        hosts: set[str] = set()
+        for base in _LOOPBACK_HOST_BASES:
+            hosts.add(base)
+            hosts.add(f"{base}:{self.port}")
+
+        formatted_host = _format_host_for_header(self.host)
+        if formatted_host and formatted_host != "*":
+            hosts.add(formatted_host)
+            hosts.add(f"{formatted_host}:{self.port}")
+
+        for extra in self.extra_allowed_hosts:
+            candidate = extra.strip().lower()
+            if candidate and candidate != "*":
+                hosts.add(candidate)
+
+        return frozenset(hosts)
+
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        extra_allowed_hosts: Iterable[str] = (),
+    ) -> AppSettings:
+        source = os.environ if env is None else env
+        raw_host = source.get(ENV_APP_HOST, "").strip()
+        host = raw_host or "127.0.0.1"
+
+        raw_port = source.get(ENV_APP_PORT, "").strip()
+        if raw_port:
+            port = int(raw_port)
+            if not (1 <= port <= 65535):
+                raise ValueError(f"{ENV_APP_PORT} must be between 1 and 65535, got {port}")
+        else:
+            port = 8000
+
+        raw_launch = source.get(ENV_APP_LAUNCH_TOKEN, "").strip()
+        launch_token = raw_launch or secrets.token_urlsafe(32)
+
+        raw_shutdown = source.get(ENV_APP_SHUTDOWN_TOKEN, "").strip()
+        shutdown_token = raw_shutdown or secrets.token_urlsafe(32)
+
+        raw_db_path = source.get(ENV_APP_DB_PATH, "").strip()
+        db_path = Path(raw_db_path).expanduser() if raw_db_path else DEFAULT_DB_PATH
+
+        return cls(
+            host=host,
+            port=port,
+            launch_token=launch_token,
+            shutdown_token=shutdown_token,
+            db_path=db_path,
+            extra_allowed_hosts=frozenset(extra_allowed_hosts),
+        )

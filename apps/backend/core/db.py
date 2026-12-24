@@ -1,0 +1,112 @@
+"""Single-Writer SQLite WAL database manager."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from .config import DEFAULT_SCHEMA_PATH
+
+
+class DatabaseManager:
+    """Manages SQLite connections with mandatory PRAGMAs and serialized writes."""
+
+    def __init__(self, db_path: Path, schema_path: Path | None = None) -> None:
+        self.db_path = Path(db_path)
+        self.schema_path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
+        self._write_lock = threading.RLock()
+
+    def connect(self) -> sqlite3.Connection:
+        """Open a new SQLite connection enforcing WAL, FK constraints, and busy_timeout."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Yield a short-lived connection and close it cleanly on exit."""
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize write access via RLock and wrap statements in BEGIN IMMEDIATE."""
+        with self._write_lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                yield conn
+                conn.execute("COMMIT;")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def initialize(self) -> None:
+        """Apply schema.sql idempotently and verify required default seed rows."""
+        schema_sql = self.schema_path.read_text(encoding="utf-8")
+        with self._write_lock:
+            with self.connection() as conn:
+                conn.executescript(schema_sql)
+                # Re-assert per-connection PRAGMAs after executescript.
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA busy_timeout = 5000;")
+                lot_row = conn.execute(
+                    "SELECT 1 FROM parking_lots WHERE lot_id = ?",
+                    ("default-lot",),
+                ).fetchone()
+                settings_row = conn.execute(
+                    "SELECT 1 FROM system_settings WHERE id = 1",
+                ).fetchone()
+                if lot_row is None or settings_row is None:
+                    raise RuntimeError("Required SQLite seed rows are missing after initialize()")
+
+    def check_ready(self) -> tuple[bool, int, int]:
+        """Verify database reachability and return (ready, active_cameras, online_cameras)."""
+        if not self.db_path.is_file():
+            return (False, 0, 0)
+        try:
+            with self.connection() as conn:
+                conn.execute("SELECT 1").fetchone()
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS active_cameras,
+                        COALESCE(
+                            SUM(CASE WHEN connectivity = 'ONLINE' THEN 1 ELSE 0 END),
+                            0
+                        ) AS online_cameras
+                    FROM cameras
+                    WHERE deleted_at IS NULL AND enabled = 1
+                    """
+                ).fetchone()
+                if row is None:
+                    return (False, 0, 0)
+                return (True, int(row["active_cameras"]), int(row["online_cameras"]))
+        except (sqlite3.Error, OSError):
+            return (False, 0, 0)
+
+    def checkpoint_and_close(self) -> None:
+        """Checkpoint and truncate WAL file safely during shutdown."""
+        with self._write_lock:
+            if not self.db_path.is_file():
+                return
+            with self.connection() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")

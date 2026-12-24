@@ -1,0 +1,304 @@
+"""Contract and STRIDE security tests for Slice 1 FastAPI endpoints."""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
+
+from apps.backend.core.config import AppSettings
+from apps.backend.core.logging import mask_sensitive_text
+from apps.backend.main import create_app
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+OPENAPI_PATH = REPO_ROOT / "docs" / "contracts" / "openapi.yaml"
+UTC_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+REQUIRED_SECURITY_HEADERS = (
+    "content-security-policy",
+    "x-content-type-options",
+    "referrer-policy",
+    "x-frame-options",
+)
+
+_OPENAPI_SPEC: dict[str, Any] = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+
+
+def _validate_openapi_schema(schema_name: str, payload: dict[str, Any]) -> None:
+    schema = {
+        "$ref": f"#/components/schemas/{schema_name}",
+        "components": _OPENAPI_SPEC["components"],
+    }
+    validator = Draft202012Validator(schema)
+    validator.validate(payload)
+
+
+def _assert_security_headers(headers: Any) -> None:
+    for header_name in REQUIRED_SECURITY_HEADERS:
+        assert header_name in headers, f"Missing security header: {header_name}"
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["x-frame-options"] == "DENY"
+    assert "x-request-id" in headers
+
+
+def _make_settings(tmp_path: Path) -> AppSettings:
+    return AppSettings(
+        host="127.0.0.1",
+        port=8000,
+        launch_token="launch-secret-token-123",
+        shutdown_token="shutdown-secret-token-456",
+        db_path=tmp_path / "slice1.db",
+    )
+
+
+def test_health_live_and_ready_contract(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path), on_shutdown_request=lambda: None)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        live = client.get("/api/health/live")
+        assert live.status_code == 200
+        _assert_security_headers(live.headers)
+        live_body = live.json()
+        _validate_openapi_schema("HealthLiveResponse", live_body)
+        assert live_body["status"] == "ALIVE"
+        assert UTC_REGEX.match(live_body["server_time"])
+
+        ready = client.get("/api/health/ready")
+        assert ready.status_code == 200
+        _assert_security_headers(ready.headers)
+        ready_body = ready.json()
+        _validate_openapi_schema("HealthReadyResponse", ready_body)
+        assert ready_body["status"] == "READY"
+        assert ready_body["db_ready"] is True
+        assert ready_body["worker_status"] == "NO_CAMERAS"
+        assert ready_body["active_cameras"] == 0
+        assert ready_body["online_cameras"] == 0
+
+
+def test_health_ready_returns_503_when_db_unavailable(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        app.state.db.check_ready = lambda: (False, 0, 0)
+        resp = client.get("/api/health/ready")
+        assert resp.status_code == 503
+        _assert_security_headers(resp.headers)
+        body = resp.json()
+        _validate_openapi_schema("ErrorResponse", body)
+        assert body["error_code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_launch_token_validation_and_single_use(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        missing = client.get("/__launch", follow_redirects=False)
+        assert missing.status_code == 422
+        _validate_openapi_schema("ErrorResponse", missing.json())
+        assert missing.json()["error_code"] == "VALIDATION_ERROR"
+
+        blank = client.get("/__launch", params={"t": "   "}, follow_redirects=False)
+        assert blank.status_code == 422
+        _validate_openapi_schema("ErrorResponse", blank.json())
+        assert blank.json()["error_code"] == "VALIDATION_ERROR"
+
+        wrong = client.get("/__launch", params={"t": "wrong"}, follow_redirects=False)
+        assert wrong.status_code == 401
+        _validate_openapi_schema("ErrorResponse", wrong.json())
+        assert wrong.json()["error_code"] == "UNAUTHORIZED"
+
+        first = client.get("/__launch", params={"t": settings.launch_token}, follow_redirects=False)
+        assert first.status_code == 302
+        _assert_security_headers(first.headers)
+        assert first.headers["location"] == "/"
+        set_cookie = first.headers["set-cookie"]
+        set_cookie_lower = set_cookie.lower()
+        assert "sp_session=" in set_cookie_lower
+        assert "httponly" in set_cookie_lower
+        assert "samesite=strict" in set_cookie_lower
+        assert "path=/" in set_cookie_lower
+
+        reused = client.get(
+            "/__launch",
+            params={"t": settings.launch_token},
+            follow_redirects=False,
+        )
+        assert reused.status_code == 401
+        _validate_openapi_schema("ErrorResponse", reused.json())
+        assert reused.json()["error_code"] == "UNAUTHORIZED"
+
+
+def test_shutdown_requires_valid_token_and_triggers_checkpoint(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    called: list[str] = []
+    app = create_app(
+        settings=settings,
+        on_shutdown_request=lambda: called.append("shutdown"),
+    )
+    original_checkpoint = app.state.db.checkpoint_and_close
+
+    def tracked_checkpoint() -> None:
+        called.append("checkpoint")
+        original_checkpoint()
+
+    app.state.db.checkpoint_and_close = tracked_checkpoint
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        missing = client.post("/__internal/shutdown")
+        assert missing.status_code == 401
+        _validate_openapi_schema("ErrorResponse", missing.json())
+        assert missing.json()["error_code"] == "UNAUTHORIZED"
+
+        wrong = client.post(
+            "/__internal/shutdown",
+            headers={"X-Shutdown-Token": "bad-token"},
+        )
+        assert wrong.status_code == 401
+        _validate_openapi_schema("ErrorResponse", wrong.json())
+        assert wrong.json()["error_code"] == "UNAUTHORIZED"
+
+        ok = client.post(
+            "/__internal/shutdown",
+            headers={"X-Shutdown-Token": settings.shutdown_token},
+        )
+        assert ok.status_code == 202
+        _assert_security_headers(ok.headers)
+        body = ok.json()
+        _validate_openapi_schema("ShutdownResponse", body)
+        assert body["status"] == "SHUTTING_DOWN"
+        assert "checkpoint" in called
+        assert "shutdown" in called
+
+
+def test_host_allowlist_blocks_dns_rebinding_on_get_and_post(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        evil_get = client.get("/api/health/live", headers={"Host": "evil.example.com"})
+        assert evil_get.status_code == 403
+        _assert_security_headers(evil_get.headers)
+        _validate_openapi_schema("ErrorResponse", evil_get.json())
+        assert evil_get.json()["error_code"] == "FORBIDDEN_ORIGIN"
+
+        evil_post = client.post(
+            "/__internal/shutdown",
+            headers={
+                "Host": "evil.example.com",
+                "X-Shutdown-Token": settings.shutdown_token,
+            },
+        )
+        assert evil_post.status_code == 403
+        _assert_security_headers(evil_post.headers)
+        _validate_openapi_schema("ErrorResponse", evil_post.json())
+        assert evil_post.json()["error_code"] == "FORBIDDEN_ORIGIN"
+
+
+def test_mutating_api_v1_requires_session_cookie_and_same_origin(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    @app.post("/api/v1/_test_write")
+    async def test_write() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        no_cookie = client.post(
+            "/api/v1/_test_write",
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        assert no_cookie.status_code == 401
+        _validate_openapi_schema("ErrorResponse", no_cookie.json())
+        assert no_cookie.json()["error_code"] == "UNAUTHORIZED"
+
+        launch = client.get(
+            "/__launch",
+            params={"t": settings.launch_token},
+            follow_redirects=False,
+        )
+        assert launch.status_code == 302
+
+        no_origin = client.post("/api/v1/_test_write")
+        assert no_origin.status_code == 403
+        _validate_openapi_schema("ErrorResponse", no_origin.json())
+        assert no_origin.json()["error_code"] == "FORBIDDEN_ORIGIN"
+
+        bad_origin = client.post(
+            "/api/v1/_test_write",
+            headers={"Origin": "http://evil.example.com"},
+        )
+        assert bad_origin.status_code == 403
+        _validate_openapi_schema("ErrorResponse", bad_origin.json())
+        assert bad_origin.json()["error_code"] == "FORBIDDEN_ORIGIN"
+
+        allowed = client.post(
+            "/api/v1/_test_write",
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        assert allowed.status_code == 200
+        assert allowed.json() == {"ok": True}
+
+
+def test_unhandled_exception_does_not_leak_details(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    @app.get("/_test_boom")
+    async def boom() -> None:
+        raise RuntimeError("secret-internal-path rtsp://admin:superpass@10.0.0.1/cam")
+
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        raise_server_exceptions=False,
+    ) as client:
+        resp = client.get("/_test_boom")
+        assert resp.status_code == 500
+        _assert_security_headers(resp.headers)
+        body = resp.json()
+        _validate_openapi_schema("ErrorResponse", body)
+        assert body["error_code"] == "INTERNAL_SERVER_ERROR"
+        assert "secret-internal-path" not in resp.text
+        assert "superpass" not in resp.text
+        assert "Traceback" not in resp.text
+
+    log_file = settings.log_dir / "backend.log"
+    assert log_file.is_file()
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "superpass" not in log_text
+    assert settings.launch_token not in log_text
+    assert settings.shutdown_token not in log_text
+
+
+def test_mask_sensitive_text_masks_rtsp_and_tokens() -> None:
+    raw = "rtsp://admin:p@ssword@192.168.1.5:554/stream token=abc123"
+    masked = mask_sensitive_text(raw, secrets_to_mask=("abc123",))
+    assert "p@ssword" not in masked
+    assert "abc123" not in masked
+    assert "rtsp://admin:***@192.168.1.5:554/stream" in masked
+
+
+def test_backend_logger_formats_utc_and_closes_handlers_on_shutdown(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    before_utc = datetime.now(UTC).replace(microsecond=0)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+    assert app.state.logger.handlers
+    assert app.state.logger.handlers[0].formatter.converter is time.gmtime
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        assert client.get("/api/health/live").status_code == 200
+    after_utc = datetime.now(UTC).replace(microsecond=0)
+
+    assert app.state.logger.handlers == []
+
+    log_lines = (settings.log_dir / "backend.log").read_text(encoding="utf-8").splitlines()
+    assert log_lines
+    first_ts = log_lines[0].split(" ", 1)[0]
+    assert UTC_REGEX.match(first_ts)
+    logged_dt = datetime.strptime(first_ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert before_utc <= logged_dt <= after_utc
