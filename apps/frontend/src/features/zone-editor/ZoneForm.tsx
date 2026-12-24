@@ -1,0 +1,468 @@
+import { useState, type FormEvent } from "react";
+import type {
+  NormalizedPoint,
+  ZoneCreateRequest,
+  ZoneResponse,
+  ZoneType,
+  ZoneUpdateRequest,
+} from "../../api/types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { FieldError } from "../../components/FieldError";
+import {
+  roundNormalized,
+  validateNormalizedPolygon,
+} from "../../lib/geometry";
+import type { ZoneEditorMode } from "./ZoneCanvas";
+
+export interface ZoneFormProps {
+  mode: ZoneEditorMode;
+  selectedZone: ZoneResponse | null;
+  label: string;
+  zoneType: ZoneType;
+  thresholdSec: string;
+  polygon: readonly NormalizedPoint[];
+  saving: boolean;
+  deleting: boolean;
+  createDisabled?: boolean;
+  submitError: string | null;
+  fieldErrors: Readonly<Record<string, string>>;
+  onLabelChange: (value: string) => void;
+  onZoneTypeChange: (value: ZoneType) => void;
+  onThresholdChange: (value: string) => void;
+  onUpdateVertex: (index: number, point: NormalizedPoint) => void;
+  onRemoveVertex: (index: number) => void;
+  onAddVertex: () => void;
+  onResetSelection: () => void;
+  onCreate: (payload: ZoneCreateRequest) => Promise<void>;
+  onUpdate: (zoneId: string, payload: ZoneUpdateRequest) => Promise<void>;
+  onDelete: (zoneId: string) => Promise<void>;
+}
+
+const NUDGE_STEP = 0.01;
+
+export function ZoneForm({
+  mode,
+  selectedZone,
+  label,
+  zoneType,
+  thresholdSec,
+  polygon,
+  saving,
+  deleting,
+  createDisabled = false,
+  submitError,
+  fieldErrors,
+  onLabelChange,
+  onZoneTypeChange,
+  onThresholdChange,
+  onUpdateVertex,
+  onRemoveVertex,
+  onAddVertex,
+  onResetSelection,
+  onCreate,
+  onUpdate,
+  onDelete,
+}: ZoneFormProps) {
+  const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  const mergedError = (field: string): string | undefined =>
+    localErrors[field] ?? fieldErrors[field];
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    const nextErrors: Record<string, string> = {};
+    const trimmedLabel = label.trim();
+
+    if (!trimmedLabel) {
+      nextErrors.label = "Vui lòng nhập tên vùng.";
+    }
+
+    let parsedThreshold: number | null = null;
+    if (zoneType === "NO_PARKING") {
+      const value = Number(thresholdSec);
+      if (
+        thresholdSec.trim() === "" ||
+        !Number.isFinite(value) ||
+        !Number.isInteger(value) ||
+        value < 5
+      ) {
+        nextErrors.violation_threshold_sec =
+          "Ngưỡng cảnh báo phải là số nguyên >= 5 giây.";
+      } else {
+        parsedThreshold = value;
+      }
+    }
+
+    const polyResult = validateNormalizedPolygon(polygon);
+    if (!polyResult.valid) {
+      nextErrors.polygon = polyResult.reason ?? "Đa giác không hợp lệ.";
+    }
+
+    setLocalErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      return;
+    }
+
+    const normalizedPolygon = polygon.map(
+      (pt): NormalizedPoint => [roundNormalized(pt[0]), roundNormalized(pt[1])],
+    );
+
+    if (mode === "edit" && selectedZone) {
+      await onUpdate(selectedZone.zone_id, {
+        label: trimmedLabel,
+        polygon: normalizedPolygon,
+        violation_threshold_sec:
+          selectedZone.zone_type === "NO_PARKING" ? parsedThreshold : null,
+      });
+      return;
+    }
+
+    await onCreate({
+      label: trimmedLabel,
+      zone_type: zoneType,
+      polygon: normalizedPolygon,
+      violation_threshold_sec:
+        zoneType === "NO_PARKING" ? parsedThreshold : null,
+    });
+  };
+
+  const handleCoordInput = (
+    index: number,
+    axis: 0 | 1,
+    rawValue: string,
+  ): void => {
+    const current = polygon[index];
+    if (!current) {
+      return;
+    }
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) {
+      return;
+    }
+    const clamped = roundNormalized(parsed);
+    const nextPoint: NormalizedPoint =
+      axis === 0 ? [clamped, current[1]] : [current[0], clamped];
+    onUpdateVertex(index, nextPoint);
+  };
+
+  const handleNudge = (index: number, dx: number, dy: number): void => {
+    const current = polygon[index];
+    if (!current) {
+      return;
+    }
+    onUpdateVertex(index, [
+      roundNormalized(current[0] + dx),
+      roundNormalized(current[1] + dy),
+    ]);
+  };
+
+  const labelError = mergedError("label");
+  const thresholdError = mergedError("violation_threshold_sec");
+  const polygonError = mergedError("polygon");
+  const busy = saving || deleting;
+
+  return (
+    <section className="card">
+      <form
+        className="zone-form"
+        noValidate
+        onSubmit={(event) => {
+          void handleSubmit(event);
+        }}
+      >
+        <h2 className="zone-form__title">
+          {mode === "edit" && selectedZone
+            ? `Chỉnh sửa vùng: ${selectedZone.label}`
+            : "Tạo vùng mới"}
+        </h2>
+
+        {submitError ? (
+          <div className="alert-banner alert-banner--error" role="alert">
+            ! {submitError}
+          </div>
+        ) : null}
+
+        <div className="field-group">
+          <label htmlFor="zone-label-input" className="field-label">
+            Tên vùng
+          </label>
+          <input
+            id="zone-label-input"
+            type="text"
+            className="field-input"
+            value={label}
+            onChange={(event) => {
+              onLabelChange(event.target.value);
+              if (localErrors.label) {
+                setLocalErrors((prev) => {
+                  const copy = { ...prev };
+                  delete copy.label;
+                  return copy;
+                });
+              }
+            }}
+            placeholder={zoneType === "NO_PARKING" ? "VD: NP-01" : "VD: A-01"}
+            aria-invalid={labelError ? "true" : undefined}
+            aria-describedby={labelError ? "zone-label-error" : undefined}
+            disabled={busy}
+          />
+          <FieldError id="zone-label-error" message={labelError} />
+        </div>
+
+        <div className="field-group">
+          <label htmlFor="zone-type-select" className="field-label">
+            Loại vùng
+          </label>
+          <select
+            id="zone-type-select"
+            className="field-select"
+            value={zoneType}
+            onChange={(event) => {
+              onZoneTypeChange(event.target.value as ZoneType);
+            }}
+            disabled={mode === "edit" || busy}
+          >
+            <option value="PARKING_SLOT">PARKING_SLOT (Ô đỗ xe)</option>
+            <option value="NO_PARKING">NO_PARKING (Vùng cấm đỗ)</option>
+          </select>
+          {mode === "edit" ? (
+            <span className="field-hint">
+              Không thể đổi loại vùng sau khi đã tạo.
+            </span>
+          ) : null}
+        </div>
+
+        {zoneType === "NO_PARKING" ? (
+          <div className="field-group">
+            <label htmlFor="zone-threshold-input" className="field-label">
+              Ngưỡng vi phạm T (giây)
+            </label>
+            <input
+              id="zone-threshold-input"
+              type="number"
+              min={5}
+              step={1}
+              className="field-input"
+              value={thresholdSec}
+              placeholder="60"
+              onChange={(event) => {
+                onThresholdChange(event.target.value);
+              }}
+              aria-invalid={thresholdError ? "true" : undefined}
+              aria-describedby={
+                thresholdError ? "zone-threshold-error" : "zone-threshold-hint"
+              }
+              disabled={busy}
+            />
+            <span id="zone-threshold-hint" className="field-hint">
+              Tối thiểu 5 giây. Áp dụng cho vùng cấm đỗ.
+            </span>
+            <FieldError id="zone-threshold-error" message={thresholdError} />
+          </div>
+        ) : null}
+
+        <div className="zone-form__coords">
+          <div className="zone-form__coords-header">
+            <span className="field-label">
+              Tọa độ đỉnh chuẩn hóa [0..1] ({polygon.length} đỉnh)
+            </span>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={onAddVertex}
+              disabled={busy || createDisabled}
+            >
+              Thêm đỉnh
+            </button>
+          </div>
+
+          {polygon.length === 0 ? (
+            <p className="field-hint" style={{ margin: 0 }}>
+              Chưa có đỉnh nào. Nhấp lên ảnh tham chiếu hoặc nhấn &quot;Thêm
+              đỉnh&quot;.
+            </p>
+          ) : (
+            <div className="data-table-wrap">
+              <table className="zone-form__coords-table">
+                <thead>
+                  <tr>
+                    <th scope="col">#</th>
+                    <th scope="col">x</th>
+                    <th scope="col">y</th>
+                    <th scope="col">Vi chỉnh</th>
+                    <th scope="col" aria-label="Xóa đỉnh" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {polygon.map((pt, index) => (
+                    <tr key={index}>
+                      <td className="mono">{index + 1}</td>
+                      <td>
+                        <input
+                          type="number"
+                          className="zone-form__coord-input"
+                          aria-label={`Đỉnh ${index + 1} tọa độ x`}
+                          min={0}
+                          max={1}
+                          step={0.005}
+                          value={pt[0]}
+                          onChange={(event) => {
+                            handleCoordInput(index, 0, event.target.value);
+                          }}
+                          disabled={busy}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          className="zone-form__coord-input"
+                          aria-label={`Đỉnh ${index + 1} tọa độ y`}
+                          min={0}
+                          max={1}
+                          step={0.005}
+                          value={pt[1]}
+                          onChange={(event) => {
+                            handleCoordInput(index, 1, event.target.value);
+                          }}
+                          disabled={busy}
+                        />
+                      </td>
+                      <td>
+                        <div className="zone-form__nudge-group">
+                          <button
+                            type="button"
+                            className="zone-form__nudge-btn"
+                            aria-label={`Dịch đỉnh ${index + 1} sang trái`}
+                            onClick={() => {
+                              handleNudge(index, -NUDGE_STEP, 0);
+                            }}
+                            disabled={busy}
+                          >
+                            ←
+                          </button>
+                          <button
+                            type="button"
+                            className="zone-form__nudge-btn"
+                            aria-label={`Dịch đỉnh ${index + 1} sang phải`}
+                            onClick={() => {
+                              handleNudge(index, NUDGE_STEP, 0);
+                            }}
+                            disabled={busy}
+                          >
+                            →
+                          </button>
+                          <button
+                            type="button"
+                            className="zone-form__nudge-btn"
+                            aria-label={`Dịch đỉnh ${index + 1} lên trên`}
+                            onClick={() => {
+                              handleNudge(index, 0, -NUDGE_STEP);
+                            }}
+                            disabled={busy}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="zone-form__nudge-btn"
+                            aria-label={`Dịch đỉnh ${index + 1} xuống dưới`}
+                            onClick={() => {
+                              handleNudge(index, 0, NUDGE_STEP);
+                            }}
+                            disabled={busy}
+                          >
+                            ↓
+                          </button>
+                        </div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="zone-form__nudge-btn"
+                          aria-label={`Xóa đỉnh ${index + 1}`}
+                          onClick={() => {
+                            onRemoveVertex(index);
+                          }}
+                          disabled={busy || polygon.length <= 3}
+                        >
+                          ×
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <FieldError id="zone-polygon-error" message={polygonError} />
+        </div>
+
+        {createDisabled ? (
+          <p className="field-hint" role="status" style={{ margin: 0 }}>
+            Cần ảnh tham chiếu từ camera ONLINE mới có thể tạo vùng mới.
+          </p>
+        ) : null}
+
+        <div className="zone-form__actions">
+          <div className="zone-form__actions-left">
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={busy || createDisabled}
+            >
+              {saving ? "Đang lưu…" : "Lưu vùng"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={onResetSelection}
+              disabled={busy}
+            >
+              Hủy chọn
+            </button>
+          </div>
+
+          {mode === "edit" && selectedZone ? (
+            <button
+              type="button"
+              className="btn btn--danger"
+              onClick={() => {
+                setConfirmDeleteOpen(true);
+              }}
+              disabled={busy}
+            >
+              Xóa vùng
+            </button>
+          ) : null}
+        </div>
+      </form>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Xác nhận xóa vùng"
+        message={
+          selectedZone
+            ? `Bạn có chắc muốn xóa vùng "${selectedZone.label}"? Lịch sử vi phạm trước đây của vùng này vẫn được bảo toàn.`
+            : ""
+        }
+        confirmLabel="Xóa vùng"
+        cancelLabel="Hủy"
+        danger
+        busy={deleting}
+        onCancel={() => {
+          setConfirmDeleteOpen(false);
+        }}
+        onConfirm={() => {
+          if (!selectedZone) {
+            return;
+          }
+          void onDelete(selectedZone.zone_id).then(() => {
+            setConfirmDeleteOpen(false);
+          });
+        }}
+      />
+    </section>
+  );
+}

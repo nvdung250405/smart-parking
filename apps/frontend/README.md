@@ -1,8 +1,23 @@
-# Frontend SPA Placeholder
+# Smart Parking Frontend SPA
 
-Thư mục này dành cho giao diện web **React + Vite + TypeScript** (strict mode) của **Smart Parking (Chủ đề 12)**, được dựng ở lát cắt Frontend tiếp theo.
+Giao diện web **React 19 + Vite + TypeScript strict** (không `any`) cho **Smart Parking (Chủ đề 12)**, phục vụ tĩnh tại `apps/frontend/dist/` bởi `apps/backend/`.
 
-- **4 màn hình chính:** `Live Monitor`, `Zone Editor`, `Violations`, `Camera & System Health` (xem `docs/spec.md` mục 6).
-- **Hợp đồng giao tiếp:** chỉ gọi `backend/` cùng origin qua REST/SSE/MJPEG đúng `docs/contracts/openapi.yaml`.
-- **Đầu ra đóng gói:** biên dịch tĩnh vào `apps/frontend/dist/` để `backend/` phục vụ trực tiếp trên `127.0.0.1:<port>`.
-- **Khả năng tiếp cận:** mọi trạng thái luôn kết hợp **Màu + Ký hiệu + Nhãn chữ**.
+## 4 màn hình
+- `/` — `Live Monitor`: KPI thời gian thực (`UNKNOWN` tách biệt khỏi `EMPTY`), luồng MJPEG, lớp phủ đa giác SVG và cảnh báo vi phạm (`aria-live="polite"`).
+- `/zones` — `Zone Editor`: vẽ/chỉnh đa giác chuẩn hóa `[0.0, 1.0]` hỗ trợ cả kéo thả lẫn chỉnh tọa độ số (`WCAG 2.2 SC 2.5.7`).
+- `/violations` — `Violations`: lọc, phân trang cursor, xem ảnh bằng chứng đã che mờ và xử lý `410 Gone` (TTL / FIFO).
+- `/health` — `Camera & System Health`: giám sát worker (`CUDA`/`OPENVINO`/`CPU-only`), CRUD camera, cấu hình toàn cục và nhật ký lỗi luồng.
+
+## Lệnh phát triển & kiểm định
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm run test
+npm run build
+```
+
+## Bảo mật & Khả năng tiếp cận
+- Không dùng inline `<script>`, `eval`, `dangerouslySetInnerHTML` hay CDN ngoài — tương thích CSP `script-src 'self'`.
+- Mọi trạng thái luôn kết hợp **Màu + Ký hiệu + Nhãn chữ** (`WCAG 2.2 SC 1.4.1`).
+- Tự đóng `EventSource`, hủy `fetch` (`AbortController`), giải phóng MJPEG (`img.src = ""`) và `clearInterval` khi unmount.

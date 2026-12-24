@@ -1,0 +1,342 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  CameraListResponse,
+  LotOccupancySummary,
+  LotSlotsResponse,
+  ViolationListResponse,
+  ViolationResponse,
+} from "../../../api/types";
+import { LiveMonitorPage } from "../LiveMonitorPage";
+
+type Listener = (event: Event) => void;
+
+class FakeEventSource {
+  public static instances: FakeEventSource[] = [];
+  public readonly url: string;
+  public readonly withCredentials: boolean;
+  public closeCount = 0;
+  private readonly listeners = new Map<string, Set<Listener>>();
+
+  constructor(url: string | URL, init?: EventSourceInit) {
+    this.url = String(url);
+    this.withCredentials = init?.withCredentials ?? false;
+    FakeEventSource.instances.push(this);
+  }
+
+  public addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    const fn: Listener =
+      typeof listener === "function"
+        ? listener
+        : (event: Event) => {
+            listener.handleEvent(event);
+          };
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  public removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    const set = this.listeners.get(type);
+    if (!set) {
+      return;
+    }
+    if (typeof listener === "function") {
+      set.delete(listener);
+    }
+  }
+
+  public dispatchNamedEvent(type: string, data: unknown): void {
+    const event = new MessageEvent(type, { data: JSON.stringify(data) });
+    const set = this.listeners.get(type);
+    if (!set) {
+      return;
+    }
+    for (const fn of set) {
+      fn(event);
+    }
+  }
+
+  public close(): void {
+    this.closeCount += 1;
+  }
+}
+
+const SAMPLE_CAMERAS: CameraListResponse = {
+  items: [
+    {
+      camera_id: "cam-1",
+      lot_id: "default-lot",
+      name: "Camera Cổng A",
+      source_type: "RTSP",
+      source_uri_masked: "rtsp://***@192.168.1.10/stream",
+      loop_enabled: false,
+      enabled: true,
+      connectivity: "ONLINE",
+      last_frame_at: "2026-12-24T10:00:00Z",
+      last_heartbeat_at: "2026-12-24T10:00:00Z",
+      last_error_message: null,
+      created_at: "2026-12-24T09:00:00Z",
+      updated_at: "2026-12-24T10:00:00Z",
+    },
+  ],
+};
+
+const SAMPLE_SLOTS: LotSlotsResponse = {
+  lot_id: "default-lot",
+  updated_at: "2026-12-24T10:00:00Z",
+  items: [
+    {
+      zone_id: "z-1",
+      camera_id: "cam-1",
+      label: "A-01",
+      polygon: [
+        [0.1, 0.1],
+        [0.3, 0.1],
+        [0.3, 0.4],
+        [0.1, 0.4],
+      ],
+      status: "EMPTY",
+      confidence: 0.92,
+      camera_connectivity: "ONLINE",
+      updated_at: "2026-12-24T10:00:00Z",
+    },
+    {
+      zone_id: "z-2",
+      camera_id: "cam-1",
+      label: "A-02",
+      polygon: [
+        [0.35, 0.1],
+        [0.55, 0.1],
+        [0.55, 0.4],
+        [0.35, 0.4],
+      ],
+      status: "OCCUPIED",
+      confidence: 0.95,
+      camera_connectivity: "ONLINE",
+      updated_at: "2026-12-24T10:00:00Z",
+    },
+    {
+      zone_id: "z-3",
+      camera_id: "cam-1",
+      label: "A-03",
+      polygon: [
+        [0.6, 0.1],
+        [0.8, 0.1],
+        [0.8, 0.4],
+        [0.6, 0.4],
+      ],
+      status: "UNKNOWN",
+      confidence: null,
+      camera_connectivity: "ONLINE",
+      updated_at: "2026-12-24T10:00:00Z",
+    },
+  ],
+};
+
+const SAMPLE_SUMMARY: LotOccupancySummary = {
+  lot_id: "default-lot",
+  lot_name: "Bãi xe trung tâm",
+  active_cameras: 1,
+  online_cameras: 1,
+  total_slots: 3,
+  empty_slots: 1,
+  occupied_slots: 1,
+  unknown_slots: 1,
+  updated_at: "2026-12-24T10:00:00Z",
+  cameras: [
+    {
+      camera_id: "cam-1",
+      lot_id: "default-lot",
+      camera_name: "Camera Cổng A",
+      enabled: true,
+      connectivity: "ONLINE",
+      last_frame_at: "2026-12-24T10:00:00Z",
+      total_slots: 3,
+      empty_slots: 1,
+      occupied_slots: 1,
+      unknown_slots: 1,
+      updated_at: "2026-12-24T10:00:00Z",
+    },
+  ],
+};
+
+const SAMPLE_VIOLATIONS: ViolationListResponse = {
+  items: [],
+  pagination: {
+    limit: 50,
+    next_cursor: null,
+    has_more: false,
+  },
+};
+
+function makeJsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("LiveMonitorPage", () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancelRaf = window.cancelAnimationFrame;
+
+  beforeEach(() => {
+    FakeEventSource.instances = [];
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      return window.setTimeout(() => {
+        cb(performance.now());
+      }, 0);
+    };
+    window.cancelAnimationFrame = (id: number): void => {
+      window.clearTimeout(id);
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/summary")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_VIOLATIONS));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+  });
+
+  afterEach(() => {
+    globalThis.EventSource = originalEventSource;
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancelRaf;
+    vi.unstubAllGlobals();
+  });
+
+  it("renders UNKNOWN KPI strictly separate from EMPTY with symbol and label", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const kpiEmpty = await screen.findByTestId("kpi-empty");
+    const kpiOccupied = screen.getByTestId("kpi-occupied");
+    const kpiUnknown = screen.getByTestId("kpi-unknown");
+
+    expect(within(kpiEmpty).getByText("✓")).toBeInTheDocument();
+    expect(within(kpiEmpty).getByText("Trống")).toBeInTheDocument();
+    expect(within(kpiEmpty).getByText("1")).toBeInTheDocument();
+
+    expect(within(kpiOccupied).getByText("●")).toBeInTheDocument();
+    expect(within(kpiOccupied).getAllByText("Đã đỗ").length).toBeGreaterThanOrEqual(1);
+    expect(within(kpiOccupied).getByText("1")).toBeInTheDocument();
+
+    expect(within(kpiUnknown).getByText("?")).toBeInTheDocument();
+    expect(
+      within(kpiUnknown).getAllByText("Không xác định").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(kpiUnknown).getByText("1")).toBeInTheDocument();
+  });
+
+  it("updates KPI and forces UNKNOWN on SSE slot_states_updated and camera_connectivity_changed", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    expect(source).toBeDefined();
+
+    const newViolation: ViolationResponse = {
+      violation_id: "vio-1",
+      camera_id: "cam-1",
+      zone_id: "np-1",
+      camera_name_snapshot: "Camera Cổng A",
+      zone_label_snapshot: "NP-01",
+      started_at: "2026-12-24T10:01:00Z",
+      detected_at: "2026-12-24T10:01:15Z",
+      ended_at: null,
+      termination_reason: null,
+      duration_sec: 15,
+      status: "OPEN",
+      acknowledged_at: null,
+      resolved_at: null,
+      snapshot: null,
+    };
+
+    act(() => {
+      source?.dispatchNamedEvent("heartbeat", {
+        server_time: "2026-12-24T10:01:00Z",
+      });
+      source?.dispatchNamedEvent("slot_states_updated", {
+        camera_id: "cam-1",
+        updated_at: "2026-12-24T10:01:05Z",
+        slots: [
+          {
+            zone_id: "z-3",
+            status: "EMPTY",
+            confidence: 0.91,
+            updated_at: "2026-12-24T10:01:05Z",
+          },
+        ],
+      });
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: newViolation,
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId("kpi-empty")).getByText("2")).toBeInTheDocument();
+      expect(within(screen.getByTestId("kpi-unknown")).getByText("0")).toBeInTheDocument();
+      expect(screen.getByTestId("open-violation-vio-1")).toBeInTheDocument();
+    });
+
+    act(() => {
+      source?.dispatchNamedEvent("camera_connectivity_changed", {
+        camera_id: "cam-1",
+        previous_connectivity: "ONLINE",
+        new_connectivity: "OFFLINE",
+        occurred_at: "2026-12-24T10:02:00Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId("kpi-empty")).getByText("0")).toBeInTheDocument();
+      expect(within(screen.getByTestId("kpi-occupied")).getByText("0")).toBeInTheDocument();
+      expect(within(screen.getByTestId("kpi-unknown")).getByText("3")).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("slot-overlay-z-1")).toHaveAttribute(
+      "data-status",
+      "UNKNOWN",
+    );
+    expect(screen.getByTestId("slot-overlay-z-2")).toHaveAttribute(
+      "data-status",
+      "UNKNOWN",
+    );
+  });
+
+  it("closes EventSource once and clears MJPEG img src on unmount", async () => {
+    const { unmount } = render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const img = (await screen.findByAltText(
+      "Luồng camera trực tiếp Camera Cổng A",
+    )) as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream");
+
+    const source = FakeEventSource.instances[0];
+    expect(source).toBeDefined();
+
+    unmount();
+
+    expect(source?.closeCount).toBe(1);
+    expect(img.getAttribute("src")).toBeNull();
+  });
+});

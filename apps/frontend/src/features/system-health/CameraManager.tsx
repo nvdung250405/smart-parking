@@ -1,0 +1,686 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  createCamera,
+  deleteCamera,
+  isApiError,
+  mapFieldErrors,
+  updateCamera,
+} from "../../api/client";
+import type {
+  CameraCreateRequest,
+  CameraHealthItem,
+  CameraResponse,
+  CameraUpdateRequest,
+  SourceType,
+} from "../../api/types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { FieldError } from "../../components/FieldError";
+import { StatePanel } from "../../components/StatePanel";
+import { ConnectivityBadge } from "../../components/StatusBadge";
+import { formatLocalTime } from "../../lib/geometry";
+
+export interface CameraManagerProps {
+  cameras: CameraResponse[];
+  healthByCameraId: Map<string, CameraHealthItem>;
+  loading: boolean;
+  error: string | null;
+  onReload: () => void;
+  onChanged: () => void;
+}
+
+interface CameraFormState {
+  name: string;
+  sourceType: SourceType;
+  sourceUri: string;
+  loopEnabled: boolean;
+  enabled: boolean;
+}
+
+type ConfirmAction =
+  | { kind: "delete"; camera: CameraResponse }
+  | { kind: "disable"; camera: CameraResponse };
+
+const EMPTY_FORM: CameraFormState = {
+  name: "",
+  sourceType: "RTSP",
+  sourceUri: "",
+  loopEnabled: false,
+  enabled: true,
+};
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function validateCameraForm(
+  form: CameraFormState,
+  isEditing: boolean,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const trimmedName = form.name.trim();
+  const trimmedUri = form.sourceUri.trim();
+
+  if (!trimmedName) {
+    errors.name = "Tên camera không được để trống.";
+  }
+
+  if (!isEditing && !trimmedUri) {
+    errors.source_uri = "Nguồn video / RTSP URI không được để trống.";
+  } else if (trimmedUri) {
+    if (form.sourceType === "RTSP") {
+      if (!/^rtsps?:\/\//i.test(trimmedUri)) {
+        errors.source_uri =
+          "URI RTSP phải bắt đầu bằng rtsp:// hoặc rtsps://.";
+      }
+    } else if (!/\.(mp4|mkv|avi)$/i.test(trimmedUri)) {
+      errors.source_uri =
+        "Đường dẫn tệp video phải có phần mở rộng .mp4, .mkv hoặc .avi.";
+    }
+  }
+
+  return errors;
+}
+
+export function CameraManager({
+  cameras,
+  healthByCameraId,
+  loading,
+  error,
+  onReload,
+  onChanged,
+}: CameraManagerProps) {
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingCamera, setEditingCamera] = useState<CameraResponse | null>(
+    null,
+  );
+  const [form, setForm] = useState<CameraFormState>(EMPTY_FORM);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<{
+    tone: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(
+    null,
+  );
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const mutationAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      mutationAbortRef.current?.abort();
+    };
+  }, []);
+
+  const openCreateForm = (): void => {
+    setEditingCamera(null);
+    setForm(EMPTY_FORM);
+    setFieldErrors({});
+    setFormError(null);
+    setActionBanner(null);
+    setFormOpen(true);
+  };
+
+  const openEditForm = (camera: CameraResponse): void => {
+    setEditingCamera(camera);
+    setForm({
+      name: camera.name,
+      sourceType: camera.source_type,
+      sourceUri: "",
+      loopEnabled: camera.loop_enabled,
+      enabled: camera.enabled,
+    });
+    setFieldErrors({});
+    setFormError(null);
+    setActionBanner(null);
+    setFormOpen(true);
+  };
+
+  const closeForm = (): void => {
+    if (saving) {
+      return;
+    }
+    setFormOpen(false);
+    setEditingCamera(null);
+    setFieldErrors({});
+    setFormError(null);
+  };
+
+  const handleSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
+    event.preventDefault();
+    const isEditing = editingCamera !== null;
+    const validationErrors = validateCameraForm(form, isEditing);
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors(validationErrors);
+      setFormError("Vui lòng kiểm tra lại thông tin camera.");
+      return;
+    }
+
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
+    setSaving(true);
+    setFieldErrors({});
+    setFormError(null);
+    setActionBanner(null);
+
+    try {
+      if (isEditing) {
+        const payload: CameraUpdateRequest = {
+          name: form.name.trim(),
+          source_type: form.sourceType,
+          loop_enabled: form.loopEnabled,
+          enabled: form.enabled,
+        };
+        const trimmedUri = form.sourceUri.trim();
+        if (trimmedUri) {
+          payload.source_uri = trimmedUri;
+        }
+        const updated = await updateCamera(
+          editingCamera.camera_id,
+          payload,
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        setActionBanner({
+          tone: "success",
+          message: `Đã cập nhật camera "${updated.name}".`,
+        });
+      } else {
+        const payload: CameraCreateRequest = {
+          name: form.name.trim(),
+          source_type: form.sourceType,
+          source_uri: form.sourceUri.trim(),
+          loop_enabled: form.loopEnabled,
+          enabled: form.enabled,
+        };
+        const created = await createCamera(payload, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setActionBanner({
+          tone: "success",
+          message: `Đã thêm camera "${created.name}".`,
+        });
+      }
+      setFormOpen(false);
+      setEditingCamera(null);
+      setForm(EMPTY_FORM);
+      onChanged();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      if (isApiError(err)) {
+        const mapped = mapFieldErrors(err);
+        if (err.errorCode === "DUPLICATE_NAME" && !mapped.name) {
+          mapped.name = err.message;
+        }
+        setFieldErrors(mapped);
+        setFormError(err.message);
+      } else {
+        setFormError("Không thể lưu cấu hình camera. Vui lòng thử lại.");
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setSaving(false);
+      }
+    }
+  };
+
+  const handleEnableCamera = async (camera: CameraResponse): Promise<void> => {
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
+    setActionBanner(null);
+    try {
+      const updated = await updateCamera(
+        camera.camera_id,
+        { enabled: true },
+        controller.signal,
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+      setActionBanner({
+        tone: "success",
+        message: `Đã kích hoạt lại camera "${updated.name}".`,
+      });
+      onChanged();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      setActionBanner({
+        tone: "error",
+        message: isApiError(err)
+          ? err.message
+          : "Không thể kích hoạt camera. Vui lòng thử lại.",
+      });
+    }
+  };
+
+  const handleConfirm = async (): Promise<void> => {
+    if (!confirmAction) {
+      return;
+    }
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
+    setConfirmBusy(true);
+    setActionBanner(null);
+
+    try {
+      if (confirmAction.kind === "delete") {
+        await deleteCamera(confirmAction.camera.camera_id, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setActionBanner({
+          tone: "success",
+          message: `Đã xóa camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`,
+        });
+      } else {
+        await updateCamera(
+          confirmAction.camera.camera_id,
+          { enabled: false },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        setActionBanner({
+          tone: "success",
+          message: `Đã tạm tắt camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`,
+        });
+      }
+      setConfirmAction(null);
+      onChanged();
+    } catch (err: unknown) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
+      setActionBanner({
+        tone: "error",
+        message: isApiError(err)
+          ? err.message
+          : "Không thể thực hiện thao tác trên camera. Vui lòng thử lại.",
+      });
+      setConfirmAction(null);
+    } finally {
+      if (!controller.signal.aborted) {
+        setConfirmBusy(false);
+      }
+    }
+  };
+
+  const dialogTitle =
+    confirmAction?.kind === "delete"
+      ? `Xóa camera "${confirmAction.camera.name}"?`
+      : confirmAction
+        ? `Tạm tắt camera "${confirmAction.camera.name}"?`
+        : "";
+
+  const dialogMessage =
+    confirmAction?.kind === "delete"
+      ? `Camera "${confirmAction.camera.name}" sẽ bị xóa khỏi danh sách giám sát. Toàn bộ lịch sử vi phạm đã ghi nhận vẫn được giữ nguyên.`
+      : confirmAction
+        ? `Camera "${confirmAction.camera.name}" sẽ ngừng xử lý khung hình cho tới khi được bật lại. Toàn bộ lịch sử vi phạm đã ghi nhận vẫn được giữ nguyên.`
+        : "";
+
+  return (
+    <section className="card" aria-label="Quản lý camera">
+      <div className="section-header">
+        <div>
+          <h2 className="section-header__title">Danh sách camera</h2>
+          <p className="section-header__subtitle">
+            URI nguồn luôn được che thông tin nhạy cảm khi hiển thị.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={openCreateForm}
+        >
+          Thêm camera
+        </button>
+      </div>
+
+      {actionBanner ? (
+        <div
+          className={`alert-banner alert-banner--${actionBanner.tone}`}
+          role={actionBanner.tone === "error" ? "alert" : "status"}
+          style={{ marginBottom: "var(--space-4)" }}
+        >
+          {actionBanner.message}
+        </div>
+      ) : null}
+
+      {formOpen ? (
+        <form
+          className="camera-form"
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+          noValidate
+          aria-label={editingCamera ? "Chỉnh sửa camera" : "Thêm camera mới"}
+        >
+          {formError ? (
+            <div
+              className="alert-banner alert-banner--error camera-form__full"
+              role="alert"
+            >
+              {formError}
+            </div>
+          ) : null}
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="camera-name">
+              Tên camera
+            </label>
+            <input
+              id="camera-name"
+              type="text"
+              className="field-input"
+              value={form.name}
+              aria-invalid={Boolean(fieldErrors.name)}
+              aria-describedby={fieldErrors.name ? "camera-name-error" : undefined}
+              onChange={(event) => {
+                setForm((prev) => ({ ...prev, name: event.target.value }));
+              }}
+              placeholder="Ví dụ: Cổng A - Làn vào"
+            />
+            <FieldError id="camera-name-error" message={fieldErrors.name} />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="camera-source-type">
+              Loại nguồn
+            </label>
+            <select
+              id="camera-source-type"
+              className="field-select"
+              value={form.sourceType}
+              aria-invalid={Boolean(fieldErrors.source_type)}
+              onChange={(event) => {
+                setForm((prev) => ({
+                  ...prev,
+                  sourceType: event.target.value as SourceType,
+                }));
+              }}
+            >
+              <option value="RTSP">RTSP</option>
+              <option value="VIDEO_FILE">VIDEO_FILE</option>
+            </select>
+            <FieldError
+              id="camera-source-type-error"
+              message={fieldErrors.source_type}
+            />
+          </div>
+
+          <div className="field-group camera-form__full">
+            <label className="field-label" htmlFor="camera-source-uri">
+              Nguồn video / RTSP URI
+            </label>
+            <input
+              id="camera-source-uri"
+              type="text"
+              className="field-input mono"
+              value={form.sourceUri}
+              aria-invalid={Boolean(fieldErrors.source_uri)}
+              aria-describedby={
+                fieldErrors.source_uri
+                  ? "camera-source-uri-error camera-source-uri-hint"
+                  : "camera-source-uri-hint"
+              }
+              onChange={(event) => {
+                setForm((prev) => ({ ...prev, sourceUri: event.target.value }));
+              }}
+              placeholder={
+                form.sourceType === "RTSP"
+                  ? "rtsp://host:554/stream"
+                  : "C:/videos/sample.mp4"
+              }
+            />
+            <span id="camera-source-uri-hint" className="field-hint">
+              {editingCamera
+                ? `Hiện tại: ${editingCamera.source_uri_masked}. Để trống nếu giữ nguyên nguồn cũ. `
+                : ""}
+              Hỗ trợ rtsp://, rtsps:// hoặc tệp .mp4, .mkv, .avi.
+            </span>
+            <FieldError
+              id="camera-source-uri-error"
+              message={fieldErrors.source_uri}
+            />
+          </div>
+
+          <div className="camera-form__full camera-form__checkboxes">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={form.loopEnabled}
+                onChange={(event) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    loopEnabled: event.target.checked,
+                  }));
+                }}
+              />
+              <span>Lặp lại tệp video (loop_enabled)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={form.enabled}
+                onChange={(event) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    enabled: event.target.checked,
+                  }));
+                }}
+              />
+              <span>Kích hoạt giám sát</span>
+            </label>
+          </div>
+
+          <div className="camera-form__actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={closeForm}
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={saving}
+            >
+              {saving
+                ? "Đang lưu…"
+                : editingCamera
+                  ? "Lưu thay đổi"
+                  : "Tạo camera"}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {loading ? (
+        <StatePanel
+          variant="loading"
+          title="Đang tải danh sách camera…"
+          description="Vui lòng chờ trong giây lát."
+        />
+      ) : null}
+
+      {!loading && error ? (
+        <StatePanel
+          variant="error"
+          title="Không thể tải danh sách camera"
+          description={error}
+          action={
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={onReload}
+            >
+              Thử lại
+            </button>
+          }
+        />
+      ) : null}
+
+      {!loading && !error && cameras.length === 0 ? (
+        <StatePanel
+          variant="empty"
+          title="Chưa có camera nào"
+          description="Thêm camera RTSP hoặc tệp video cục bộ để bắt đầu giám sát bãi đỗ."
+          action={
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={openCreateForm}
+            >
+              Thêm camera đầu tiên
+            </button>
+          }
+        />
+      ) : null}
+
+      {!loading && !error && cameras.length > 0 ? (
+        <div className="data-table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Camera</th>
+                <th scope="col">Loại</th>
+                <th scope="col">Nguồn (đã che)</th>
+                <th scope="col">Kết nối</th>
+                <th scope="col">FPS</th>
+                <th scope="col">Inference (ms)</th>
+                <th scope="col">Khung hình cuối</th>
+                <th scope="col">Lỗi gần nhất</th>
+                <th scope="col">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cameras.map((cam) => {
+                const health = healthByCameraId.get(cam.camera_id);
+                const lastFrameAt = health?.last_frame_at ?? cam.last_frame_at;
+                const lastError =
+                  health?.last_error_message ?? cam.last_error_message;
+                return (
+                  <tr key={cam.camera_id}>
+                    <td>
+                      <div>{cam.name}</div>
+                      {!cam.enabled ? (
+                        <span className="camera-disabled-label">
+                          (Đang tạm tắt)
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="mono">{cam.source_type}</td>
+                    <td className="mono">{cam.source_uri_masked}</td>
+                    <td>
+                      <ConnectivityBadge
+                        connectivity={health?.connectivity ?? cam.connectivity}
+                      />
+                    </td>
+                    <td className="mono">
+                      {health ? health.fps.toFixed(1) : "—"}
+                    </td>
+                    <td className="mono">
+                      {health ? health.inference_ms.toFixed(1) : "—"}
+                    </td>
+                    <td>{formatLocalTime(lastFrameAt)}</td>
+                    <td className="camera-error-cell">{lastError ?? "—"}</td>
+                    <td>
+                      <div className="camera-actions">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={() => {
+                            openEditForm(cam);
+                          }}
+                        >
+                          Sửa
+                        </button>
+                        {cam.enabled ? (
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            onClick={() => {
+                              setConfirmAction({
+                                kind: "disable",
+                                camera: cam,
+                              });
+                            }}
+                          >
+                            Tạm tắt
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            onClick={() => {
+                              void handleEnableCamera(cam);
+                            }}
+                          >
+                            Bật lại
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--danger"
+                          onClick={() => {
+                            setConfirmAction({
+                              kind: "delete",
+                              camera: cam,
+                            });
+                          }}
+                        >
+                          Xóa
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={dialogTitle}
+        message={dialogMessage}
+        confirmLabel={
+          confirmAction?.kind === "delete" ? "Xác nhận xóa" : "Xác nhận tắt"
+        }
+        danger={confirmAction?.kind === "delete"}
+        busy={confirmBusy}
+        onConfirm={() => {
+          void handleConfirm();
+        }}
+        onCancel={() => {
+          if (!confirmBusy) {
+            setConfirmAction(null);
+          }
+        }}
+      />
+    </section>
+  );
+}

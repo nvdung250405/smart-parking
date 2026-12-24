@@ -8,4 +8,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-  # Bổ sung ecosystem "npm" (directory: "/apps/frontend") khi đã tạo apps/frontend/package.json.
+  - package-ecosystem: "npm"
+    directory: "/apps/frontend"
+    schedule:
+      interval: "weekly"
