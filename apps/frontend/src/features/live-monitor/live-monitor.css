@@ -111,6 +111,10 @@
   );
 }
 
+.camera-card__placeholder--error {
+  z-index: 2;
+}
+
 .camera-card__placeholder-title {
   margin: 0;
   font-size: 0.9375rem;
@@ -138,6 +142,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.polygon-overlay {
+  pointer-events: none;
 }
 
 .overlay-label-bg {

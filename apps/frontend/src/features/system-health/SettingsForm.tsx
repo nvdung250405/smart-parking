@@ -461,7 +461,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.debounce_occupied_sec)}
                 aria-describedby={
                   fieldErrors.debounce_occupied_sec
-                    ? "setting-debounce-occupied-error"
+                    ? "setting-debounce-occupied-error setting-debounce-occupied-hint"
                     : "setting-debounce-occupied-hint"
                 }
                 onChange={(event) => {
@@ -495,7 +495,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.debounce_empty_sec)}
                 aria-describedby={
                   fieldErrors.debounce_empty_sec
-                    ? "setting-debounce-empty-error"
+                    ? "setting-debounce-empty-error setting-debounce-empty-hint"
                     : "setting-debounce-empty-hint"
                 }
                 onChange={(event) => {
@@ -529,7 +529,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.grace_period_sec)}
                 aria-describedby={
                   fieldErrors.grace_period_sec
-                    ? "setting-grace-period-error"
+                    ? "setting-grace-period-error setting-grace-period-hint"
                     : "setting-grace-period-hint"
                 }
                 onChange={(event) => {
@@ -568,7 +568,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 )}
                 aria-describedby={
                   fieldErrors.default_violation_threshold_sec
-                    ? "setting-default-violation-threshold-error"
+                    ? "setting-default-violation-threshold-error setting-default-violation-threshold-hint"
                     : "setting-default-violation-threshold-hint"
                 }
                 onChange={(event) => {
@@ -611,7 +611,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.camera_offline_timeout_sec)}
                 aria-describedby={
                   fieldErrors.camera_offline_timeout_sec
-                    ? "setting-camera-offline-timeout-error"
+                    ? "setting-camera-offline-timeout-error setting-camera-offline-timeout-hint"
                     : "setting-camera-offline-timeout-hint"
                 }
                 onChange={(event) => {
@@ -651,7 +651,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.bottom_band_ratio)}
                 aria-describedby={
                   fieldErrors.bottom_band_ratio
-                    ? "setting-bottom-band-error"
+                    ? "setting-bottom-band-error setting-bottom-band-hint"
                     : "setting-bottom-band-hint"
                 }
                 onChange={(event) => {
@@ -678,6 +678,12 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                   name="lan_readonly_enabled"
                   type="checkbox"
                   checked={draft.lan_readonly_enabled}
+                  aria-invalid={Boolean(fieldErrors.lan_readonly_enabled)}
+                  aria-describedby={
+                    fieldErrors.lan_readonly_enabled
+                      ? "setting-lan-readonly-error setting-lan-readonly-hint"
+                      : "setting-lan-readonly-hint"
+                  }
                   onChange={(event) => {
                     setDraft((prev) =>
                       prev
@@ -691,7 +697,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 />
                 <span>Cho phép xem chỉ đọc qua mạng LAN</span>
               </label>
-              <span className="field-hint">
+              <span id="setting-lan-readonly-hint" className="field-hint">
                 Khi bật, các máy khác trong LAN chỉ có thể xem trạng thái ô đỗ.
               </span>
               <FieldError

@@ -32,6 +32,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   const [showLabels, setShowLabels] = useState(true);
   const [streamError, setStreamError] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
+  const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [containerSize, setContainerSize] = useState<Size2D>({
     width: 640,
     height: 360,
@@ -43,10 +44,10 @@ export const CameraFeedCard = memo(function CameraFeedCard({
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const autoRetryCountRef = useRef(0);
 
   const isOffline = !camera.enabled || camera.connectivity === "OFFLINE";
   const streamActive = camera.enabled && camera.connectivity === "ONLINE" && !paused;
+  const autoRetryExhausted = autoRetryCount >= MAX_AUTO_RETRIES;
   const baseStreamUrl = useMemo(
     () => getCameraStreamUrl(camera.camera_id),
     [camera.camera_id],
@@ -57,23 +58,20 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   useEffect(() => {
     setStreamError(false);
     setRetryAttempt(0);
-    autoRetryCountRef.current = 0;
+    setAutoRetryCount(0);
   }, [streamActive, baseStreamUrl]);
 
   useEffect(() => {
-    if (!streamActive || !streamError) {
-      return;
-    }
-    if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+    if (!streamActive || !streamError || autoRetryCount >= MAX_AUTO_RETRIES) {
       return;
     }
     const delayIndex = Math.min(
-      autoRetryCountRef.current,
+      autoRetryCount,
       STREAM_RETRY_DELAYS_MS.length - 1,
     );
     const delayMs = STREAM_RETRY_DELAYS_MS[delayIndex] ?? 2000;
     const timerId = window.setTimeout(() => {
-      autoRetryCountRef.current += 1;
+      setAutoRetryCount((prev) => prev + 1);
       setStreamError(false);
       setRetryAttempt((prev) => prev + 1);
     }, delayMs);
@@ -81,7 +79,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [streamActive, streamError]);
+  }, [streamActive, streamError, autoRetryCount]);
 
   useEffect(() => {
     const frameEl = frameRef.current;
@@ -209,7 +207,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             onLoad={(event) => {
               const target = event.currentTarget;
               setStreamError(false);
-              autoRetryCountRef.current = 0;
+              setAutoRetryCount(0);
               if (target.naturalWidth > 0 && target.naturalHeight > 0) {
                 setNaturalSize({
                   width: target.naturalWidth,
@@ -239,18 +237,23 @@ export const CameraFeedCard = memo(function CameraFeedCard({
         )}
 
         {streamActive && streamError ? (
-          <div className="camera-card__placeholder" role="status">
+          <div
+            className="camera-card__placeholder camera-card__placeholder--error"
+            role="status"
+          >
             <p className="camera-card__placeholder-title">
               Không thể tải khung hình MJPEG
             </p>
             <p className="camera-card__placeholder-desc">
-              Đang tự động thử kết nối lại từ bộ xử lý video.
+              {autoRetryExhausted
+                ? `Đã dừng tự động thử lại sau ${MAX_AUTO_RETRIES} lần. Nhấn "Thử kết nối lại" để thử lại.`
+                : "Đang tự động thử kết nối lại từ bộ xử lý video."}
             </p>
             <button
               type="button"
               className="btn btn--sm"
               onClick={() => {
-                autoRetryCountRef.current = 0;
+                setAutoRetryCount(0);
                 setStreamError(false);
                 setRetryAttempt((prev) => prev + 1);
               }}

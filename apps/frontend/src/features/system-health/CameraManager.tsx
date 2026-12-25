@@ -27,6 +27,7 @@ export interface CameraManagerProps {
   error: string | null;
   onReload: () => void;
   onChanged: () => void;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 interface CameraFormState {
@@ -78,6 +79,32 @@ function validateCameraForm(
   return errors;
 }
 
+function isCameraFormDirty(
+  formOpen: boolean,
+  form: CameraFormState,
+  editingCamera: CameraResponse | null,
+): boolean {
+  if (!formOpen) {
+    return false;
+  }
+  if (editingCamera) {
+    return (
+      form.name.trim() !== editingCamera.name.trim() ||
+      form.sourceType !== editingCamera.source_type ||
+      form.sourceUri.trim() !== "" ||
+      form.loopEnabled !== editingCamera.loop_enabled ||
+      form.enabled !== editingCamera.enabled
+    );
+  }
+  return (
+    form.name.trim() !== "" ||
+    form.sourceUri.trim() !== "" ||
+    form.sourceType !== EMPTY_FORM.sourceType ||
+    form.loopEnabled !== EMPTY_FORM.loopEnabled ||
+    form.enabled !== EMPTY_FORM.enabled
+  );
+}
+
 export function CameraManager({
   cameras,
   healthByCameraId,
@@ -85,6 +112,7 @@ export function CameraManager({
   error,
   onReload,
   onChanged,
+  onDirtyChange,
 }: CameraManagerProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCamera, setEditingCamera] = useState<CameraResponse | null>(
@@ -119,6 +147,18 @@ export function CameraManager({
       enableControllers.clear();
     };
   }, []);
+
+  const formDirty = isCameraFormDirty(formOpen, form, editingCamera);
+
+  useEffect(() => {
+    onDirtyChange?.(formDirty);
+  }, [formDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const openCreateForm = (): void => {
     setEditingCamera(null);

@@ -73,7 +73,7 @@ export function PolygonOverlay({
 
   return (
     <svg
-      className="media-frame__overlay"
+      className="media-frame__overlay polygon-overlay"
       viewBox={`0 0 ${viewWidth} ${viewHeight}`}
       preserveAspectRatio="none"
       role="img"

@@ -443,6 +443,7 @@ export function ViolationsPage() {
           className={`card${dateRangeInvalid ? " violations-table--stale" : ""}`}
           aria-label="Lịch sử vi phạm"
           aria-disabled={dateRangeInvalid ? "true" : undefined}
+          inert={dateRangeInvalid}
         >
           <div className="data-table-wrap">
             <table className="data-table">

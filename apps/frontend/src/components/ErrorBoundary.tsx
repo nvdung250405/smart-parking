@@ -53,7 +53,7 @@ export class ErrorBoundary extends Component<
         title="Đã xảy ra lỗi hiển thị"
         description={this.state.errorMessage}
         action={
-          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", justifyContent: "center" }}>
+          <div className="error-boundary__actions">
             <button
               type="button"
               className="btn btn--primary"

@@ -537,6 +537,13 @@ a {
   border-color: var(--status-empty-border);
 }
 
+.error-boundary__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
 .mono {
   font-family: var(--font-mono);
 }

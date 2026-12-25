@@ -36,6 +36,18 @@ export function SystemHealthPage({
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
   const [camerasLoading, setCamerasLoading] = useState(true);
   const [camerasError, setCamerasError] = useState<string | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [cameraFormDirty, setCameraFormDirty] = useState(false);
+
+  useEffect(() => {
+    onDirtyChange?.(settingsDirty || cameraFormDirty);
+  }, [settingsDirty, cameraFormDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const healthAbortRef = useRef<AbortController | null>(null);
   const camerasAbortRef = useRef<AbortController | null>(null);
@@ -349,13 +361,14 @@ export function SystemHealthPage({
         error={camerasError}
         onReload={fetchCameras}
         onChanged={handleCamerasChanged}
+        onDirtyChange={setCameraFormDirty}
       />
 
       <SettingsForm
         onSaved={() => {
           fetchHealth(false);
         }}
-        onDirtyChange={onDirtyChange}
+        onDirtyChange={setSettingsDirty}
       />
 
       <SystemLogsPanel cameras={cameras} />

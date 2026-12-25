@@ -240,9 +240,8 @@ export function useLiveMonitor(): LiveMonitorState {
         setNoParkingZones(nextNoParkingZones);
         setSummary(summaryRes);
         setOpenViolations(violationsRes.items);
-        if (!silent) {
-          setLoading(false);
-        }
+        setError(null);
+        setLoading(false);
       } catch (err: unknown) {
         if (signal.aborted || isAbortError(err)) {
           return;

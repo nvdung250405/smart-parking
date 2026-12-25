@@ -10,6 +10,7 @@ import type {
   ZoneListResponse,
 } from "../../../api/types";
 import { formatLocalTime } from "../../../lib/geometry";
+import { CameraFeedCard } from "../CameraFeedCard";
 import { LiveMonitorPage } from "../LiveMonitorPage";
 
 type Listener = (event: Event) => void;
@@ -609,5 +610,127 @@ describe("LiveMonitorPage", () => {
     await user.click(retryBtn);
 
     expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=1");
+  });
+
+  it("auto-retries MJPEG with backoff up to 5 times, shows exhausted state, and keeps overlay non-blocking", () => {
+    vi.useFakeTimers();
+    try {
+      const cam = SAMPLE_CAMERAS.items[0];
+      if (!cam) {
+        throw new Error("Missing sample camera");
+      }
+      const { container } = render(
+        <CameraFeedCard
+          camera={cam}
+          slots={SAMPLE_SLOTS.items}
+          noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+        />,
+      );
+
+      const overlaySvg = container.querySelector("svg.media-frame__overlay");
+      expect(overlaySvg).toHaveClass("polygon-overlay");
+
+      const img = screen.getByAltText(
+        "Luồng camera trực tiếp Camera Cổng A",
+      ) as HTMLImageElement;
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream");
+
+      const expectedDelays = [2000, 4000, 8000, 15000, 15000];
+      for (let i = 0; i < expectedDelays.length; i += 1) {
+        act(() => {
+          img.dispatchEvent(new Event("error"));
+        });
+        const statusBox = screen.getByRole("status");
+        expect(statusBox).toHaveClass("camera-card__placeholder--error");
+        expect(
+          screen.getByText("Đang tự động thử kết nối lại từ bộ xử lý video."),
+        ).toBeInTheDocument();
+
+        act(() => {
+          vi.advanceTimersByTime(expectedDelays[i] ?? 2000);
+        });
+        expect(img.getAttribute("src")).toBe(
+          `/api/v1/cameras/cam-1/stream?r=${i + 1}`,
+        );
+      }
+
+      act(() => {
+        img.dispatchEvent(new Event("error"));
+      });
+      expect(
+        screen.getByText(/Đã dừng tự động thử lại sau 5 lần/),
+      ).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(30000);
+      });
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=5");
+
+      act(() => {
+        screen.getByRole("button", { name: "Thử kết nối lại" }).click();
+      });
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=6");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears initial load error when SSE reconnect re-sync succeeds", async () => {
+    let summaryAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/summary")) {
+          summaryAttempts += 1;
+          if (summaryAttempts === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error_code: "INTERNAL_ERROR",
+                  message: "Backend temporarily unavailable",
+                  details: [],
+                  request_id: "req-err",
+                }),
+                { status: 500, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
+          return Promise.resolve(makeJsonResponse(SAMPLE_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
+        }
+        if (url.includes("/zones")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_NO_PARKING_ZONES));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_VIOLATIONS));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Không thể tải màn hình giám sát"),
+    ).toBeInTheDocument();
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchLifecycleEvent("error");
+      source?.dispatchLifecycleEvent("open");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("kpi-empty")).toBeInTheDocument();
+      expect(
+        screen.queryByText("Không thể tải màn hình giám sát"),
+      ).not.toBeInTheDocument();
+    });
   });
 });

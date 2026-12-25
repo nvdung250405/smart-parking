@@ -349,6 +349,7 @@ describe("ViolationsPage", () => {
     });
     expect(historySection).toHaveClass("violations-table--stale");
     expect(historySection).toHaveAttribute("aria-disabled", "true");
+    expect(historySection).toHaveAttribute("inert");
   });
 
   it("renders modal dialog with tabIndex=-1 and keeps loading evidence inside evidence-box__frame", async () => {

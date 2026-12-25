@@ -274,6 +274,10 @@ describe("SystemHealthPage", () => {
       ),
     ).toBeInTheDocument();
     expect(debounceInput).toHaveAttribute("aria-invalid", "true");
+    expect(debounceInput).toHaveAttribute(
+      "aria-describedby",
+      "setting-debounce-occupied-error setting-debounce-occupied-hint",
+    );
     expect(patchCalls).toHaveLength(0);
   });
 
@@ -415,6 +419,7 @@ describe("SystemHealthPage", () => {
         "Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)",
         "setting-bottom-band-hint",
       ],
+      ["Cho phép xem chỉ đọc qua mạng LAN", "setting-lan-readonly-hint"],
     ] as const;
 
     for (const [label, hintId] of hintLinkedFields) {
@@ -441,5 +446,30 @@ describe("SystemHealthPage", () => {
     expect(
       await screen.findByText(/Đã kích hoạt lại camera/),
     ).toBeInTheDocument();
+  });
+
+  it("reports dirty state to parent when adding a camera in CameraManager", async () => {
+    const user = userEvent.setup();
+    const onDirtyChange = vi.fn();
+    mockDefaultApi();
+
+    render(
+      <SystemHealthPage onNavigate={vi.fn()} onDirtyChange={onDirtyChange} />,
+    );
+
+    const addBtn = await screen.findByRole("button", { name: "Thêm camera" });
+    await user.click(addBtn);
+
+    const nameInput = screen.getByLabelText("Tên camera");
+    await user.type(nameInput, "Cổng phụ");
+
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    });
   });
 });
