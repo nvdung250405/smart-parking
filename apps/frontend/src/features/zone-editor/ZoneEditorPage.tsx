@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCameraZone,
   deleteZone,
@@ -20,9 +20,14 @@ import {
   type ZoneUpdateRequest,
 } from "../../api/types";
 import type { AppRoute } from "../../components/AppShell";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
-import { roundNormalized } from "../../lib/geometry";
+import {
+  duplicatePolygonOffset,
+  roundNormalized,
+  translatePolygonClamped,
+} from "../../lib/geometry";
 import { ZoneCanvas, type ZoneEditorMode } from "./ZoneCanvas";
 import { ZoneForm } from "./ZoneForm";
 import "./zone-editor.css";
@@ -31,8 +36,48 @@ export interface ZoneEditorPageProps {
   onNavigate: (route: AppRoute) => void;
 }
 
+type PendingDiscardAction =
+  | { type: "select_zone"; zone: ZoneResponse }
+  | { type: "new_zone" }
+  | { type: "select_camera"; cameraId: string | null };
+
+const DUPLICATE_SUFFIX = " (bản sao)";
+const MAX_ZONE_LABEL_LENGTH = 64;
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
+}
+
+function polygonsEqual(
+  a: readonly NormalizedPoint[],
+  b: readonly NormalizedPoint[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const pa = a[i];
+    const pb = b[i];
+    if (!pa || !pb) {
+      return false;
+    }
+    if (
+      Math.abs(roundNormalized(pa[0]) - roundNormalized(pb[0])) > 1e-6 ||
+      Math.abs(roundNormalized(pa[1]) - roundNormalized(pb[1])) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildDuplicateLabel(base: string): string {
+  const trimmed = base.trim();
+  if (trimmed.length + DUPLICATE_SUFFIX.length <= MAX_ZONE_LABEL_LENGTH) {
+    return `${trimmed}${DUPLICATE_SUFFIX}`;
+  }
+  const sliceLen = Math.max(1, MAX_ZONE_LABEL_LENGTH - DUPLICATE_SUFFIX.length);
+  return `${trimmed.slice(0, sliceLen)}${DUPLICATE_SUFFIX}`;
 }
 
 export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
@@ -65,6 +110,8 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] =
+    useState<PendingDiscardAction | null>(null);
 
   const activeBlobUrlRef = useRef<string | null>(null);
 
@@ -225,7 +272,29 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
   const selectedZone =
     zones.find((z) => z.zone_id === selectedZoneId) ?? null;
 
-  const handleSelectZone = useCallback((zone: ZoneResponse) => {
+  const isDirty = useMemo(() => {
+    if (mode === "edit" && selectedZone) {
+      if (label.trim() !== selectedZone.label.trim()) {
+        return true;
+      }
+      if (zoneType !== selectedZone.zone_type) {
+        return true;
+      }
+      if (selectedZone.zone_type === "NO_PARKING") {
+        const originalThreshold =
+          selectedZone.violation_threshold_sec !== null
+            ? String(selectedZone.violation_threshold_sec)
+            : "60";
+        if (thresholdSec.trim() !== originalThreshold) {
+          return true;
+        }
+      }
+      return !polygonsEqual(polygon, selectedZone.polygon);
+    }
+    return polygon.length > 0 || label.trim() !== "";
+  }, [mode, selectedZone, label, zoneType, thresholdSec, polygon]);
+
+  const applySelectZone = useCallback((zone: ZoneResponse) => {
     setNotice(null);
     setSubmitError(null);
     setFieldErrors({});
@@ -241,6 +310,63 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     setPolygon(zone.polygon.map((pt): NormalizedPoint => [pt[0], pt[1]]));
     setDraftClosed(true);
   }, []);
+
+  const handleRequestSelectZone = useCallback(
+    (zone: ZoneResponse) => {
+      if (mode === "edit" && zone.zone_id === selectedZoneId) {
+        return;
+      }
+      if (isDirty) {
+        setPendingAction({ type: "select_zone", zone });
+        return;
+      }
+      applySelectZone(zone);
+    },
+    [mode, selectedZoneId, isDirty, applySelectZone],
+  );
+
+  const handleRequestNewZone = useCallback(() => {
+    if (isDirty) {
+      setPendingAction({ type: "new_zone" });
+      return;
+    }
+    setNotice(null);
+    resetForm();
+  }, [isDirty, resetForm]);
+
+  const handleRequestSelectCamera = useCallback(
+    (nextCameraId: string | null) => {
+      if (nextCameraId === selectedCameraId) {
+        return;
+      }
+      if (isDirty) {
+        setPendingAction({ type: "select_camera", cameraId: nextCameraId });
+        return;
+      }
+      setNotice(null);
+      setSelectedCameraId(nextCameraId);
+    },
+    [selectedCameraId, isDirty],
+  );
+
+  const handleConfirmDiscard = useCallback(() => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (!action) {
+      return;
+    }
+    if (action.type === "select_zone") {
+      applySelectZone(action.zone);
+      return;
+    }
+    if (action.type === "new_zone") {
+      setNotice(null);
+      resetForm();
+      return;
+    }
+    setNotice(null);
+    setSelectedCameraId(action.cameraId);
+  }, [pendingAction, applySelectZone, resetForm]);
 
   const handleAddDraftPoint = useCallback((point: NormalizedPoint) => {
     setNotice(null);
@@ -273,6 +399,44 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     },
     [],
   );
+
+  const handleTranslatePolygon = useCallback(
+    (nextPolygon: NormalizedPoint[]) => {
+      setNotice(null);
+      setPolygon(nextPolygon);
+    },
+    [],
+  );
+
+  const handleNudgeWholePolygon = useCallback((dx: number, dy: number) => {
+    setNotice(null);
+    setPolygon((prev) => translatePolygonClamped(prev, dx, dy));
+  }, []);
+
+  const handleDuplicateZone = useCallback(() => {
+    if (!selectedZone) {
+      return;
+    }
+    const sourcePolygon =
+      polygon.length >= 3
+        ? polygon
+        : selectedZone.polygon.map((pt): NormalizedPoint => [pt[0], pt[1]]);
+    const duplicatedPolygon = duplicatePolygonOffset(sourcePolygon);
+    const nextLabel = buildDuplicateLabel(label.trim() || selectedZone.label);
+
+    setNotice(null);
+    setSubmitError(null);
+    setFieldErrors({});
+    setMode("draw");
+    setSelectedZoneId(null);
+    setLabel(nextLabel);
+    setZoneType(selectedZone.zone_type);
+    setThresholdSec(
+      selectedZone.zone_type === "NO_PARKING" ? thresholdSec : "60",
+    );
+    setPolygon(duplicatedPolygon);
+    setDraftClosed(true);
+  }, [selectedZone, polygon, label, thresholdSec]);
 
   const handleRemoveVertex = useCallback((index: number) => {
     setPolygon((prev) => {
@@ -340,7 +504,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
         setZones((prev) =>
           prev.map((z) => (z.zone_id === updated.zone_id ? updated : z)),
         );
-        handleSelectZone(updated);
+        applySelectZone(updated);
         setNotice(`Đã cập nhật vùng "${updated.label}".`);
       } catch (err: unknown) {
         if (isApiError(err)) {
@@ -353,7 +517,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
         setSaving(false);
       }
     },
-    [handleSelectZone],
+    [applySelectZone],
   );
 
   const handleDelete = useCallback(
@@ -446,8 +610,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                   className="field-select"
                   value={selectedCameraId ?? ""}
                   onChange={(event) => {
-                    setNotice(null);
-                    setSelectedCameraId(event.target.value || null);
+                    handleRequestSelectCamera(event.target.value || null);
                   }}
                 >
                   {cameras.map((cam) => (
@@ -469,10 +632,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
             <button
               type="button"
               className="btn btn--sm"
-              onClick={() => {
-                setNotice(null);
-                resetForm();
-              }}
+              onClick={handleRequestNewZone}
             >
               Vùng mới
             </button>
@@ -503,12 +663,13 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                 activeZoneType={zoneType}
                 draftPolygon={polygon}
                 draftClosed={draftClosed}
-                onSelectZone={handleSelectZone}
+                onSelectZone={handleRequestSelectZone}
                 onAddDraftPoint={handleAddDraftPoint}
                 onUndoDraftPoint={handleUndoDraftPoint}
                 onClearDraft={handleClearDraft}
                 onCloseDraft={handleCloseDraft}
                 onMoveVertex={handleMoveVertex}
+                onTranslatePolygon={handleTranslatePolygon}
                 onReloadSnapshot={() => {
                   setSnapshotReloadToken((prev) => prev + 1);
                 }}
@@ -532,8 +693,10 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                 onZoneTypeChange={setZoneType}
                 onThresholdChange={setThresholdSec}
                 onUpdateVertex={handleMoveVertex}
+                onNudgeWholePolygon={handleNudgeWholePolygon}
                 onRemoveVertex={handleRemoveVertex}
                 onAddVertex={handleAddVertexManual}
+                onDuplicateZone={handleDuplicateZone}
                 onResetSelection={() => {
                   setNotice(null);
                   resetForm();
@@ -566,7 +729,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                             type="button"
                             className={`zone-list__button${isSelected ? " zone-list__button--selected" : ""}`}
                             onClick={() => {
-                              handleSelectZone(zone);
+                              handleRequestSelectZone(zone);
                             }}
                             aria-pressed={isSelected}
                           >
@@ -606,6 +769,19 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
           </div>
         </>
       )}
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title="Bỏ thay đổi chưa lưu?"
+        message="Bạn có thay đổi chưa được lưu trên vùng hiện tại. Nếu tiếp tục, các thay đổi này sẽ bị hủy bỏ."
+        confirmLabel="Bỏ thay đổi"
+        cancelLabel="Tiếp tục chỉnh sửa"
+        danger
+        onCancel={() => {
+          setPendingAction(null);
+        }}
+        onConfirm={handleConfirmDiscard}
+      />
     </div>
   );
 }

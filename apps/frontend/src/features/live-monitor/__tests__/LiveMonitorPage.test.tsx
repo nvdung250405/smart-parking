@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CameraListResponse,
@@ -6,7 +7,9 @@ import type {
   LotSlotsResponse,
   ViolationListResponse,
   ViolationResponse,
+  ZoneListResponse,
 } from "../../../api/types";
+import { formatLocalTime } from "../../../lib/geometry";
 import { LiveMonitorPage } from "../LiveMonitorPage";
 
 type Listener = (event: Event) => void;
@@ -164,6 +167,26 @@ const SAMPLE_SUMMARY: LotOccupancySummary = {
   ],
 };
 
+const SAMPLE_NO_PARKING_ZONES: ZoneListResponse = {
+  items: [
+    {
+      zone_id: "np-1",
+      camera_id: "cam-1",
+      label: "NP-01",
+      zone_type: "NO_PARKING",
+      polygon: [
+        [0.05, 0.55],
+        [0.25, 0.55],
+        [0.25, 0.85],
+        [0.05, 0.85],
+      ],
+      violation_threshold_sec: 15,
+      created_at: "2026-12-24T09:00:00Z",
+      updated_at: "2026-12-24T09:00:00Z",
+    },
+  ],
+};
+
 const SAMPLE_VIOLATIONS: ViolationListResponse = {
   items: [],
   pagination: {
@@ -199,16 +222,39 @@ describe("LiveMonitorPage", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        const method = init?.method ?? "GET";
         if (url.includes("/summary")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_SUMMARY));
         }
         if (url.includes("/slots")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
         }
+        if (url.includes("/zones")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_NO_PARKING_ZONES));
+        }
         if (url.includes("/cameras")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
+        }
+        if (method === "PATCH" && url.includes("/violations/vio-1")) {
+          const acknowledged: ViolationResponse = {
+            violation_id: "vio-1",
+            camera_id: "cam-1",
+            zone_id: "np-1",
+            camera_name_snapshot: "Camera Cổng A",
+            zone_label_snapshot: "NP-01",
+            started_at: "2026-12-24T10:01:00Z",
+            detected_at: "2026-12-24T10:01:15Z",
+            ended_at: null,
+            termination_reason: null,
+            duration_sec: 25,
+            status: "ACKNOWLEDGED",
+            acknowledged_at: "2026-12-24T10:01:30Z",
+            resolved_at: null,
+            snapshot: null,
+          };
+          return Promise.resolve(makeJsonResponse(acknowledged));
         }
         if (url.includes("/violations")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_VIOLATIONS));
@@ -245,9 +291,11 @@ describe("LiveMonitorPage", () => {
       within(kpiUnknown).getAllByText("Không xác định").length,
     ).toBeGreaterThanOrEqual(1);
     expect(within(kpiUnknown).getByText("1")).toBeInTheDocument();
+
+    expect(screen.getByTestId("noparking-overlay-np-1")).toBeInTheDocument();
   });
 
-  it("updates KPI and forces UNKNOWN on SSE slot_states_updated and camera_connectivity_changed", async () => {
+  it("updates KPI, last_frame_at, and forces UNKNOWN on SSE events", async () => {
     render(<LiveMonitorPage onNavigate={vi.fn()} />);
     await screen.findByTestId("kpi-empty");
 
@@ -296,6 +344,29 @@ describe("LiveMonitorPage", () => {
       expect(within(screen.getByTestId("kpi-empty")).getByText("2")).toBeInTheDocument();
       expect(within(screen.getByTestId("kpi-unknown")).getByText("0")).toBeInTheDocument();
       expect(screen.getByTestId("open-violation-vio-1")).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          `Khung cuối: ${formatLocalTime("2026-12-24T10:01:15Z")}`,
+        ),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_updated", {
+        violation_id: "vio-1",
+        camera_id: "cam-1",
+        zone_id: "np-1",
+        duration_sec: 25,
+        updated_at: "2026-12-24T10:01:25Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          `Khung cuối: ${formatLocalTime("2026-12-24T10:01:25Z")}`,
+        ),
+      ).toBeInTheDocument();
     });
 
     act(() => {
@@ -321,6 +392,53 @@ describe("LiveMonitorPage", () => {
       "data-status",
       "UNKNOWN",
     );
+  });
+
+  it("opens ViolationDetailModal from open violations and removes violation after status update", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    const openViolation: ViolationResponse = {
+      violation_id: "vio-1",
+      camera_id: "cam-1",
+      zone_id: "np-1",
+      camera_name_snapshot: "Camera Cổng A",
+      zone_label_snapshot: "NP-01",
+      started_at: "2026-12-24T10:01:00Z",
+      detected_at: "2026-12-24T10:01:15Z",
+      ended_at: null,
+      termination_reason: null,
+      duration_sec: 25,
+      status: "OPEN",
+      acknowledged_at: null,
+      resolved_at: null,
+      snapshot: null,
+    };
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: openViolation,
+      });
+    });
+
+    const alertItem = await screen.findByTestId("open-violation-vio-1");
+    await user.click(
+      within(alertItem).getByRole("button", { name: "Xem chi tiết" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("vio-1")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("open-violation-vio-1"),
+      ).not.toBeInTheDocument();
+    });
+    expect(await within(dialog).findByText("Đã xác nhận")).toBeInTheDocument();
   });
 
   it("closes EventSource once and clears MJPEG img src on unmount", async () => {

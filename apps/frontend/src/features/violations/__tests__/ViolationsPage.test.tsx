@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -184,6 +184,11 @@ describe("ViolationsPage", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("vio-1")).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText(
+        "Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm",
+      ),
+    ).toBeInTheDocument();
 
     const ackButton = within(dialog).getByRole("button", { name: "Xác nhận" });
     await user.click(ackButton);
@@ -297,5 +302,46 @@ describe("ViolationsPage", () => {
     expect(within(dialog).getByText("NP-FIFO")).toBeInTheDocument();
     expect(within(dialog).getByText("vio-quota")).toBeInTheDocument();
     expect(within(dialog).getByText("Xe rời vùng")).toBeInTheDocument();
+  });
+
+  it("shows inline validation warning and skips GET /api/v1/violations when from > to", async () => {
+    let violationFetchCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations")) {
+        violationFetchCount += 1;
+        return jsonResponse({
+          items: [makeViolation()],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-01")).toBeInTheDocument();
+
+    const fromInput = screen.getByLabelText("Từ thời điểm");
+    const toInput = screen.getByLabelText("Đến thời điểm");
+
+    fireEvent.change(toInput, { target: { value: "2026-05-01T10:00" } });
+    await waitFor(() => {
+      expect(violationFetchCount).toBe(2);
+    });
+
+    fireEvent.change(fromInput, { target: { value: "2026-05-02T10:00" } });
+
+    expect(
+      await screen.findByText(/Khoảng thời gian không hợp lệ/),
+    ).toBeInTheDocument();
+    expect(fromInput).toHaveAttribute("aria-invalid", "true");
+    expect(toInput).toHaveAttribute("aria-invalid", "true");
+    expect(violationFetchCount).toBe(2);
   });
 });

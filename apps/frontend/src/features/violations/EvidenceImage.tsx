@@ -154,6 +154,9 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
               alt={alt}
             />
           </div>
+          <p className="evidence-box__legend">
+            Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm
+          </p>
           {snapshot ? (
             <p className="evidence-box__caption">
               Chụp lúc {formatLocalTime(snapshot.captured_at)} · Hết hạn TTL:{" "}

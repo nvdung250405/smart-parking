@@ -96,6 +96,11 @@ export function ViolationsPage() {
   const listAbortRef = useRef<AbortController | null>(null);
   const moreAbortRef = useRef<AbortController | null>(null);
 
+  const dateRangeInvalid =
+    Boolean(filter.fromLocal) &&
+    Boolean(filter.toLocal) &&
+    filter.fromLocal > filter.toLocal;
+
   useEffect(() => {
     const controller = new AbortController();
     void listCameras({}, controller.signal)
@@ -117,6 +122,12 @@ export function ViolationsPage() {
     moreAbortRef.current?.abort();
     setLoadingMore(false);
     setLoadMoreError(null);
+
+    if (dateRangeInvalid) {
+      setLoading(false);
+      setErrorMessage(null);
+      return;
+    }
 
     const controller = new AbortController();
     listAbortRef.current = controller;
@@ -155,7 +166,7 @@ export function ViolationsPage() {
       controller.abort();
       moreAbortRef.current?.abort();
     };
-  }, [filter, reloadToken]);
+  }, [dateRangeInvalid, filter, reloadToken]);
 
   const handleLoadMore = useCallback(() => {
     if (!hasMore || !nextCursor || loadingMore) {
@@ -236,7 +247,7 @@ export function ViolationsPage() {
           onClick={() => {
             setReloadToken((n) => n + 1);
           }}
-          disabled={loading}
+          disabled={loading || dateRangeInvalid}
         >
           Làm mới
         </button>
@@ -284,9 +295,9 @@ export function ViolationsPage() {
               }}
             >
               <option value="">Tất cả</option>
-              <option value="OPEN">OPEN — Mở</option>
-              <option value="ACKNOWLEDGED">ACKNOWLEDGED — Đã xác nhận</option>
-              <option value="RESOLVED">RESOLVED — Đã đóng</option>
+              <option value="OPEN">Mở (OPEN)</option>
+              <option value="ACKNOWLEDGED">Đã xác nhận (ACKNOWLEDGED)</option>
+              <option value="RESOLVED">Đã đóng (RESOLVED)</option>
             </select>
           </div>
 
@@ -299,6 +310,7 @@ export function ViolationsPage() {
               type="datetime-local"
               className="field-input"
               value={filter.fromLocal}
+              aria-invalid={dateRangeInvalid}
               onChange={(event) => {
                 setFilter((prev) => ({
                   ...prev,
@@ -317,6 +329,7 @@ export function ViolationsPage() {
               type="datetime-local"
               className="field-input"
               value={filter.toLocal}
+              aria-invalid={dateRangeInvalid}
               onChange={(event) => {
                 setFilter((prev) => ({
                   ...prev,
@@ -334,14 +347,71 @@ export function ViolationsPage() {
             Xóa bộ lọc
           </button>
         </div>
+
+        {dateRangeInvalid ? (
+          <div
+            className="alert-banner alert-banner--warning violations-filters__warning"
+            role="alert"
+          >
+            Khoảng thời gian không hợp lệ: &ldquo;Từ thời điểm&rdquo; không được
+            lớn hơn &ldquo;Đến thời điểm&rdquo;.
+          </div>
+        ) : null}
       </section>
 
       {loading ? (
-        <StatePanel
-          variant="loading"
-          title="Đang tải danh sách vi phạm…"
-          description="Vui lòng chờ trong giây lát."
-        />
+        <section
+          className="card"
+          aria-busy="true"
+          aria-label="Đang tải danh sách vi phạm"
+        >
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Camera</th>
+                  <th scope="col">Vùng cấm</th>
+                  <th scope="col">Bắt đầu</th>
+                  <th scope="col">Kết thúc</th>
+                  <th scope="col">Lý do kết thúc</th>
+                  <th scope="col">Thời lượng</th>
+                  <th scope="col">Trạng thái</th>
+                  <th scope="col">Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[0, 1, 2, 3, 4].map((rowIndex) => (
+                  <tr key={rowIndex}>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell violations-skeleton-cell--sm" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell violations-skeleton-cell--sm" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell violations-skeleton-cell--sm" />
+                    </td>
+                    <td>
+                      <div className="skeleton-block violations-skeleton-cell violations-skeleton-cell--sm" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : null}
 
       {!loading && errorMessage ? (

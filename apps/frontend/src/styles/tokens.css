@@ -4,12 +4,34 @@
   --bg-surface-muted: #f8fafc;
   --bg-sidebar: #0f172a;
   --bg-sidebar-active: #1e293b;
+  --sidebar-accent: #60a5fa;
 
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #526074;
   --text-on-dark: #f8fafc;
   --text-on-dark-muted: #cbd5e1;
+
+  --media-bg: #0f172a;
+  --media-placeholder-start: #0f172a;
+  --media-placeholder-end: #1e293b;
+  --skeleton-base: #e2e8f0;
+  --skeleton-highlight: #f1f5f9;
+
+  --overlay-outline: rgba(15, 23, 42, 0.9);
+  --overlay-label-bg: rgba(15, 23, 42, 0.88);
+  --overlay-label-fg: #f8fafc;
+  --overlay-sublabel-fg: #cbd5e1;
+  --overlay-empty-stroke: #22c55e;
+  --overlay-empty-fill: rgba(34, 197, 94, 0.22);
+  --overlay-occupied-stroke: #ef4444;
+  --overlay-occupied-fill: rgba(239, 68, 68, 0.24);
+  --overlay-unknown-stroke: #94a3b8;
+  --overlay-unknown-fill: rgba(100, 116, 139, 0.26);
+  --overlay-noparking-stroke: #f59e0b;
+  --overlay-noparking-fill: rgba(245, 158, 11, 0.2);
+  --overlay-draft-stroke: #38bdf8;
+  --overlay-draft-fill: rgba(56, 189, 248, 0.22);
 
   --border-subtle: #e2e8f0;
   --border-strong: #cbd5e1;
@@ -62,6 +84,17 @@
 
   --font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.375rem;
+
+  --transition-fast: 120ms ease;
+  --transition-base: 200ms ease;
 
   --sidebar-width: 15.5rem;
 }

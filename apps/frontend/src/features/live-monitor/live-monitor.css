@@ -104,7 +104,11 @@
   padding: var(--space-4);
   text-align: center;
   color: var(--text-on-dark);
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  background: linear-gradient(
+    135deg,
+    var(--media-placeholder-start) 0%,
+    var(--media-placeholder-end) 100%
+  );
 }
 
 .camera-card__placeholder-title {
@@ -137,21 +141,21 @@
 }
 
 .overlay-label-bg {
-  fill: rgba(15, 23, 42, 0.86);
+  fill: var(--overlay-label-bg);
 }
 
 .overlay-label-text {
   font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 700;
-  fill: #f8fafc;
+  fill: var(--overlay-label-fg);
 }
 
 .overlay-sublabel-text {
   font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 600;
-  fill: #cbd5e1;
+  fill: var(--overlay-sublabel-fg);
 }
 
 .live-alerts {

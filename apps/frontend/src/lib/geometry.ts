@@ -261,6 +261,78 @@ export function polygonCentroid(polygon: NormalizedPolygon): NormalizedPoint {
   return [sx / polygon.length, sy / polygon.length];
 }
 
+export function translatePolygonClamped(
+  polygon: readonly NormalizedPoint[],
+  dx: number,
+  dy: number,
+): NormalizedPoint[] {
+  if (polygon.length === 0) {
+    return [];
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of polygon) {
+    if (pt[0] < minX) {
+      minX = pt[0];
+    }
+    if (pt[0] > maxX) {
+      maxX = pt[0];
+    }
+    if (pt[1] < minY) {
+      minY = pt[1];
+    }
+    if (pt[1] > maxY) {
+      maxY = pt[1];
+    }
+  }
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const clampedDx = Math.min(1 - maxX, Math.max(-minX, safeDx));
+  const clampedDy = Math.min(1 - maxY, Math.max(-minY, safeDy));
+  return polygon.map(
+    (pt): NormalizedPoint => [
+      roundNormalized(pt[0] + clampedDx),
+      roundNormalized(pt[1] + clampedDy),
+    ],
+  );
+}
+
+function maxPolygonCoordDiff(
+  a: readonly NormalizedPoint[],
+  b: readonly NormalizedPoint[],
+): number {
+  let maxDiff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const pa = a[i];
+    const pb = b[i];
+    if (!pa || !pb) {
+      continue;
+    }
+    const diff = Math.max(Math.abs(pa[0] - pb[0]), Math.abs(pa[1] - pb[1]));
+    if (diff > maxDiff) {
+      maxDiff = diff;
+    }
+  }
+  return maxDiff;
+}
+
+export function duplicatePolygonOffset(
+  polygon: readonly NormalizedPoint[],
+  dx = 0.03,
+  dy = 0.03,
+): NormalizedPoint[] {
+  if (polygon.length === 0) {
+    return [];
+  }
+  const shifted = translatePolygonClamped(polygon, dx, dy);
+  if ((dx !== 0 || dy !== 0) && maxPolygonCoordDiff(polygon, shifted) < 1e-4) {
+    return translatePolygonClamped(polygon, -dx, -dy);
+  }
+  return shifted;
+}
+
 export function formatLocalTime(isoUtc: string | null): string {
   if (!isoUtc) {
     return "—";

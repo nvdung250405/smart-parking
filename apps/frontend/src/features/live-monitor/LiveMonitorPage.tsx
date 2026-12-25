@@ -1,13 +1,21 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { SseConnectionState } from "../../api/sse";
-import type { SlotStatusDetail } from "../../api/types";
+import type {
+  SlotStatusDetail,
+  ViolationResponse,
+  ZoneResponse,
+} from "../../api/types";
 import type { AppRoute } from "../../components/AppShell";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
 import { formatDuration } from "../../lib/geometry";
+import { ViolationDetailModal } from "../violations/ViolationDetailModal";
 import { CameraFeedCard } from "./CameraFeedCard";
 import { useLiveMonitor } from "./useLiveMonitor";
 import "./live-monitor.css";
+
+const EMPTY_SLOTS: readonly SlotStatusDetail[] = [];
+const EMPTY_ZONES: readonly ZoneResponse[] = [];
 
 export interface LiveMonitorPageProps {
   onNavigate: (route: AppRoute) => void;
@@ -38,12 +46,17 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
     summary,
     cameras,
     slots,
+    noParkingZones,
     openViolations,
     sseState,
     acknowledgingIds,
     retry,
     acknowledgeViolation,
+    applyViolationUpdate,
   } = useLiveMonitor();
+
+  const [selectedViolation, setSelectedViolation] =
+    useState<ViolationResponse | null>(null);
 
   const slotsByCamera = useMemo(() => {
     const map = new Map<string, SlotStatusDetail[]>();
@@ -57,6 +70,33 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
     }
     return map;
   }, [slots]);
+
+  const noParkingZonesByCamera = useMemo(() => {
+    const map = new Map<string, ZoneResponse[]>();
+    for (const zone of noParkingZones) {
+      const existing = map.get(zone.camera_id);
+      if (existing) {
+        existing.push(zone);
+      } else {
+        map.set(zone.camera_id, [zone]);
+      }
+    }
+    return map;
+  }, [noParkingZones]);
+
+  const handleCloseViolationModal = useCallback(() => {
+    setSelectedViolation(null);
+  }, []);
+
+  const handleViolationUpdated = useCallback(
+    (updated: ViolationResponse) => {
+      applyViolationUpdate(updated);
+      setSelectedViolation((prev) =>
+        prev && prev.violation_id === updated.violation_id ? updated : prev,
+      );
+    },
+    [applyViolationUpdate],
+  );
 
   const totalSlots = summary?.total_slots ?? 0;
   const emptySlots = summary?.empty_slots ?? 0;
@@ -208,7 +248,10 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                 <CameraFeedCard
                   key={camera.camera_id}
                   camera={camera}
-                  slots={slotsByCamera.get(camera.camera_id) ?? []}
+                  slots={slotsByCamera.get(camera.camera_id) ?? EMPTY_SLOTS}
+                  noParkingZones={
+                    noParkingZonesByCamera.get(camera.camera_id) ?? EMPTY_ZONES
+                  }
                 />
               ))}
             </section>
@@ -285,6 +328,16 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                         <div className="live-alert-item__actions">
                           <button
                             type="button"
+                            className="btn btn--sm"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setSelectedViolation(violation);
+                            }}
+                          >
+                            Xem chi tiết
+                          </button>
+                          <button
+                            type="button"
                             className="btn btn--sm btn--primary"
                             disabled={isBusy}
                             onClick={() => {
@@ -303,6 +356,13 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
           </div>
         </>
       )}
+      {selectedViolation ? (
+        <ViolationDetailModal
+          violation={selectedViolation}
+          onClose={handleCloseViolationModal}
+          onUpdated={handleViolationUpdated}
+        />
+      ) : null}
     </div>
   );
 }
