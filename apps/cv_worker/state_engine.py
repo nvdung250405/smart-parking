@@ -9,6 +9,7 @@ from typing import Literal
 
 from .spatial import (
     ALLOWED_VEHICLE_LABELS,
+    DEFAULT_STRIP_HEIGHT_RATIO,
     NormalizedPolygon,
     VehicleDetection,
     ZoneGeometry,
@@ -400,7 +401,7 @@ class CameraStateEngine:
         now_utc: str,
         allowed_labels: frozenset[str] = ALLOWED_VEHICLE_LABELS,
         min_confidence: float = 0.0,
-        strip_height_ratio: float = 0.10,
+        strip_height_ratio: float = DEFAULT_STRIP_HEIGHT_RATIO,
     ) -> EngineStepResult:
         """Evaluate raw vehicle detections with spatial.py and advance the state machine."""
         geometries = tuple(
@@ -521,6 +522,7 @@ class CameraStateEngine:
         """Apply updated runtime settings and zones while preserving unchanged zone states."""
         self._settings = settings
         new_zones = {z.zone_id: z for z in zones}
+        slot_transitions: list[SlotStateTransition] = []
         violations_ended: list[ViolationEndedAction] = []
 
         for zone_id, old_zone in list(self._zones.items()):
@@ -548,6 +550,42 @@ class CameraStateEngine:
                         violations_ended.append(action)
                 else:
                     self._slot_states.pop(zone_id, None)
+            elif new_zone.polygon != old_zone.polygon:
+                if old_zone.zone_type == "PARKING_SLOT":
+                    slot_state = self._slot_states[zone_id]
+                    slot_state.candidate_status = None
+                    slot_state.candidate_since_mono = None
+                    if slot_state.status != "UNKNOWN" or slot_state.confidence is not None:
+                        slot_state.status = "UNKNOWN"
+                        slot_state.confidence = None
+                        slot_transitions.append(
+                            SlotStateTransition(
+                                zone_id=zone_id,
+                                status="UNKNOWN",
+                                confidence=None,
+                                updated_at=now_utc,
+                            )
+                        )
+                else:
+                    np_state = self._no_parking_states[zone_id]
+                    ended_utc = np_state.last_seen_utc or self._last_frame_utc or now_utc
+                    ended_mono = (
+                        np_state.last_seen_mono
+                        if np_state.last_seen_mono is not None
+                        else (
+                            self._last_frame_mono if self._last_frame_mono is not None else now_mono
+                        )
+                    )
+                    action = self._close_violation(
+                        zone_id=zone_id,
+                        state=np_state,
+                        ended_mono=ended_mono,
+                        ended_utc=ended_utc,
+                        reason="VEHICLE_LEFT",
+                        occurred_at=now_utc,
+                    )
+                    if action is not None:
+                        violations_ended.append(action)
 
         for zone_id, zone in new_zones.items():
             if zone.zone_type == "PARKING_SLOT":
@@ -556,7 +594,10 @@ class CameraStateEngine:
                 self._no_parking_states.setdefault(zone_id, _NoParkingRuntime())
 
         self._zones = new_zones
-        return EngineStepResult(violations_ended=tuple(violations_ended))
+        return EngineStepResult(
+            slot_transitions=tuple(slot_transitions),
+            violations_ended=tuple(violations_ended),
+        )
 
     def get_slot_statuses(self) -> dict[str, SlotStatus]:
         """Return a snapshot of current PARKING_SLOT statuses."""

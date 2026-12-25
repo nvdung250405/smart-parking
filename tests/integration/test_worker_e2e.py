@@ -675,7 +675,8 @@ def test_worker_sync_config_resets_engine_on_source_change_and_defers_version_up
         raise AssertionError("Expected ValueError for invalid polygon")
     assert worker._config_version == 1
 
-    # Changing source_uri resets engine, fps, timestamps, and pending_events.
+    # Changing source_uri resets engine, fps, timestamps, clears stale events,
+    # and queues clean offline transitions for backend consistency.
     pipeline.pending_events.append({"event_id": "stale", "event_type": "STREAM_ERROR"})
     config_v3 = {
         **config_v1,
@@ -695,7 +696,26 @@ def test_worker_sync_config_resets_engine_on_source_change_and_defers_version_up
     assert pipeline.last_frame_at is None
     assert pipeline.last_processed_mono is None
     assert pipeline.fps == 0.0
-    assert pipeline.pending_events == []
+    assert all(ev.get("event_id") != "stale" for ev in pipeline.pending_events)
+    event_types = [ev["event_type"] for ev in pipeline.pending_events]
+    assert "SLOT_STATES_SYNC" in event_types
+    assert "CONNECTIVITY_CHANGE" in event_types
+    slot_sync = next(
+        ev for ev in pipeline.pending_events if ev["event_type"] == "SLOT_STATES_SYNC"
+    )
+    assert slot_sync["slots"] == [
+        {
+            "zone_id": "slot-1",
+            "status": "UNKNOWN",
+            "confidence": None,
+            "updated_at": "2026-12-24T00:00:04Z",
+        }
+    ]
+    conn_evt = next(
+        ev for ev in pipeline.pending_events if ev["event_type"] == "CONNECTIVITY_CHANGE"
+    )
+    assert conn_evt["previous_connectivity"] == "ONLINE"
+    assert conn_evt["new_connectivity"] == "OFFLINE"
 
 
 def test_resolve_worker_id_falls_back_when_env_empty() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -65,8 +66,9 @@ class WorkerReporter:
 
     def upload_frame(self, camera_id: str, jpeg_bytes: bytes) -> bool:
         """Upload latest preview JPEG bytes for camera_id; return True on 2xx."""
+        encoded_camera_id = quote(camera_id, safe="")
         response = self._client.put(
-            f"/__internal/worker/cameras/{camera_id}/frame",
+            f"/__internal/worker/cameras/{encoded_camera_id}/frame",
             content=jpeg_bytes,
             headers={"Content-Type": "image/jpeg"},
         )

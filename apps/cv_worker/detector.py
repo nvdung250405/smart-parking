@@ -261,24 +261,24 @@ def decode_yolo_output(
     confidences = confidences[finite_boxes]
 
     vehicles: list[VehicleDetection] = []
-    for class_id, label in _VEHICLE_CLASS_LABELS.items():
-        if class_id >= num_classes:
-            continue
-        cls_mask = class_ids == class_id
-        if not np.any(cls_mask):
-            continue
-        cls_boxes = norm_boxes[cls_mask]
-        cls_scores = confidences[cls_mask]
-        for kept in nms_xyxy(cls_boxes, cls_scores, iou_threshold=iou_threshold):
-            bx1, by1, bx2, by2 = (float(v) for v in cls_boxes[kept])
-            conf = float(np.clip(cls_scores[kept], 0.0, 1.0))
-            vehicles.append(
-                VehicleDetection(
-                    label=label,
-                    confidence=conf,
-                    bbox=NormalizedBBox(x1=bx1, y1=by1, x2=bx2, y2=by2),
+    valid_vehicle_ids = [cid for cid in _VEHICLE_CLASS_LABELS if cid < num_classes]
+    if valid_vehicle_ids:
+        veh_mask = np.isin(class_ids, valid_vehicle_ids)
+        if np.any(veh_mask):
+            veh_boxes = norm_boxes[veh_mask]
+            veh_scores = confidences[veh_mask]
+            veh_class_ids = class_ids[veh_mask]
+            for kept in nms_xyxy(veh_boxes, veh_scores, iou_threshold=iou_threshold):
+                bx1, by1, bx2, by2 = (float(v) for v in veh_boxes[kept])
+                conf = float(np.clip(veh_scores[kept], 0.0, 1.0))
+                label = _VEHICLE_CLASS_LABELS[int(veh_class_ids[kept])]
+                vehicles.append(
+                    VehicleDetection(
+                        label=label,
+                        confidence=conf,
+                        bbox=NormalizedBBox(x1=bx1, y1=by1, x2=bx2, y2=by2),
+                    )
                 )
-            )
 
     persons: list[NormalizedBBox] = []
     if _PERSON_CLASS_ID < num_classes:

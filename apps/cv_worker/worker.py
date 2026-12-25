@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import numpy as np
 
 from .detector import ExecutionProviderName, NullDetector, ObjectDetector, OnnxYoloDetector
@@ -25,8 +26,8 @@ from .privacy import build_anonymized_snapshot_payload, encode_jpeg_bounded
 from .reporter import WorkerReporter
 from .spatial import (
     NormalizedBBox,
-    compute_bottom_band_coverage,
-    filter_vehicle_detections,
+    VehicleDetection,
+    find_occupying_vehicle_bboxes,
     validate_normalized_polygon,
 )
 from .state_engine import (
@@ -42,8 +43,13 @@ LOGGER = logging.getLogger("smart_parking.cv_worker")
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 _STARTUP_BACKOFF_SEC = (0.2, 0.5, 1.0, 2.0)
+_BATCH_RETRY_BACKOFF_SEC = (0.5, 1.0, 2.0, 5.0)
+_UPLOAD_FAIL_WARN_INTERVAL_SEC = 5.0
 MAX_BATCH_EVENTS = 100
 MAX_PENDING_EVENTS = 500
+_WIN32_DLL_LOCK = threading.Lock()
+_WIN32_KERNEL32: Any = None
+_WIN32_PSAPI: Any = None
 _TOKEN_HEADER_PATTERN = re.compile(
     r"(?i)(x-worker-token|x-shutdown-token|x-api-key|authorization|app_worker_token)"
     r"(\s*[:=]\s*)(\S+)"
@@ -91,6 +97,50 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _get_win32_kernel32() -> Any:
+    if sys.platform != "win32":
+        raise RuntimeError("_get_win32_kernel32 is only supported on Windows.")
+    global _WIN32_KERNEL32
+    if _WIN32_KERNEL32 is not None:
+        return _WIN32_KERNEL32
+    with _WIN32_DLL_LOCK:
+        if _WIN32_KERNEL32 is None:
+            from ctypes import wintypes
+
+            dll = ctypes.WinDLL("kernel32", use_last_error=True)
+            dll.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            dll.OpenProcess.restype = wintypes.HANDLE
+            dll.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            dll.GetExitCodeProcess.restype = wintypes.BOOL
+            dll.CloseHandle.argtypes = [wintypes.HANDLE]
+            dll.CloseHandle.restype = wintypes.BOOL
+            dll.GetCurrentProcess.argtypes = []
+            dll.GetCurrentProcess.restype = wintypes.HANDLE
+            _WIN32_KERNEL32 = dll
+    return _WIN32_KERNEL32
+
+
+def _get_win32_psapi() -> Any:
+    if sys.platform != "win32":
+        raise RuntimeError("_get_win32_psapi is only supported on Windows.")
+    global _WIN32_PSAPI
+    if _WIN32_PSAPI is not None:
+        return _WIN32_PSAPI
+    with _WIN32_DLL_LOCK:
+        if _WIN32_PSAPI is None:
+            from ctypes import wintypes
+
+            dll = ctypes.WinDLL("psapi", use_last_error=True)
+            dll.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(_ProcessMemoryCounters),
+                wintypes.DWORD,
+            ]
+            dll.GetProcessMemoryInfo.restype = wintypes.BOOL
+            _WIN32_PSAPI = dll
+    return _WIN32_PSAPI
+
+
 def is_process_alive(pid: int) -> bool:
     """Return True iff the given OS process ID is currently running."""
     if not isinstance(pid, int) or pid <= 0:
@@ -98,14 +148,7 @@ def is_process_alive(pid: int) -> bool:
     if sys.platform == "win32":
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
+        kernel32 = _get_win32_kernel32()
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return False
@@ -143,18 +186,8 @@ def get_process_rss_mb() -> float:
     """Return resident set size (RSS) of the current worker process in MiB."""
     try:
         if sys.platform == "win32":
-            from ctypes import wintypes
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            psapi = ctypes.WinDLL("psapi", use_last_error=True)
-            kernel32.GetCurrentProcess.argtypes = []
-            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-            psapi.GetProcessMemoryInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(_ProcessMemoryCounters),
-                wintypes.DWORD,
-            ]
-            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            kernel32 = _get_win32_kernel32()
+            psapi = _get_win32_psapi()
 
             counters = _ProcessMemoryCounters()
             counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
@@ -215,8 +248,8 @@ def _step_result_to_events(
     *,
     now_utc: str,
     frame_bgr: np.ndarray | None = None,
-    vehicles: Sequence[Any] = (),
-    persons: Sequence[Any] = (),
+    vehicles: Sequence[VehicleDetection] = (),
+    persons: Sequence[NormalizedBBox] = (),
     zones_by_id: Mapping[str, ZoneDefinition] | None = None,
     bottom_band_ratio: float = 0.25,
 ) -> list[dict[str, Any]]:
@@ -239,9 +272,6 @@ def _step_result_to_events(
             }
         )
 
-    filtered_vehicles = (
-        filter_vehicle_detections(vehicles) if result.violations_opened and vehicles else ()
-    )
     for opened in result.violations_opened:
         if frame_bgr is None:
             continue
@@ -250,17 +280,11 @@ def _step_result_to_events(
         violation_zone_polygon = zone.polygon if zone is not None else None
         violation_label = zone.label if zone is not None else None
         offending_bboxes: tuple[NormalizedBBox, ...] = ()
-        if zone is not None and filtered_vehicles:
-            offending_bboxes = tuple(
-                det.bbox
-                for det in filtered_vehicles
-                if compute_bottom_band_coverage(
-                    det.bbox,
-                    zone.polygon,
-                    strip_height_ratio=0.10,
-                )
-                + 1e-9
-                >= bottom_band_ratio
+        if zone is not None and vehicles:
+            offending_bboxes = find_occupying_vehicle_bboxes(
+                zone.polygon,
+                vehicles,
+                bottom_band_ratio=bottom_band_ratio,
             )
         snapshot = build_anonymized_snapshot_payload(
             frame_bgr=frame_bgr,
@@ -333,6 +357,29 @@ class _CameraPipelineState:
     fps: float = 0.0
     inference_ms: float = 0.0
     pending_events: list[dict[str, Any]] = field(default_factory=list)
+    retry_batch_id: str | None = None
+    retry_sequence_no: int | None = None
+    retry_event_ids: tuple[str, ...] = ()
+    retry_after_mono: float = 0.0
+    retry_backoff_idx: int = 0
+    last_upload_warn_mono: float = 0.0
+
+
+def _reset_retry_state(pipeline: _CameraPipelineState) -> None:
+    pipeline.retry_batch_id = None
+    pipeline.retry_sequence_no = None
+    pipeline.retry_event_ids = ()
+    pipeline.retry_after_mono = 0.0
+    pipeline.retry_backoff_idx = 0
+
+
+def _schedule_retry_backoff(pipeline: _CameraPipelineState, current_mono: float) -> None:
+    delay = _BATCH_RETRY_BACKOFF_SEC[pipeline.retry_backoff_idx]
+    pipeline.retry_backoff_idx = min(
+        pipeline.retry_backoff_idx + 1,
+        len(_BATCH_RETRY_BACKOFF_SEC) - 1,
+    )
+    pipeline.retry_after_mono = current_mono + delay
 
 
 ReaderFactory = Callable[..., CameraStreamReader]
@@ -442,6 +489,8 @@ class CVWorkerApp:
 
             existing.zones_by_id = {zone.zone_id: zone for zone in zones}
             if source_changed:
+                offline_result = existing.engine.handle_camera_offline(current_mono, current_utc)
+                was_online = existing.connectivity == "ONLINE"
                 existing.engine = CameraStateEngine(
                     camera_id=cam_id,
                     settings=new_settings,
@@ -453,6 +502,24 @@ class CVWorkerApp:
                 existing.last_processed_mono = None
                 existing.fps = 0.0
                 existing.pending_events.clear()
+                _reset_retry_state(existing)
+                if offline_result.slot_transitions or offline_result.violations_ended:
+                    existing.pending_events.extend(
+                        _step_result_to_events(offline_result, now_utc=current_utc)
+                    )
+                if was_online:
+                    existing.pending_events.append(
+                        {
+                            "event_id": _new_event_id("con"),
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": current_utc,
+                            "previous_connectivity": "ONLINE",
+                            "new_connectivity": "OFFLINE",
+                            "message": (
+                                "Camera source changed; transitioned to OFFLINE for reconnection."
+                            ),
+                        }
+                    )
             else:
                 update_result = existing.engine.update_config(
                     new_settings,
@@ -565,7 +632,17 @@ class CVWorkerApp:
             if pipeline.stream_needed:
                 try:
                     jpeg_bytes = encode_jpeg_bounded(captured.frame_bgr, max_height=720)
-                    self._reporter.upload_frame(pipeline.camera_id, jpeg_bytes)
+                    uploaded = self._reporter.upload_frame(pipeline.camera_id, jpeg_bytes)
+                    if not uploaded and (
+                        pipeline.last_upload_warn_mono <= 0.0
+                        or current_mono - pipeline.last_upload_warn_mono
+                        >= _UPLOAD_FAIL_WARN_INTERVAL_SEC
+                    ):
+                        pipeline.last_upload_warn_mono = current_mono
+                        LOGGER.warning(
+                            "Upload frame returned non-2xx status for camera_id=%s",
+                            pipeline.camera_id,
+                        )
                 except Exception as exc:
                     LOGGER.warning(
                         "Failed to upload frame for camera_id=%s type=%s error=%s",
@@ -573,9 +650,9 @@ class CVWorkerApp:
                         type(exc).__name__,
                         mask_sensitive_text(str(exc)),
                     )
-        else:
+        elif pipeline.connectivity == "ONLINE":
             offline_result = pipeline.engine.check_offline_timeout(current_mono, current_utc)
-            if offline_result is not None and pipeline.connectivity == "ONLINE":
+            if offline_result is not None:
                 pipeline.connectivity = "OFFLINE"
                 pipeline.fps = 0.0
                 pipeline.pending_events.extend(
@@ -596,38 +673,107 @@ class CVWorkerApp:
             current_mono - pipeline.last_heartbeat_mono >= self._heartbeat_interval_sec
         )
         if pipeline.pending_events:
-            events_to_send = list(pipeline.pending_events)
-            offset = 0
-            total = len(events_to_send)
-            while offset < total:
-                chunk = events_to_send[offset : offset + MAX_BATCH_EVENTS]
-                pipeline.sequence_no += 1
-                try:
-                    response = self._reporter.send_event_batch(
-                        camera_id=pipeline.camera_id,
-                        sequence_no=pipeline.sequence_no,
-                        sent_at=current_utc,
-                        metrics=self._build_metrics(pipeline),
-                        events=chunk,
-                    )
-                    pipeline.last_heartbeat_mono = current_mono
-                    pipeline.stream_needed = bool(response.get("stream_needed", False))
-                    resp_version = int(response.get("config_version", self._config_version))
-                    if resp_version != self._config_version:
-                        config_changed = True
-                    offset += len(chunk)
-                except Exception as exc:
-                    LOGGER.warning(
-                        "Failed to send worker batch for camera_id=%s type=%s error=%s",
-                        pipeline.camera_id,
-                        type(exc).__name__,
-                        mask_sensitive_text(str(exc)),
-                    )
-                    pipeline.pending_events = _cap_pending_events(events_to_send[offset:])
-                    break
+            if current_mono < pipeline.retry_after_mono:
+                pipeline.pending_events = _cap_pending_events(pipeline.pending_events)
             else:
-                pipeline.pending_events.clear()
-        elif should_heartbeat:
+                events_to_send = list(pipeline.pending_events)
+                offset = 0
+                total = len(events_to_send)
+                cleared_all = True
+                while offset < total:
+                    retry_len = len(pipeline.retry_event_ids)
+                    if (
+                        pipeline.retry_batch_id is not None
+                        and pipeline.retry_sequence_no is not None
+                        and retry_len > 0
+                        and (total - offset) >= retry_len
+                        and tuple(
+                            str(event.get("event_id", ""))
+                            for event in events_to_send[offset : offset + retry_len]
+                        )
+                        == pipeline.retry_event_ids
+                    ):
+                        chunk = events_to_send[offset : offset + retry_len]
+                        chunk_ids = pipeline.retry_event_ids
+                        batch_id = pipeline.retry_batch_id
+                        seq_no = pipeline.retry_sequence_no
+                    else:
+                        chunk = events_to_send[offset : offset + MAX_BATCH_EVENTS]
+                        chunk_ids = tuple(str(event.get("event_id", "")) for event in chunk)
+                        batch_id = f"bat-{uuid4().hex[:12]}"
+                        pipeline.sequence_no += 1
+                        seq_no = pipeline.sequence_no
+                    try:
+                        response = self._reporter.send_event_batch(
+                            camera_id=pipeline.camera_id,
+                            sequence_no=seq_no,
+                            sent_at=current_utc,
+                            metrics=self._build_metrics(pipeline),
+                            events=chunk,
+                            batch_id=batch_id,
+                        )
+                        pipeline.last_heartbeat_mono = current_mono
+                        pipeline.stream_needed = bool(response.get("stream_needed", False))
+                        resp_version = int(response.get("config_version", self._config_version))
+                        if resp_version != self._config_version:
+                            config_changed = True
+                        _reset_retry_state(pipeline)
+                        offset += len(chunk)
+                    except httpx.HTTPStatusError as exc:
+                        status = exc.response.status_code
+                        if status == 404:
+                            LOGGER.warning(
+                                "Backend reported camera not found (404) for camera_id=%s; "
+                                "clearing stale queue and triggering config sync: %s",
+                                pipeline.camera_id,
+                                mask_sensitive_text(str(exc)),
+                            )
+                            pipeline.pending_events.clear()
+                            _reset_retry_state(pipeline)
+                            config_changed = True
+                            cleared_all = False
+                            break
+                        if status in (400, 413, 422):
+                            LOGGER.error(
+                                "Dropping permanently rejected worker batch (HTTP %d) "
+                                "for camera_id=%s: %s",
+                                status,
+                                pipeline.camera_id,
+                                mask_sensitive_text(str(exc)),
+                            )
+                            _reset_retry_state(pipeline)
+                            offset += len(chunk)
+                            continue
+                        LOGGER.warning(
+                            "Failed to send worker batch (HTTP %d) for camera_id=%s error=%s",
+                            status,
+                            pipeline.camera_id,
+                            mask_sensitive_text(str(exc)),
+                        )
+                        pipeline.retry_batch_id = batch_id
+                        pipeline.retry_sequence_no = seq_no
+                        pipeline.retry_event_ids = chunk_ids
+                        _schedule_retry_backoff(pipeline, current_mono)
+                        pipeline.pending_events = _cap_pending_events(events_to_send[offset:])
+                        cleared_all = False
+                        break
+                    except Exception as exc:
+                        LOGGER.warning(
+                            "Failed to send worker batch for camera_id=%s type=%s error=%s",
+                            pipeline.camera_id,
+                            type(exc).__name__,
+                            mask_sensitive_text(str(exc)),
+                        )
+                        pipeline.retry_batch_id = batch_id
+                        pipeline.retry_sequence_no = seq_no
+                        pipeline.retry_event_ids = chunk_ids
+                        _schedule_retry_backoff(pipeline, current_mono)
+                        pipeline.pending_events = _cap_pending_events(events_to_send[offset:])
+                        cleared_all = False
+                        break
+                if cleared_all:
+                    pipeline.pending_events.clear()
+        elif should_heartbeat and current_mono >= pipeline.retry_after_mono:
             pipeline.sequence_no += 1
             try:
                 response = self._reporter.send_event_batch(
@@ -636,19 +782,41 @@ class CVWorkerApp:
                     sent_at=current_utc,
                     metrics=self._build_metrics(pipeline),
                     events=[],
+                    batch_id=f"bat-{uuid4().hex[:12]}",
                 )
                 pipeline.last_heartbeat_mono = current_mono
                 pipeline.stream_needed = bool(response.get("stream_needed", False))
                 resp_version = int(response.get("config_version", self._config_version))
                 if resp_version != self._config_version:
                     config_changed = True
+                _reset_retry_state(pipeline)
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status == 404:
+                    LOGGER.warning(
+                        "Backend reported camera not found (404) on heartbeat for camera_id=%s; "
+                        "triggering config sync: %s",
+                        pipeline.camera_id,
+                        mask_sensitive_text(str(exc)),
+                    )
+                    _reset_retry_state(pipeline)
+                    config_changed = True
+                else:
+                    LOGGER.warning(
+                        "Failed to send worker heartbeat (HTTP %d) for camera_id=%s error=%s",
+                        status,
+                        pipeline.camera_id,
+                        mask_sensitive_text(str(exc)),
+                    )
+                    _schedule_retry_backoff(pipeline, current_mono)
             except Exception as exc:
                 LOGGER.warning(
-                    "Failed to send worker batch for camera_id=%s type=%s error=%s",
+                    "Failed to send worker heartbeat for camera_id=%s type=%s error=%s",
                     pipeline.camera_id,
                     type(exc).__name__,
                     mask_sensitive_text(str(exc)),
                 )
+                _schedule_retry_backoff(pipeline, current_mono)
 
         return config_changed
 

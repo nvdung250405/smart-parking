@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 NormalizedPoint = tuple[float, float]
 NormalizedPolygon = tuple[NormalizedPoint, ...]
 
 ALLOWED_VEHICLE_LABELS = frozenset({"car", "truck", "bus"})
+DEFAULT_STRIP_HEIGHT_RATIO = 0.10
 
 _EPS = 1e-12
 _AREA_EPS = 1e-9
@@ -232,7 +233,7 @@ def is_valid_simple_polygon(polygon: Sequence[Sequence[float]]) -> bool:
 
 def extract_bottom_band_rect(
     bbox: NormalizedBBox,
-    strip_height_ratio: float = 0.10,
+    strip_height_ratio: float = DEFAULT_STRIP_HEIGHT_RATIO,
 ) -> tuple[float, float, float, float]:
     """Return ground-contact strip rectangle at the bottom edge of bbox."""
     ratio = _validate_ratio(strip_height_ratio, "strip_height_ratio")
@@ -242,23 +243,23 @@ def extract_bottom_band_rect(
 
 def _clip_edge(
     subject: list[NormalizedPoint],
-    inside: object,
-    intersect: object,
+    inside: Callable[[NormalizedPoint], bool],
+    intersect: Callable[[NormalizedPoint, NormalizedPoint], NormalizedPoint],
 ) -> list[NormalizedPoint]:
     if not subject:
         return []
     output: list[NormalizedPoint] = []
     prev_pt = subject[-1]
-    prev_in = inside(prev_pt)  # type: ignore[operator]
+    prev_in = inside(prev_pt)
 
     for curr_pt in subject:
-        curr_in = inside(curr_pt)  # type: ignore[operator]
+        curr_in = inside(curr_pt)
         if curr_in:
             if not prev_in:
-                output.append(intersect(prev_pt, curr_pt))  # type: ignore[operator]
+                output.append(intersect(prev_pt, curr_pt))
             output.append(curr_pt)
         elif prev_in:
-            output.append(intersect(prev_pt, curr_pt))  # type: ignore[operator]
+            output.append(intersect(prev_pt, curr_pt))
         prev_pt = curr_pt
         prev_in = curr_in
     return output
@@ -296,7 +297,7 @@ def clip_polygon_to_rect(
 def compute_bottom_band_coverage(
     bbox: NormalizedBBox,
     polygon: NormalizedPolygon,
-    strip_height_ratio: float = 0.10,
+    strip_height_ratio: float = DEFAULT_STRIP_HEIGHT_RATIO,
 ) -> float:
     """Return fraction of the vehicle bottom band covered by the given zone polygon."""
     rx1, ry1, rx2, ry2 = extract_bottom_band_rect(bbox, strip_height_ratio)
@@ -327,13 +328,43 @@ def filter_vehicle_detections(
     )
 
 
+def find_occupying_vehicle_bboxes(
+    polygon: NormalizedPolygon,
+    detections: Sequence[VehicleDetection],
+    *,
+    bottom_band_ratio: float = 0.25,
+    allowed_labels: frozenset[str] = ALLOWED_VEHICLE_LABELS,
+    min_confidence: float = 0.0,
+    strip_height_ratio: float = DEFAULT_STRIP_HEIGHT_RATIO,
+) -> tuple[NormalizedBBox, ...]:
+    """Return bboxes of allowed vehicles whose bottom band covers polygon >= bottom_band_ratio."""
+    threshold = _validate_ratio(bottom_band_ratio, "bottom_band_ratio")
+    _validate_ratio(strip_height_ratio, "strip_height_ratio")
+    vehicles = filter_vehicle_detections(
+        detections,
+        allowed_labels=allowed_labels,
+        min_confidence=min_confidence,
+    )
+    return tuple(
+        det.bbox
+        for det in vehicles
+        if compute_bottom_band_coverage(
+            det.bbox,
+            polygon,
+            strip_height_ratio=strip_height_ratio,
+        )
+        + _RATIO_EPS
+        >= threshold
+    )
+
+
 def evaluate_zones_occupancy(
     zones: Sequence[ZoneGeometry],
     detections: Sequence[VehicleDetection],
     bottom_band_ratio: float = 0.25,
     allowed_labels: frozenset[str] = ALLOWED_VEHICLE_LABELS,
     min_confidence: float = 0.0,
-    strip_height_ratio: float = 0.10,
+    strip_height_ratio: float = DEFAULT_STRIP_HEIGHT_RATIO,
 ) -> dict[str, ZoneOccupancyObservation]:
     """Evaluate instantaneous occupancy across zones using a unified bottom-band rule."""
     threshold = _validate_ratio(bottom_band_ratio, "bottom_band_ratio")
