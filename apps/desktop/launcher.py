@@ -7,10 +7,12 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +28,7 @@ ENV_APP_DB_PATH = "APP_DB_PATH"
 ENV_APP_ENV_FILE = "APP_ENV_FILE"
 ENV_APP_MODEL_PATH = "APP_MODEL_PATH"
 ENV_APP_WORKER_TOKEN = "APP_WORKER_TOKEN"
+ENV_APP_WORKER_SPAWN_ENABLED = "APP_WORKER_SPAWN_ENABLED"
 
 DESKTOP_SEAM_ENV_VARS = (
     ENV_APP_HOST,
@@ -47,6 +50,8 @@ _SHUTDOWN_HEADER = "X-Shutdown-Token"
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PORT_RE = re.compile(r"^\d+$")
 _SEAM_UPPER_KEYS = frozenset(k.upper() for k in DESKTOP_SEAM_ENV_VARS)
+_PROFILE_DIR_PREFIX = "smart-parking-profile-"
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
 
 def _get_env_ci(env: Mapping[str, str], key: str) -> str:
@@ -140,11 +145,12 @@ def parse_env_file(env_path: Path) -> dict[str, str]:
             )
             continue
 
+        stored_key = key_upper if key_upper.startswith("APP_") else key
         prev_key = seen_upper.get(key_upper)
-        if prev_key is not None and prev_key != key:
+        if prev_key is not None and prev_key != stored_key:
             parsed.pop(prev_key, None)
-        seen_upper[key_upper] = key
-        parsed[key] = _parse_dotenv_value(raw_value, lineno=lineno, env_path=env_path)
+        seen_upper[key_upper] = stored_key
+        parsed[stored_key] = _parse_dotenv_value(raw_value, lineno=lineno, env_path=env_path)
 
     return parsed
 
@@ -206,6 +212,17 @@ def find_free_port(host: str = "127.0.0.1") -> int:
         return int(sock.getsockname()[1])
 
 
+def ensure_port_available(host: str, port: int) -> None:
+    """Fail fast if a configured TCP port cannot be bound on host."""
+    bare_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    family = socket.AF_INET6 if ":" in bare_host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((bare_host, port))
+    except OSError as exc:
+        raise OSError(f"Port {port} on {bare_host} is already in use or cannot be bound.") from exc
+
+
 def resolve_port(effective_env: Mapping[str, str], local_host: str = "127.0.0.1") -> int:
     """Resolve explicit APP_PORT (1..65535) or allocate a free port on local_host."""
     raw_port = _get_env_ci(effective_env, ENV_APP_PORT).strip()
@@ -234,6 +251,50 @@ def resolve_repo_path(raw_value: str, default_path: Path) -> Path:
     return candidate.resolve()
 
 
+def warn_if_model_missing(effective_env: Mapping[str, str], resolved_model_path: Path) -> None:
+    """Warn on stderr when worker spawning is enabled but the ONNX model file is missing."""
+    raw_spawn = _get_env_ci(effective_env, ENV_APP_WORKER_SPAWN_ENABLED).strip().lower()
+    if raw_spawn in _FALSY_ENV_VALUES:
+        return
+    if not resolved_model_path.is_file():
+        print(
+            f"Warning: ONNX model not found at {resolved_model_path}; "
+            "cv_worker will fall back to NullDetector (no vehicle detections).",
+            file=sys.stderr,
+        )
+
+
+def cleanup_stale_profile_dirs(
+    temp_root: Path | None = None,
+    *,
+    max_age_sec: float = 3600.0,
+    now_epoch: float | None = None,
+) -> int:
+    """Best-effort cleanup of stale smart-parking-profile-* dirs older than max_age_sec."""
+    root = Path(tempfile.gettempdir()) if temp_root is None else temp_root
+    current_epoch = time.time() if now_epoch is None else now_epoch
+    removed = 0
+
+    try:
+        candidates = list(root.glob(f"{_PROFILE_DIR_PREFIX}*"))
+    except OSError:
+        return 0
+
+    for path in candidates:
+        try:
+            if path.is_symlink() or not path.is_dir():
+                continue
+            if (current_epoch - path.stat().st_mtime) < max_age_sec:
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            if not path.exists():
+                removed += 1
+        except OSError:
+            continue
+
+    return removed
+
+
 def build_backend_env(
     *,
     host: str,
@@ -259,12 +320,16 @@ def wait_for_ready(
     backend_proc: subprocess.Popen[bytes] | subprocess.Popen[str],
     timeout_sec: float = 15.0,
     poll_interval_sec: float = 0.15,
+    *,
+    stop_event: threading.Event | None = None,
 ) -> bool:
-    """Poll /api/health/ready until backend reports db_ready=true or exits early."""
+    """Poll /api/health/ready until db_ready=true, backend exits early, or stop is set."""
     deadline = time.monotonic() + timeout_sec
     ready_url = f"{base_url.rstrip('/')}/api/health/ready"
 
     while time.monotonic() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return False
         if backend_proc.poll() is not None:
             return False
 
@@ -281,7 +346,12 @@ def wait_for_ready(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        time.sleep(min(poll_interval_sec, remaining))
+        sleep_sec = min(poll_interval_sec, remaining)
+        if stop_event is not None:
+            if stop_event.wait(sleep_sec):
+                return False
+        else:
+            time.sleep(sleep_sec)
 
     return False
 
@@ -388,9 +458,17 @@ def stop_backend_process(
         pass
 
 
-def _wait_for_interrupt(backend_proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+def _wait_for_interrupt(
+    backend_proc: subprocess.Popen[bytes] | subprocess.Popen[str],
+    *,
+    stop_event: threading.Event | None = None,
+) -> None:
     while backend_proc.poll() is None:
-        time.sleep(0.25)
+        if stop_event is not None:
+            if stop_event.wait(0.25):
+                return
+        else:
+            time.sleep(0.25)
 
 
 def main() -> int:
@@ -400,27 +478,36 @@ def main() -> int:
         for forbidden_key in FORBIDDEN_DOTENV_KEYS:
             _pop_env_ci(effective_env, forbidden_key)
         bind_host, url_host = resolve_host_and_local_host(effective_env)
+        explicit_port = bool(_get_env_ci(effective_env, ENV_APP_PORT).strip())
         port = resolve_port(effective_env, url_host)
         db_path = resolve_repo_path(
             _get_env_ci(effective_env, ENV_APP_DB_PATH),
             REPO_ROOT / "data" / "parking.db",
         )
         raw_model_path = _get_env_ci(effective_env, ENV_APP_MODEL_PATH).strip()
+        model_path = resolve_repo_path(raw_model_path, REPO_ROOT / "models" / "yolo.onnx")
         if raw_model_path:
             _pop_env_ci(effective_env, ENV_APP_MODEL_PATH)
-            effective_env[ENV_APP_MODEL_PATH] = str(
-                resolve_repo_path(raw_model_path, REPO_ROOT / "models" / "yolo.onnx")
-            )
+            effective_env[ENV_APP_MODEL_PATH] = str(model_path)
     except (FileNotFoundError, ValueError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
 
-    launch_token = secrets.token_urlsafe(32)
-    shutdown_token = secrets.token_urlsafe(32)
-    base_url = f"http://{url_host}:{port}"
     uvicorn_host = (
         bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
     )
+    if explicit_port:
+        try:
+            ensure_port_available(uvicorn_host, port)
+        except OSError as exc:
+            print(f"Port check failed: {exc}", file=sys.stderr)
+            return 1
+
+    warn_if_model_missing(effective_env, model_path)
+
+    launch_token = secrets.token_urlsafe(32)
+    shutdown_token = secrets.token_urlsafe(32)
+    base_url = f"http://{url_host}:{port}"
 
     env = build_backend_env(
         host=bind_host,
@@ -442,13 +529,34 @@ def main() -> int:
         str(port),
     ]
 
-    backend_proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+    stop_event = threading.Event()
+    prev_sigterm_handler: Any = None
+    sigterm_installed = False
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm_handler = signal.signal(signal.SIGTERM, _handle_sigterm)
+            sigterm_installed = True
+        except ValueError:
+            pass
+
+    backend_proc: subprocess.Popen[bytes] | None = None
     browser_proc: subprocess.Popen[bytes] | None = None
     profile_dir: Path | None = None
 
     try:
-        if not wait_for_ready(base_url, backend_proc):
-            print("Backend failed to become ready in time.", file=sys.stderr)
+        backend_proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+        if not wait_for_ready(base_url, backend_proc, stop_event=stop_event):
+            if stop_event.is_set():
+                return 0
+            rc = backend_proc.poll()
+            if rc is not None:
+                print(f"Backend exited early with code {rc}.", file=sys.stderr)
+            else:
+                print("Backend failed to become ready in time.", file=sys.stderr)
             return 1
 
         launch_url = f"{base_url}/__launch?t={launch_token}"
@@ -457,10 +565,11 @@ def main() -> int:
             print("No Edge/Chrome executable found. Open this URL manually:")
             print(launch_url)
             print("Press Ctrl+C to stop Smart Parking.")
-            _wait_for_interrupt(backend_proc)
+            _wait_for_interrupt(backend_proc, stop_event=stop_event)
             return 0
 
-        profile_dir = Path(tempfile.mkdtemp(prefix="smart-parking-profile-"))
+        cleanup_stale_profile_dirs()
+        profile_dir = Path(tempfile.mkdtemp(prefix=_PROFILE_DIR_PREFIX))
         browser_cmd = [
             str(browser_exe),
             f"--user-data-dir={profile_dir}",
@@ -469,13 +578,32 @@ def main() -> int:
             "--no-default-browser-check",
         ]
         started_at = time.monotonic()
-        browser_proc = subprocess.Popen(browser_cmd)
+        try:
+            browser_proc = subprocess.Popen(browser_cmd)
+        except OSError as exc:
+            print(
+                f"Warning: Failed to launch browser ({type(exc).__name__}). "
+                "Open this URL manually:",
+                file=sys.stderr,
+            )
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            profile_dir = None
+            print(launch_url)
+            print("Press Ctrl+C to stop Smart Parking.")
+            _wait_for_interrupt(backend_proc, stop_event=stop_event)
+            return 0
 
         while browser_proc.poll() is None:
+            if stop_event.is_set():
+                return 0
             if backend_proc.poll() is not None:
                 print("Backend exited unexpectedly.", file=sys.stderr)
                 return 1
-            time.sleep(0.25)
+            if stop_event.wait(0.25):
+                return 0
+
+        if stop_event.is_set():
+            return 0
 
         elapsed = time.monotonic() - started_at
         if is_early_browser_exit(elapsed):
@@ -483,12 +611,13 @@ def main() -> int:
                 "Warning: Browser exited early (< 2.0s), likely due to Edge Startup Boost "
                 "handoff. Keeping backend running; press Ctrl+C to stop."
             )
-            _wait_for_interrupt(backend_proc)
+            _wait_for_interrupt(backend_proc, stop_event=stop_event)
         return 0
     except KeyboardInterrupt:
         return 0
     finally:
-        stop_backend_process(backend_proc, base_url, shutdown_token)
+        if backend_proc is not None:
+            stop_backend_process(backend_proc, base_url, shutdown_token)
         if browser_proc is not None and browser_proc.poll() is None:
             browser_proc.terminate()
             try:
@@ -501,6 +630,11 @@ def main() -> int:
                     pass
         if profile_dir is not None:
             shutil.rmtree(profile_dir, ignore_errors=True)
+        if sigterm_installed and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm_handler)
+            except ValueError:
+                pass
 
 
 if __name__ == "__main__":
