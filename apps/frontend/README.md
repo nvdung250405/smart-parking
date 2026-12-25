@@ -8,6 +8,10 @@ Giao diện web **React 19 + Vite + TypeScript strict** (không `any`) cho **Sma
 - `/violations` — `Violations`: lọc, phân trang cursor, xem ảnh bằng chứng đã che mờ và xử lý `410 Gone` (TTL / FIFO).
 - `/health` — `Camera & System Health`: giám sát worker (`CUDA`/`OPENVINO`/`CPU-only`), CRUD camera, cấu hình toàn cục và nhật ký lỗi luồng.
 
+## Cấu trúc mã nguồn & kiểm thử
+- `src/` — 100% mã nguồn sản phẩm (`tsconfig.app.json`, chỉ nhận type `vite/client`, bị ESLint cấm import từ `tests/`).
+- `tests/{unit,integration,e2e}/` — Tách biệt hoàn toàn khỏi `src/` (`tsconfig.test.json`), gồm Vitest (`unit/`, `integration/`) và Playwright Full-Stack E2E (`e2e/`).
+
 ## Lệnh phát triển & kiểm định
 ```bash
 npm ci
@@ -15,6 +19,7 @@ npm run typecheck
 npm run lint
 npm run test
 npm run build
+npm run test:e2e
 ```
 
 ## Bảo mật & Khả năng tiếp cận

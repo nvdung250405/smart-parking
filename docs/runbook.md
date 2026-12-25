@@ -144,19 +144,13 @@ Script dựng bản chạy cô lập với cơ sở dữ liệu trống để th
 Chạy đầy đủ trước khi chốt thay đổi hoặc trước mỗi buổi kiểm thử Stage:
 
 ```powershell
-# 1. Cổng kiểm định bắt buộc toàn repo (exit code 0)
-.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools
+# 1. Cổng kiểm định bắt buộc toàn repo (docs, contracts, AST, ruff, mypy, pytest và Frontend)
+.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools --with-frontend
 
-# 2. Lint riêng script huấn luyện và benchmark
-.\.venv\Scripts\ruff.exe check training scripts/benchmark
-
-# 3. Kiểm tra tĩnh, unit test và build Frontend
+# 2. Kiểm thử Full-Stack E2E (Playwright Chromium + FastAPI/SQLite thật)
 cd apps/frontend
-npm run typecheck
-npm run lint
-npm run test
-npm run build
+npm run test:e2e
 cd ../..
 ```
 
-Xem chi tiết 4 nhóm kiểm thử tự động, kịch bản kiểm thử nghiệm thu `ST-01`–`ST-12` và mẫu báo cáo `NFR-01`–`NFR-08` tại [test-plan.md](test-plan.md).
+Xem chi tiết 2 tầng kiểm thử tự động (Construction theo module vs System liên-module), kịch bản kiểm thử nghiệm thu `ST-01`–`ST-12` và mẫu báo cáo `NFR-01`–`NFR-08` tại [test-plan.md](test-plan.md).
