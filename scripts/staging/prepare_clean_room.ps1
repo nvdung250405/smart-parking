@@ -3,6 +3,8 @@ param(
     [string]$StagingDir = (Join-Path $env:TEMP "smart-parking-staging"),
     [switch]$BuildFrontend,
     [string]$ModelPath = "",
+    # Deprecated for passing real secrets on CLI (avoid exposing secrets in shell history);
+    # pass a placeholder or omit and set $env:APP_EXTERNAL_API_KEY interactively before launch.
     [string]$ExternalApiKey = ""
 )
 
@@ -98,7 +100,9 @@ Write-Host "Run Smart Parking in clean-room staging with:"
 Write-Host "  Set-Location `"$StagingDir`""
 Write-Host "  `$env:APP_DB_PATH = `"$StagingDir\data\parking.db`""
 if (-not [string]::IsNullOrWhiteSpace($ExternalApiKey)) {
+    Write-Warning "Do not pass real secrets via -ExternalApiKey on the command line; set `$env:APP_EXTERNAL_API_KEY in your shell session instead."
     Write-Host "  # Provide your ExternalApiKey via `$env:APP_EXTERNAL_API_KEY before launching:"
     Write-Host "  `$env:APP_EXTERNAL_API_KEY = `"<your-external-api-key>`""
 }
+Write-Host "  `$env:PYTHONPATH = `"$StagingDir`""
 Write-Host "  & `"$venvPython`" -m apps.desktop.launcher"

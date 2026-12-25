@@ -47,14 +47,14 @@ Hỗ trợ 2 chế độ:
 
 ## Lệnh CLI
 
-Xuất `.pt` → `.onnx` (chạy trong `.venv-train`):
+Xuất `.pt` → `.onnx` (chạy trong `.venv-train`, mặc định `960` theo `ADR-0006`):
 ```powershell
-.venv-train\Scripts\python.exe -m training.export_onnx --weights best.pt --output models/yolo.onnx --imgsz 640
+.venv-train\Scripts\python.exe -m training.export_onnx --weights best.pt --output models/yolo.onnx --imgsz 960
 ```
 
-Kiểm tra tương thích mô hình `.onnx` với pipeline runtime trên CPU:
+Kiểm tra tương thích mô hình `.onnx` với pipeline runtime trên CPU (tự suy diễn độ phân giải từ ONNX graph):
 ```powershell
-.venv\Scripts\python.exe -m training.export_onnx --verify-only models/yolo.onnx --imgsz 640
+.venv\Scripts\python.exe -m training.export_onnx --verify-only models/yolo.onnx
 ```
 
 Đánh giá `NFR-01` & `NFR-02` (mặc định ghi `data/reports/eval_nfr.json` và `data/reports/eval_nfr.md`):

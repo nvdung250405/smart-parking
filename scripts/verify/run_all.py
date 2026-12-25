@@ -145,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also run frontend typecheck, lint, vitest, and production build",
     )
+    parser.add_argument(
+        "--with-security",
+        action="store_true",
+        help="Also run Bandit static security scan across non-test Python code",
+    )
     args = parser.parse_args(argv)
 
     start = time.monotonic()
@@ -198,6 +203,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.with_frontend:
         print_section("Frontend Verification Suite")
         results.extend(_run_frontend_checks(args.strict_tools))
+
+    if args.with_security:
+        print_section("Security Verification Suite")
+        bandit_res = _run_optional_tool(
+            "security.bandit",
+            "bandit",
+            [APPS_DIR, SCRIPTS_DIR, TRAINING_DIR],
+            [
+                "-r",
+                "apps/backend",
+                "apps/cv_worker",
+                "apps/desktop",
+                "scripts",
+                "training",
+                "-x",
+                "apps/backend/tests,apps/cv_worker/tests,apps/desktop/tests,training/tests",
+                "-ll",
+                "-ii",
+                "-q",
+            ],
+            args.strict_tools,
+            pass_targets=False,
+        )
+        results.append(bandit_res)
+        print_result(bandit_res)
 
     print_section("Final Summary")
     for res in results:

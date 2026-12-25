@@ -231,23 +231,30 @@ def compute_violation_metrics(
             meets_target=False,
         )
 
-    candidates: list[tuple[float, float, float, int, int]] = []
+    candidates: list[tuple[float, float, float, float, int, int]] = []
     for gt_idx, gt in enumerate(ground_truth):
         for pred_idx, pred in enumerate(predicted):
             if gt.zone_id != pred.zone_id:
                 continue
             overlap = max(0.0, min(gt.end_sec, pred.end_sec) - max(gt.start_sec, pred.start_sec))
+            union = max(gt.end_sec, pred.end_sec) - min(gt.start_sec, pred.start_sec)
+            if union > 0.0:
+                temporal_iou = overlap / union
+            else:
+                temporal_iou = 1.0 if overlap == 0.0 and gt.start_sec == pred.start_sec else 0.0
             start_diff = abs(gt.start_sec - pred.start_sec)
-            if overlap > iou_time_min or start_diff <= start_tolerance_sec:
+            if temporal_iou > iou_time_min or start_diff <= start_tolerance_sec:
                 duration_diff = abs(pred.duration_sec - gt.duration_sec)
-                candidates.append((-overlap, start_diff, duration_diff, gt_idx, pred_idx))
+                candidates.append(
+                    (-temporal_iou, -overlap, start_diff, duration_diff, gt_idx, pred_idx)
+                )
 
     candidates.sort()
     matched_gt: set[int] = set()
     matched_pred: set[int] = set()
     duration_errors: list[float] = []
 
-    for _, _, duration_diff, gt_idx, pred_idx in candidates:
+    for _, _, _, duration_diff, gt_idx, pred_idx in candidates:
         if gt_idx in matched_gt or pred_idx in matched_pred:
             continue
         matched_gt.add(gt_idx)
@@ -306,17 +313,33 @@ def _evaluate_slot_images(
     manifest_dir: Path,
     slot_images: Sequence[dict[str, Any]],
     model_path: Path,
+    *,
+    conf_threshold: float = 0.25,
+    bottom_band_ratio: float = 0.25,
+    strip_height_ratio: float | None = None,
+    input_size: int | None = None,
 ) -> list[SlotEvalRecord]:
     """Run runtime ONNX detector and spatial occupancy logic on manifest images."""
     import cv2
 
     from apps.cv_worker.detector import OnnxYoloDetector
-    from apps.cv_worker.spatial import ZoneGeometry, evaluate_zones_occupancy
+    from apps.cv_worker.spatial import (
+        DEFAULT_STRIP_HEIGHT_RATIO,
+        ZoneGeometry,
+        evaluate_zones_occupancy,
+    )
 
     if not model_path.is_file():
         raise FileNotFoundError(f"ONNX model not found: {model_path}")
 
-    detector = OnnxYoloDetector(model_path=model_path)
+    resolved_strip = (
+        DEFAULT_STRIP_HEIGHT_RATIO if strip_height_ratio is None else float(strip_height_ratio)
+    )
+    detector = OnnxYoloDetector(
+        model_path=model_path,
+        input_size=input_size,
+        conf_threshold=conf_threshold,
+    )
     records: list[SlotEvalRecord] = []
     try:
         for entry in slot_images:
@@ -343,7 +366,12 @@ def _evaluate_slot_images(
             gt_by_zone = {str(z["zone_id"]): str(z["ground_truth"]).upper() for z in raw_zones}
 
             detections = detector.detect(frame_bgr)
-            observations = evaluate_zones_occupancy(zone_geoms, detections.vehicles)
+            observations = evaluate_zones_occupancy(
+                zone_geoms,
+                detections.vehicles,
+                bottom_band_ratio=bottom_band_ratio,
+                strip_height_ratio=resolved_strip,
+            )
 
             for zone_id, gt_label in gt_by_zone.items():
                 obs = observations[zone_id]
@@ -387,12 +415,20 @@ def _parse_violation_intervals(raw_intervals: Sequence[dict[str, Any]]) -> list[
 
 def render_markdown_report(report: dict[str, Any]) -> str:
     """Format NFR-01 and NFR-02 evaluation results as a concise Markdown report."""
+    eval_cfg = report.get("eval_config") or {}
+    cfg_summary = (
+        f"conf={eval_cfg.get('conf_threshold', 0.25)}, "
+        f"bottom_band_ratio={eval_cfg.get('bottom_band_ratio', 0.25)}, "
+        f"strip_height_ratio={eval_cfg.get('strip_height_ratio', 'default')}, "
+        f"input_size={eval_cfg.get('input_size', 'auto')}"
+    )
     lines: list[str] = [
         "# Smart Parking NFR Evaluation Report",
         "",
         f"- Manifest: `{report['manifest_path']}`",
         f"- Mode: `{report['mode']}`",
         f"- Model: `{report['model_path'] or 'N/A'}`",
+        f"- Eval config: `{cfg_summary}`",
         f"- Overall minimum met: **{'PASS' if report['overall_meets_minimum'] else 'FAIL'}**",
         "",
         "## NFR-01 — Slot Occupancy by Slice",
@@ -410,7 +446,10 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         )
 
     if not report["slot_slices"]:
-        lines.append("| _(none)_ | 0 | 0 | 0 | 0 | 0 | 0.0000 | 0.0000 | PASS | PASS |")
+        empty_flag = "FAIL" if report.get("empty_manifest") else "PASS"
+        lines.append(
+            f"| _(none)_ | 0 | 0 | 0 | 0 | 0 | 0.0000 | 0.0000 | {empty_flag} | {empty_flag} |"
+        )
 
     v = report["violations"]
     lines.extend(
@@ -444,8 +483,15 @@ def evaluate_manifest(
     model_path: Path | None = None,
     output_json: Path | None = None,
     output_md: Path | None = None,
+    *,
+    conf_threshold: float = 0.25,
+    bottom_band_ratio: float = 0.25,
+    strip_height_ratio: float | None = None,
+    input_size: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate a JSON manifest in direct or ONNX inference mode."""
+    from apps.cv_worker.spatial import DEFAULT_STRIP_HEIGHT_RATIO
+
     manifest_file = Path(manifest_path)
     if not manifest_file.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_file}")
@@ -454,12 +500,20 @@ def evaluate_manifest(
     if not isinstance(payload, dict):
         raise ValueError("Manifest root must be a JSON object.")
 
+    resolved_strip = (
+        DEFAULT_STRIP_HEIGHT_RATIO if strip_height_ratio is None else float(strip_height_ratio)
+    )
+
     if model_path is not None and "slot_images" in payload:
         mode = "onnx_inference"
         slot_records = _evaluate_slot_images(
             manifest_dir=manifest_file.parent,
             slot_images=payload.get("slot_images", []),
             model_path=Path(model_path),
+            conf_threshold=conf_threshold,
+            bottom_band_ratio=bottom_band_ratio,
+            strip_height_ratio=resolved_strip,
+            input_size=input_size,
         )
     else:
         mode = "direct"
@@ -470,13 +524,29 @@ def evaluate_manifest(
     violations_pred = _parse_violation_intervals(payload.get("violations_pred", []))
     violation_metrics = compute_violation_metrics(violations_gt, violations_pred)
 
-    overall_slots_meet_min = all(item.meets_minimum for item in slice_metrics)
-    overall_meets_min = overall_slots_meet_min and violation_metrics.meets_minimum
+    empty_manifest = (
+        len(slice_metrics) == 0
+        and len(violations_gt) == 0
+        and len(violations_pred) == 0
+    )
+    if empty_manifest:
+        overall_slots_meet_min = False
+        overall_meets_min = False
+    else:
+        overall_slots_meet_min = all(item.meets_minimum for item in slice_metrics)
+        overall_meets_min = overall_slots_meet_min and violation_metrics.meets_minimum
 
     report: dict[str, Any] = {
         "manifest_path": str(manifest_file),
         "mode": mode,
         "model_path": str(model_path) if model_path is not None else None,
+        "eval_config": {
+            "conf_threshold": float(conf_threshold),
+            "bottom_band_ratio": float(bottom_band_ratio),
+            "strip_height_ratio": resolved_strip,
+            "input_size": input_size,
+        },
+        "empty_manifest": empty_manifest,
         "slot_slices": [asdict(item) for item in slice_metrics],
         "overall_slots_meet_minimum": overall_slots_meet_min,
         "violations": asdict(violation_metrics),
@@ -527,6 +597,30 @@ def _build_parser() -> argparse.ArgumentParser:
         default=Path("data/reports/eval_nfr.md"),
         help="Output Markdown report path (default: data/reports/eval_nfr.md).",
     )
+    parser.add_argument(
+        "--conf",
+        type=float,
+        default=0.25,
+        help="Vehicle detection confidence threshold (default: 0.25).",
+    )
+    parser.add_argument(
+        "--bottom-band-ratio",
+        type=float,
+        default=0.25,
+        help="Minimum bottom-band polygon coverage ratio (default: 0.25).",
+    )
+    parser.add_argument(
+        "--strip-height-ratio",
+        type=float,
+        default=None,
+        help="Vehicle bottom-band height ratio (defaults to runtime DEFAULT_STRIP_HEIGHT_RATIO).",
+    )
+    parser.add_argument(
+        "--imgsz",
+        type=int,
+        default=None,
+        help="Optional ONNX detector square input resolution override.",
+    )
     return parser
 
 
@@ -537,6 +631,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_path=args.model,
         output_json=args.out_json,
         output_md=args.out_md,
+        conf_threshold=args.conf,
+        bottom_band_ratio=args.bottom_band_ratio,
+        strip_height_ratio=args.strip_height_ratio,
+        input_size=args.imgsz,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if report["overall_meets_minimum"] else 1

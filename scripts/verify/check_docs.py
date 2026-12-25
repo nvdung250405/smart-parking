@@ -22,11 +22,15 @@ BASELINE_FILES = (
     "README.md",
     "spec.md",
     "architecture.md",
+    "construction-plan.md",
+    "runbook.md",
+    "test-plan.md",
     "adr/0001-yolo-ground-contact-detection.md",
     "adr/0002-onnx-cpu-first-inference.md",
     "adr/0003-zone-state-machine-debounce-grace.md",
     "adr/0004-privacy-by-design-snapshot-ttl.md",
     "adr/0005-hybrid-local-desktop-sqlite-wal.md",
+    "adr/0006-yolo11s-960-inter-area.md",
     "contracts/schema.sql",
     "contracts/cv-pipeline.schema.json",
     "contracts/openapi.yaml",
@@ -36,11 +40,15 @@ MARKDOWN_DOCS_WITH_FM = (
     "README.md",
     "spec.md",
     "architecture.md",
+    "construction-plan.md",
+    "runbook.md",
+    "test-plan.md",
     "adr/0001-yolo-ground-contact-detection.md",
     "adr/0002-onnx-cpu-first-inference.md",
     "adr/0003-zone-state-machine-debounce-grace.md",
     "adr/0004-privacy-by-design-snapshot-ttl.md",
     "adr/0005-hybrid-local-desktop-sqlite-wal.md",
+    "adr/0006-yolo11s-960-inter-area.md",
 )
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
@@ -145,7 +153,8 @@ def check_frontmatter_and_map() -> CheckResult:
     return CheckResult(
         "docs.frontmatter",
         "PASS",
-        f"Valid frontmatter on {len(MARKDOWN_DOCS_WITH_FM)} markdown docs; 7/7 match README Document Map",
+        f"Valid frontmatter on {len(MARKDOWN_DOCS_WITH_FM)} markdown docs; "
+        f"{len(target_md_files)}/{len(target_md_files)} match README Document Map",
     )
 
 

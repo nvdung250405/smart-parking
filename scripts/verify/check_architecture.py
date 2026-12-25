@@ -56,11 +56,21 @@ RULE_CV_WORKER_FORBIDDEN = frozenset(
 )
 
 RULE_BACKEND_FORBIDDEN = frozenset(
-    {"desktop", "training", "cv2", "onnxruntime", "torch", "ultralytics"}
+    {"desktop", "training", "cv_worker", "cv2", "onnxruntime", "torch", "ultralytics"}
 )
 
 RULE_DESKTOP_FORBIDDEN = frozenset(
-    {"sqlite3", "aiosqlite", "sqlalchemy", "cv2", "onnxruntime", "fastapi", "training"}
+    {
+        "sqlite3",
+        "aiosqlite",
+        "sqlalchemy",
+        "cv2",
+        "onnxruntime",
+        "fastapi",
+        "training",
+        "backend",
+        "cv_worker",
+    }
 )
 
 RULE_TRAINING_FORBIDDEN = frozenset(
@@ -222,6 +232,9 @@ def run_self_test() -> CheckResult:
         ("apps/backend/domains/zones/service.py", "from apps.backend.domains.cameras import schemas\n", "cameras"),
         ("training/tests/unit/test_bad.py", "from scripts.benchmark import soak_test\n", "scripts"),
         ("training/eval_nfr.py", "from apps.backend.core import db\n", "backend"),
+        ("apps/backend/main.py", "from apps.cv_worker import spatial\n", "cv_worker"),
+        ("apps/desktop/launcher.py", "from apps.backend.core import config\n", "backend"),
+        ("apps/desktop/launcher.py", "import apps.cv_worker.worker\n", "cv_worker"),
     ]
     good_samples = [
         ("apps/cv_worker/spatial.py", "import math\nfrom dataclasses import dataclass\n"),
