@@ -647,4 +647,65 @@ describe("SystemHealthPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("GPU")).not.toBeInTheDocument();
   });
+
+  it("defers GET /api/v1/system/logs until user switches to Nhật ký sự kiện tab", async () => {
+    const user = userEvent.setup();
+    let logsFetchCount = 0;
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url.startsWith("/api/v1/system/logs")) {
+        logsFetchCount += 1;
+        return jsonResponse(makeLogs());
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Đang chạy chế độ CPU-only"),
+    ).toBeInTheDocument();
+    expect(logsFetchCount).toBe(0);
+
+    await user.click(screen.getByRole("tab", { name: /Nhật ký sự kiện/ }));
+
+    await waitFor(() => {
+      expect(logsFetchCount).toBe(1);
+    });
+  });
+
+  it("blocks VIDEO_FILE URI containing URL scheme (://) inline without sending POST", async () => {
+    const user = userEvent.setup();
+    let postCount = 0;
+
+    mockDefaultApi((method, url) => {
+      if (method === "POST" && url === "/api/v1/cameras") {
+        postCount += 1;
+        return jsonResponse(makeCameras().items[0], 201);
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Thêm camera" }),
+    );
+    await user.type(screen.getByLabelText("Tên camera"), "Camera Demo");
+    await user.selectOptions(
+      screen.getByLabelText("Loại nguồn"),
+      "VIDEO_FILE",
+    );
+    const uriInput = screen.getByLabelText("Nguồn video / RTSP URI");
+    await user.type(uriInput, "file:///demo.mp4");
+    await user.click(screen.getByRole("button", { name: "Tạo camera" }));
+
+    expect(
+      await screen.findByText(
+        "Đường dẫn tệp video cục bộ không được chứa tiền tố URL (://).",
+      ),
+    ).toBeInTheDocument();
+    expect(uriInput).toHaveAttribute("aria-invalid", "true");
+    expect(postCount).toBe(0);
+  });
 });

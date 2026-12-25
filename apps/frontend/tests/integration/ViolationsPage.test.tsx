@@ -524,4 +524,65 @@ describe("ViolationsPage", () => {
     ).toBeInTheDocument();
     expect(imageAttempts).toBe(2);
   });
+
+  it("shows single synced conflict banner without duplicate resolved banner on 409 INVALID_STATUS_TRANSITION", async () => {
+    const user = userEvent.setup();
+    const openViolation = makeViolation({
+      violation_id: "vio-409",
+      status: "OPEN",
+      snapshot: null,
+    });
+    const resolvedViolation: ViolationResponse = {
+      ...openViolation,
+      status: "RESOLVED",
+      resolved_at: "2026-05-01T10:20:00Z",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        return jsonResponse({
+          items: [openViolation],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "PATCH" && url === "/api/v1/violations/vio-409") {
+        return jsonResponse(
+          {
+            error_code: "INVALID_STATUS_TRANSITION",
+            message: "Violation is already RESOLVED",
+            details: [],
+            request_id: "req-409",
+          } satisfies ErrorResponse,
+          409,
+        );
+      }
+      if (method === "GET" && url === "/api/v1/violations/vio-409") {
+        return jsonResponse(resolvedViolation);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-01")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
+    const dialog = await screen.findByRole("dialog");
+
+    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+
+    expect(
+      await within(dialog).findByText(
+        "Trạng thái vi phạm đã được cập nhật từ phiên khác và vừa được đồng bộ lại.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText("Vi phạm đã được đóng."),
+    ).not.toBeInTheDocument();
+  });
 });
