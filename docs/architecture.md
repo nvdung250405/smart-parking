@@ -2,7 +2,7 @@
 id: DOC-ARCH
 status: draft
 owner: nvdung
-updated: 2026-12-24
+updated: 2026-12-25
 inputs:
   - spec.md
 ---
@@ -171,7 +171,7 @@ smart-parking/
 
 | Cấu hình | Execution Provider | Độ phân giải suy luận | Tốc độ mục tiêu | Ghi chú |
 | --- | --- | --- | --- | --- |
-| **CPU-only (Fallback)** | `OpenVINO` → `CPUExecutionProvider` | 416–640 px (FP32/INT8) | **1–2 FPS / camera** | Bỏ khung dư qua `drop-oldest`; tắt MJPEG khi không mở Live. |
+| **CPU-only (Fallback)** | `OpenVINO` → `CPUExecutionProvider` | 416–960 px (FP32/INT8) | **1–2 FPS / camera** | Bỏ khung dư qua `drop-oldest`; tắt MJPEG khi không mở Live. Theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md), thực đo `yolo11s@960` CPU trên `i5-12450H` đạt `2.41 FPS/cam`, ~`689 MB` RAM worker (2 luồng `1080p` + MJPEG). |
 | **GPU Laptop (RTX 3050 Ti)** | `CUDAExecutionProvider` | 640 px (FP16) | **≥ 5 FPS / camera** | Tận dụng VRAM 4 GB; giới hạn batch=1 để giữ RAM ổn định. |
 
 ### 5.3. Lộ trình tiến hóa không phá vỡ lõi
@@ -222,6 +222,7 @@ Các chi tiết lược đồ sẽ được khóa ở bước tiếp theo thành
 | `ADR-0003` | Máy trạng thái xác định theo vùng (Debounce & Grace Period) | Accepted | [0003-zone-state-machine-debounce-grace.md](adr/0003-zone-state-machine-debounce-grace.md) | `BR-03`, `BR-04`, `NFR-02`, `NFR-03` |
 | `ADR-0004` | Privacy-by-Design cho Snapshot (Che mờ trước ghi & TTL) | Accepted | [0004-privacy-by-design-snapshot-ttl.md](adr/0004-privacy-by-design-snapshot-ttl.md) | `BR-06`, `FR-04`, `NFR-07` |
 | `ADR-0005` | Hybrid Local Desktop App, Desktop Shell Seam & SQLite WAL | Accepted | [0005-hybrid-local-desktop-sqlite-wal.md](adr/0005-hybrid-local-desktop-sqlite-wal.md) | `FR-05`, `NFR-05`, `NFR-06`, `NFR-08` |
+| `ADR-0006` | Nâng cấp `yolo11s@960`, `cv2.INTER_AREA` & Tự suy diễn `input_size` | Accepted | [0006-yolo11s-960-inter-area.md](adr/0006-yolo11s-960-inter-area.md) | `BR-07`, `NFR-01`, `NFR-02`, `NFR-04`, `NFR-05`, `NFR-07` |
 
 ---
 

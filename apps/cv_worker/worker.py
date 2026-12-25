@@ -572,11 +572,13 @@ class CVWorkerApp:
 def _build_detector_from_env() -> ObjectDetector:
     model_raw = os.environ.get("APP_MODEL_PATH", "").strip()
     model_path = Path(model_raw) if model_raw else (REPO_ROOT / "models" / "yolo.onnx")
-    input_size_raw = os.environ.get("APP_WORKER_INPUT_SIZE", "640").strip()
-    try:
-        input_size = max(128, int(input_size_raw))
-    except ValueError:
-        input_size = 640
+    input_size_raw = os.environ.get("APP_WORKER_INPUT_SIZE", "").strip()
+    input_size: int | None = None
+    if input_size_raw:
+        try:
+            input_size = max(128, int(input_size_raw))
+        except ValueError:
+            input_size = None
 
     if model_path.is_file():
         return OnnxYoloDetector(model_path=model_path, input_size=input_size)

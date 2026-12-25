@@ -2,7 +2,7 @@
 id: DOC-INDEX
 status: draft
 owner: nvdung
-updated: 2026-12-24
+updated: 2026-12-25
 inputs:
   - spec.md
   - architecture.md
@@ -43,6 +43,7 @@ Trang này chỉ đóng vai trò điều hướng và quy ước quản trị th
 | [adr/0003-zone-state-machine-debounce-grace.md](adr/0003-zone-state-machine-debounce-grace.md) | `ADR-0003` | `accepted` | Quyết định máy trạng thái xác định theo vùng (debounce 5s/3s, grace period 5s, tách khỏi Tracker ID) | `../spec.md` |
 | [adr/0004-privacy-by-design-snapshot-ttl.md](adr/0004-privacy-by-design-snapshot-ttl.md) | `ADR-0004` | `accepted` | Quyết định Privacy-by-Design cho `Snapshot` (che mờ trong RAM trước khi ghi, TTL 7–30 ngày, FIFO 500 MB) | `../spec.md` |
 | [adr/0005-hybrid-local-desktop-sqlite-wal.md](adr/0005-hybrid-local-desktop-sqlite-wal.md) | `ADR-0005` | `accepted` | Quyết định Hybrid Local Desktop App, `Desktop Shell Seam`, SQLite WAL Single-Writer và 1 `cv_worker/` | `../spec.md` |
+| [adr/0006-yolo11s-960-inter-area.md](adr/0006-yolo11s-960-inter-area.md) | `ADR-0006` | `accepted` | Nâng cấp `yolo11s@960`, thu nhỏ `cv2.INTER_AREA` & tự suy diễn `input_size` từ ONNX (*partially supersedes* giới hạn `416–640 px` của `ADR-0002`) | `../spec.md`, `0002-onnx-cpu-first-inference.md` |
 | [contracts/schema.sql](contracts/schema.sql) | `—` | `draft` | Lược đồ SQLite 3.39+ `STRICT`: **8 bảng**, **2 VIEW**, **11 index** (3 partial unique + 8 physical), seed mặc định | `spec.md`, `architecture.md`, `adr/` |
 | [contracts/cv-pipeline.schema.json](contracts/cv-pipeline.schema.json) | `—` | `draft` | JSON Schema Draft 2020-12: **28 `$defs`**, **3 thông điệp đỉnh** cho kênh JSON `/__internal/worker/*` | `schema.sql`, `architecture.md` |
 | [contracts/openapi.yaml](contracts/openapi.yaml) | `—` | `draft` | OpenAPI `3.1.0`: **23 paths**, **31 operations**, **50 schemas**, **4 `securitySchemes`** (tái sử dụng `$ref` từ JSON Schema) | `cv-pipeline.schema.json`, `schema.sql` |
@@ -55,7 +56,7 @@ Mọi lập trình viên và coding agent phải đọc theo đúng trình tự 
 
 1. **[spec.md](spec.md):** nắm rõ bài toán, phạm vi MVP, luật nghiệp vụ (`BR`), chức năng (`FR`) và chỉ số phi chức năng (`NFR`).
 2. **[architecture.md](architecture.md):** nắm các khối chức năng, luật phụ thuộc một chiều, hợp đồng `Desktop Shell Seam`, kiểm soát STRIDE và 5 Architecture Fitness Functions.
-3. **[adr/0001](adr/0001-yolo-ground-contact-detection.md)–[0005](adr/0005-hybrid-local-desktop-sqlite-wal.md):** đọc các ADR liên quan tới module sắp triển khai để giữ đúng lý do kỹ thuật và các đánh đổi đã chấp nhận.
+3. **[adr/0001](adr/0001-yolo-ground-contact-detection.md)–[0006](adr/0006-yolo11s-960-inter-area.md):** đọc các ADR liên quan tới module sắp triển khai để giữ đúng lý do kỹ thuật và các đánh đổi đã chấp nhận.
 4. **Hợp đồng máy kiểm chứng được:** đọc tuần tự [contracts/schema.sql](contracts/schema.sql) → [contracts/cv-pipeline.schema.json](contracts/cv-pipeline.schema.json) → [contracts/openapi.yaml](contracts/openapi.yaml).
 5. **Mã nguồn & kiểm thử:** đọc [construction-plan.md](construction-plan.md) để bám đúng thứ tự lát cắt dọc (`Vertical Slices`) và *Definition of Done*, sau đó chỉ bắt đầu cài đặt code khi nắm đủ bước 1–4, tuân thủ 100% tên trường, enum, mã lỗi và ràng buộc bảo mật.
 

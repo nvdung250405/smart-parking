@@ -21,10 +21,10 @@ Toàn bộ bộ kiểm thử `pytest` trong `tests/` được tổ chức thành
 
 | Nhóm | Vị trí | Phạm vi chính | Số test | Lệnh chạy nhanh |
 | --- | --- | --- | :---: | --- |
-| **Unit** | `tests/unit/` | Scaffold gói, hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`), hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `42` | `.\.venv\Scripts\python.exe -m pytest -q tests/unit` |
+| **Unit** | `tests/unit/` | Scaffold gói, hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`), hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `44` | `.\.venv\Scripts\python.exe -m pytest -q tests/unit` |
 | **Contract** | `tests/contract/` | SQLite WAL `schema.sql` (`BR-05`, soft/hard delete), OpenAPI `3.1.0` & JSON Schema cho CRUD Camera/Zone, Monitoring/Settings, Worker Bridge, SSE/MJPEG, Violations/Privacy (`410 Gone`) và phục vụ SPA tĩnh | `31` | `.\.venv\Scripts\python.exe -m pytest -q tests/contract` |
-| **Security** | `tests/security/` | Middleware bảo mật cục bộ (`Host` allowlist chống DNS Rebinding cả `GET`, cookie `sp_session` + `Origin`, 4 security headers, token 1 lần, mask log) và chế độ LAN chỉ đọc `FR-05` + `X-API-Key` | `11` | `.\.venv\Scripts\python.exe -m pytest -q tests/security` |
-| **Integration** | `tests/integration/` | Vòng đời `apps/desktop/launcher.py`, Heartbeat Watchdog & Worker-Kill fault safety (`CAMERA_OFFLINE`), ingestion `drop-oldest`/EOF loop + HTTP reporter, pipeline `cv_worker → backend → SQLite`, và smoke test `soak_test.py` | `22` | `.\.venv\Scripts\python.exe -m pytest -q tests/integration` |
+| **Security** | `tests/security/` | Middleware bảo mật cục bộ (`Host` allowlist chống DNS Rebinding cả `GET`, cookie `sp_session` + `Origin`, 4 security headers, token 1 lần, mask log) và chế độ LAN chỉ đọc `FR-05` + `X-API-Key` | `12` | `.\.venv\Scripts\python.exe -m pytest -q tests/security` |
+| **Integration** | `tests/integration/` | Vòng đời `apps/desktop/launcher.py`, Heartbeat Watchdog & Worker-Kill fault safety (`CAMERA_OFFLINE`), ingestion `drop-oldest`/EOF loop + HTTP reporter, pipeline `cv_worker → backend → SQLite`, và smoke test `soak_test.py` | `23` | `.\.venv\Scripts\python.exe -m pytest -q tests/integration` |
 | **Frontend (UI)** | `apps/frontend/src/**/__tests__/` | `Vitest` + Testing Library cho 4 màn hình SPA, chuyển đổi tọa độ chuẩn hóa ↔ pixel, tách biệt `UNKNOWN`/`EMPTY`, `410 Gone`, cleanup `EventSource`/MJPEG/polling và validate số nguyên | `23` | `cd apps/frontend; npm run typecheck; npm run lint; npm run test; npm run build` |
 
 ---
@@ -50,7 +50,7 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 
 - **Entry Criteria (Điều kiện vào Stage):**
   - Khóa bản dựng theo 1 commit SHA cụ thể trên `main` (*code freeze* cho mỗi chu kỳ test).
-  - `run_all.py --strict-tools` (`106 passed, 0 skipped`) và Frontend CI (`typecheck`, `lint`, `test` 23 passed, `build` tạo `apps/frontend/dist/`) đều đạt exit code `0`.
+  - `run_all.py --strict-tools` (`110 passed, 0 skipped`) và Frontend CI (`typecheck`, `lint`, `test` 23 passed, `build` tạo `apps/frontend/dist/`) đều đạt exit code `0`.
   - Ghi biên bản cấu hình máy thử cố định (CPU, RAM, GPU, phiên bản Windows, cắm sạc nguồn điện, tắt tác vụ nặng nền trước khi đo `ST-10`).
 - **Phân loại mức độ lỗi (Defect Severity):**
   - **`Sev-1 (Blocker)`:** crash tiến trình, lộ mật khẩu RTSP/token, camera `OFFLINE` báo `EMPTY`, ảnh vi phạm chưa che mờ, mất dữ liệu `violations` khi xóa mềm camera/vùng.
@@ -122,15 +122,22 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 
 ## 7. Acceptance Report Template (`NFR-01`–`NFR-08`)
 
-> Điền kết quả sau khi thực thi xong các kịch bản `ST-01`–`ST-12` và checklist Mục 4–5. Tuyệt đối **không** điền số liệu ước lượng hoặc giả lập.
+> Kết quả đo thực tế trên bản dựng sau bản vá `INTER_AREA` + `yolo11s@960` ([ADR-0006](adr/0006-yolo11s-960-inter-area.md)). Tuyệt đối **không** làm tròn thành `PASS` đối với các mục chưa đạt đủ điều kiện hoặc còn chờ kiểm tra thủ công bởi con người ở Mục 5.
+
+**Biên bản cấu hình máy thử cố định:**
+- **CPU:** `12th Gen Intel(R) Core(TM) i5-12450H` (`8` nhân / `12` luồng)
+- **RAM:** `15.63 GB`
+- **Hệ điều hành:** `Microsoft Windows 11 IoT Enterprise LTSC` (`10.0.26100 Build 26100`)
+- **Execution Provider thực đo:** `CPUExecutionProvider` (CPU-only; GPU `NVIDIA GeForce RTX 3050 Ti Laptop GPU` có trên máy nhưng chưa đo CUDA)
+- **Mô hình & Tiền xử lý:** `models/yolo.onnx` = `yolo11s@960` (`36.49 MB`, FP32 static `[1,3,960,960] -> [1,84,18900]`, `cv2.INTER_AREA` khi thu nhỏ, `conf_threshold = 0.25`)
 
 | ID | Chỉ số mục tiêu (`spec.md` Mục 7) | Kết quả đo thực tế | Trạng thái | Ghi chú / Bằng chứng |
-| --- | --- | :---: | :---: | --- |
-| `NFR-01` | `day_shadow`: `F1 ≥ 88%` (MT `≥ 92%`), `Precision(EMPTY) ≥ 90%` (MT `≥ 94%`); `night_wet`: `F1 ≥ 78%` (MT `≥ 85%`) | — | `PENDING_STAGE_TEST` | Đính kèm báo cáo JSON từ `ST-11` (`training/eval_nfr.py`) |
-| `NFR-02` | Vi phạm vùng cấm: `Precision ≥ 75%`, `Recall ≥ 80%` (MT `≥ 85%`), sai số thời lượng `≤ ±10s` (MT `≤ ±5s`) | — | `PENDING_STAGE_TEST` | Đính kèm báo cáo JSON từ `ST-12` (`training/eval_nfr.py`) |
-| `NFR-03` | Độ trễ cập nhật `Live Monitor` / `FR-05` sau debounce: P95 `≤ 5s` | — | `PENDING_STAGE_TEST` | Đính kèm kết quả SSE latency từ `ST-03`, `ST-10` |
-| `NFR-04` | CPU-only `1–2 FPS/cam`, GPU `≥ 5 FPS/cam`; API cục bộ P95 `≤ 300 ms` (2 cam) | — | `PENDING_STAGE_TEST` | Đính kèm thông tin phần cứng & JSON từ `ST-10` |
-| `NFR-05` | Chạy liên tục `≥ 30` phút: RAM tăng ròng `< 10%` (cả worker & backend), `0` crash, tự khôi phục RTSP `≤ 15s` | — | `PENDING_STAGE_TEST` | Đính kèm log từ `ST-06`, `ST-07`, `ST-10` (`soak_report.json`) |
-| `NFR-06` | Bind mặc định `127.0.0.1`; 100% thao tác ghi bảo vệ bằng phiên cục bộ; allowlist `Host` & mask `source_uri` | — | `PENDING_STAGE_TEST` | Đính kèm kết quả từ `ST-08`, `ST-09` |
-| `NFR-07` | 100% `Snapshot` che mờ trước khi ghi; `0` video gốc lưu tích lũy; xóa TTL `7–30` ngày + FIFO 500 MB | — | `PENDING_STAGE_TEST` | Đính kèm biên bản soi trực quan Mục 5 & `ST-04`, `ST-05` |
-| `NFR-08` | 100% ngưỡng (`T`, debounce, TTL, vùng) cấu hình qua UI/API; có log đổi trạng thái & lỗi luồng | — | `PENDING_STAGE_TEST` | Đính kèm kết quả từ `ST-02`, `ST-07` & kiểm tra `data/logs/` |
+| --- | --- | --- | :---: | --- |
+| `NFR-01` | `day_shadow`: `F1 ≥ 88%` (MT `≥ 92%`), `Precision(EMPTY) ≥ 90%` (MT `≥ 94%`); `night_wet`: `F1 ≥ 78%` (MT `≥ 85%`) | `eval_nfr.py` mặc định (`strip=0.10, conf=0.25`): `day_rainy F1=0.8368 / P(EMP)=0.6986`, `day_shadow F1=0.8170 / P(EMP)=0.6420`, `night_wet F1=0.6786 / P(EMP)=0.6004`. Đối chứng `strip=0.50, conf=0.25`: `day_rainy F1=0.9475`, `day_shadow F1=0.9103`, `night_wet_lit F1=0.8921`. Invariance `1080p vs 720p = 50/50 (100%)`, cả 3 mức `48/50 (96%)`. | `PARTIAL (dataset_limit)` | `st11-eval-yolo11s960-area.md`, `st11-diag.md`, `bench-abc.md` (nguyên nhân lệch: hộp vuông `camera*.csv` ôm nóc xe khác `strip=0.10` mặt đất + 8 ảnh tối đen `<20` ngoài phạm vi). |
+| `NFR-02` | Vi phạm vùng cấm: `Precision ≥ 75%`, `Recall ≥ 80%` (MT `≥ 85%`), sai số thời lượng `≤ ±10s` (MT `≤ ±5s`) | `suceava_seq01 #2/#4` (human-validated): `yolo11n@640` đạt `F1=1.0000, MAE=2.0s, Max=3.0s` (PASS Target); `yolo11s@960` đạt `F1=1.0000` (`TP=2, FP=0, FN=0`), `MAE=72.0s` do GT bỏ sót xe van trắng đỗ đầu xa `#4` (đã xác minh ảnh `t=220s`). `baia_mare_seq01` (nhãn máy): `yolo11s@960` `P=0.8182, R=0.8182, F1=0.8182` (`zone_0` khớp `6/6` trong `0–2s`). `targu_mures_seq02` (`0..600s`): `0` FP. | `PARTIAL_PASS` | `st12-suceava-eval.md`, `bench-abc.md`, `suceava_seq01_t220_zone4_check.jpg`. Ghi chú: `ST-04` live browser UI còn chờ người dùng bấm thử. |
+| `NFR-03` | Độ trễ cập nhật `Live Monitor` / `FR-05` sau debounce: P95 `≤ 5s` | `sse_p95_sec = 1.182 s ≤ 5.0 s` (`3,478` sự kiện SSE trong `ST-10` 30 phút trên 2 luồng `1080p` thật). | `PASS (backend/SSE)` | `st10-soak-30m-yolo11s960/soak_report.json`. Ghi chú: `ST-03` live browser UI còn chờ người dùng kiểm tra trực quan. |
+| `NFR-04` | CPU-only `1–2 FPS/cam`, GPU `≥ 5 FPS/cam`; API cục bộ P95 `≤ 300 ms` (2 cam) | CPU-only (2 luồng `1080p` + MJPEG `8,649` frames): `avg_fps_per_camera = 2.409 FPS` (`min 2.039`, `max 2.503`), `api_p95_ms = 15.675 ms ≤ 300 ms`. GPU `CUDA ≥ 5 FPS`: `PENDING (chưa đo GPU)`. | `PASS (CPU-only)` | `st10-soak-30m-yolo11s960/soak_report.json` & `soak_samples.csv` trên `i5-12450H` (`CPUExecutionProvider`). |
+| `NFR-05` | Chạy liên tục `≥ 30` phút: RAM tăng ròng `< 10%` (cả worker & backend), `0` crash, tự khôi phục RTSP `≤ 15s` | `ST-10` (`1800s`, 2 video `1080p` thật): `0` crash, 1 PID (`10000`) qua ~6 vòng `EOF_LOOP_RESET`; `worker_rss_mb`: `697.73 → 688.797 MB` (`-1.28%`, `max 714.551 MB`; tốc độ tăng chậm dần Q1→Q4 về `+0.20 MB` ở đoạn `1382→1800s`); `backend_rss_mb`: `58.547 → 60.398 MB` (`+3.162%`); `max_wal_size_mb = 0.008 MB`. `ST-06` failover `0.828s ≤ 10s`; `ST-07` reverify phục hồi RTSP `8.641s / 4.078s ≤ 15s`. | `PASS` | `st10-soak-30m-yolo11s960/soak_report.json`, `stage-a-report.md` (`ST-06`), `reverify-results.json` (`ST-07`). |
+| `NFR-06` | Bind mặc định `127.0.0.1`; 100% thao tác ghi bảo vệ bằng phiên cục bộ; allowlist `Host` & mask `source_uri` | `ST-08` (reverify) & `ST-09`: `Host` lạ `403`, thiếu cookie/sai `Origin` `401`/`403`, replay `/__launch` `401`, sai `X-Worker-Token` `401`, LAN `FR-05` `X-API-Key` `200`/`401`/`403`, đủ 4 security headers, `0` lộ mật khẩu RTSP trên API/log. | `PASS` | `stage-a-report.md` (`ST-09`), `reverify-results.json` (`ST-07`, `ST-08`). |
+| `NFR-07` | 100% `Snapshot` che mờ trước khi ghi; `0` video gốc lưu tích lũy; xóa TTL `7–30` ngày + FIFO 500 MB | `ST-05`: trả `410` đúng mã `SNAPSHOT_EXPIRED_TTL` & `SNAPSHOT_EVICTED_QUOTA` và xóa sạch tệp đĩa. `privacy.py` kiểm chứng ảnh `suceava_seq01` (ngày, `267 KB`) & `suceava_seq02` (đêm, `yolo11s@960`, `255.2 KB`, `12` xe được che mờ, `≤ 512 KB`, `anonymized = true`). | `PASS (automated + preview; chờ duyệt Mục 5)` | `stage-a-report.md` (`ST-05`), `data/reports/nfr07-preview/`. Chờ người dùng tích Mục 5 sau khi soi 100% ảnh `Snapshot` thực. |
+| `NFR-08` | 100% ngưỡng (`T`, debounce, TTL, vùng) cấu hình qua UI/API; có log đổi trạng thái & lỗi luồng | `ST-02`/`ST-07`: xác nhận cấu hình động vùng/ngưỡng, xóa mềm giữ nguyên lịch sử `violations` (`zone_label_snapshot`), có log `CONNECTIVITY_CHANGE`/`WORKER_RESTART` và xoay vòng `RotatingFileHandler`. | `PASS` | `stage-a-report.md` (`ST-02`, `ST-06`), `reverify-results.json` (`ST-07`). |

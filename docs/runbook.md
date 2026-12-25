@@ -66,6 +66,7 @@ $env:APP_MODEL_PATH = "D:\path\to\yolo.onnx"
 - Launcher (`apps/desktop/launcher.py`) tự chọn cổng trống trên `127.0.0.1`, sinh `APP_LAUNCH_TOKEN` / `APP_SHUTDOWN_TOKEN`, poll `GET /api/health/ready` và mở cửa sổ `Browser App-Mode Shell`.
 - Khi không khai báo `APP_MODEL_PATH`, `apps/cv_worker/worker.py` tự tìm `models/yolo.onnx`. Nếu tệp không tồn tại, worker rơi về `NullDetector` (CPU) kèm cảnh báo log.
 - Các biến môi trường `Desktop Shell Seam` chuẩn: `APP_HOST`, `APP_PORT`, `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_DB_PATH` (tùy chọn `APP_WORKER_INPUT_SIZE`, `APP_WORKER_SPAWN_ENABLED`).
+- `APP_WORKER_INPUT_SIZE` là biến **tùy chọn**: khi bỏ trống hoặc không đặt, `cv_worker/` tự suy diễn kích thước đầu vào hình vuông tĩnh từ tensor đầu vào của `models/yolo.onnx` (ví dụ tự nhận `960` với `yolo11s@960` theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md)); chỉ đặt khi cần ghi đè tường minh.
 
 ### 3.2. Tắt sạch (Graceful Shutdown)
 
