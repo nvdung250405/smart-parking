@@ -9,7 +9,7 @@ import type {
   ViolationResponse,
   ZoneListResponse,
 } from "../../../api/types";
-import { formatLocalTime } from "../../../lib/geometry";
+import { formatLocalTime } from "../../../lib/format";
 import { subscribeMonitoringEvents } from "../../../api/sse";
 import { CameraFeedCard } from "../CameraFeedCard";
 import { LiveMonitorPage } from "../LiveMonitorPage";
@@ -284,28 +284,66 @@ describe("LiveMonitorPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders UNKNOWN KPI strictly separate from EMPTY with symbol and label", async () => {
+  it("renders UNKNOWN KPI strictly separate from EMPTY with icon and label", async () => {
     render(<LiveMonitorPage onNavigate={vi.fn()} />);
 
     const kpiEmpty = await screen.findByTestId("kpi-empty");
     const kpiOccupied = screen.getByTestId("kpi-occupied");
     const kpiUnknown = screen.getByTestId("kpi-unknown");
 
-    expect(within(kpiEmpty).getByText("✓")).toBeInTheDocument();
-    expect(within(kpiEmpty).getByText("Trống")).toBeInTheDocument();
+    expect(kpiEmpty.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiEmpty).getAllByText("Trống")).toHaveLength(1);
     expect(within(kpiEmpty).getByText("1")).toBeInTheDocument();
 
-    expect(within(kpiOccupied).getByText("●")).toBeInTheDocument();
-    expect(within(kpiOccupied).getAllByText("Đã đỗ").length).toBeGreaterThanOrEqual(1);
+    expect(kpiOccupied.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiOccupied).getAllByText("Đã đỗ")).toHaveLength(1);
     expect(within(kpiOccupied).getByText("1")).toBeInTheDocument();
 
-    expect(within(kpiUnknown).getByText("?")).toBeInTheDocument();
-    expect(
-      within(kpiUnknown).getAllByText("Không xác định").length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(kpiUnknown.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiUnknown).getAllByText("Không xác định")).toHaveLength(1);
     expect(within(kpiUnknown).getByText("1")).toBeInTheDocument();
 
     expect(screen.getByTestId("noparking-overlay-np-1")).toBeInTheDocument();
+  });
+
+  it("deep-links to Zone Editor for the clicked camera and marks urgent alerts layout", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const { container } = render(<LiveMonitorPage onNavigate={onNavigate} />);
+
+    const cameraCard = await screen.findByTestId("camera-card-cam-1");
+    await user.click(
+      within(cameraCard).getByRole("button", { name: "Thiết kế vùng" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/zones?camera=cam-1");
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-urgent",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:01:00Z",
+          detected_at: "2026-12-24T10:01:15Z",
+          ended_at: null,
+          termination_reason: null,
+          duration_sec: 20,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(".live-monitor__content--has-alerts"),
+      ).not.toBeNull();
+    });
   });
 
   it("updates KPI, last_frame_at, and forces UNKNOWN on SSE events", async () => {

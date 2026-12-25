@@ -382,4 +382,34 @@ describe("ZoneEditorPage", () => {
     expect(screen.getByTestId("active-zone-polygon")).toBeInTheDocument();
     expect(closePolygonBtn).toBeDisabled();
   });
+
+  it("collapses coordinate precision table in details by default and auto-opens on polygon validation error", async () => {
+    const { container } = render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await screen.findByRole("button", { name: /A-01/ });
+
+    const details = container.querySelector("details.zone-form__details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+
+    const summary = screen.getByText("Tinh chỉnh tọa độ chính xác (bàn phím)");
+    expect(summary).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Lưu vùng" }));
+
+    const polygonError = await screen.findByText(/Đa giác cần tối thiểu 3 đỉnh\./);
+    expect(polygonError).toBeInTheDocument();
+    expect(details?.contains(polygonError)).toBe(false);
+    expect(details).toHaveAttribute("open");
+  });
+
+  it("preselects camera specified via initialCameraId deep-link prop", async () => {
+    render(<ZoneEditorPage initialCameraId="cam-2" onNavigate={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: /B-01/ })).toBeInTheDocument();
+    const cameraSelect = screen.getByLabelText(
+      "Camera đang chọn",
+    ) as HTMLSelectElement;
+    expect(cameraSelect.value).toBe("cam-2");
+  });
 });

@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AppShell, type AppRoute } from "./components/AppShell";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AppShell,
+  type AppNavigateTarget,
+  type AppRoute,
+} from "./components/AppShell";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LiveMonitorPage } from "./features/live-monitor/LiveMonitorPage";
 import { SystemHealthPage } from "./features/system-health/SystemHealthPage";
 import { ViolationsPage } from "./features/violations/ViolationsPage";
 import { ZoneEditorPage } from "./features/zone-editor/ZoneEditorPage";
+
+interface AppLocation {
+  route: AppRoute;
+  search: string;
+}
 
 const ROUTE_TITLES: Record<AppRoute, string> = {
   "/": "Giám sát trực tiếp — Smart Parking",
@@ -27,35 +36,59 @@ function normalizeRoute(pathname: string): AppRoute {
   }
 }
 
+function parseLocation(pathname: string, search: string): AppLocation {
+  return {
+    route: normalizeRoute(pathname),
+    search: search.startsWith("?") ? search : search ? `?${search}` : "",
+  };
+}
+
+function parseNavigateTarget(target: AppNavigateTarget): AppLocation {
+  const queryIndex = target.indexOf("?");
+  if (queryIndex === -1) {
+    return { route: normalizeRoute(target), search: "" };
+  }
+  return parseLocation(target.slice(0, queryIndex), target.slice(queryIndex));
+}
+
+function formatLocation(loc: AppLocation): string {
+  return `${loc.route}${loc.search}`;
+}
+
 export function App() {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    normalizeRoute(window.location.pathname),
+  const [location, setLocation] = useState<AppLocation>(() =>
+    parseLocation(window.location.pathname, window.location.search),
   );
   const [isRouteDirty, setIsRouteDirty] = useState(false);
-  const [pendingRoute, setPendingRoute] = useState<AppRoute | null>(null);
-  const routeRef = useRef<AppRoute>(route);
-  routeRef.current = route;
+  const [pendingLocation, setPendingLocation] = useState<AppLocation | null>(
+    null,
+  );
+  const locationRef = useRef<AppLocation>(location);
+  locationRef.current = location;
   const isRouteDirtyRef = useRef<boolean>(isRouteDirty);
   isRouteDirtyRef.current = isRouteDirty;
 
   useEffect(() => {
-    document.title = ROUTE_TITLES[route];
-  }, [route]);
+    document.title = ROUTE_TITLES[location.route];
+  }, [location.route]);
 
   useEffect(() => {
     const handlePopState = (): void => {
-      const targetRoute = normalizeRoute(window.location.pathname);
-      if (targetRoute === routeRef.current) {
+      const targetLoc = parseLocation(
+        window.location.pathname,
+        window.location.search,
+      );
+      if (formatLocation(targetLoc) === formatLocation(locationRef.current)) {
         return;
       }
       if (isRouteDirtyRef.current) {
-        window.history.pushState(null, "", routeRef.current);
-        setPendingRoute(targetRoute);
+        window.history.pushState(null, "", formatLocation(locationRef.current));
+        setPendingLocation(targetLoc);
         return;
       }
       setIsRouteDirty(false);
-      setPendingRoute(null);
-      setRoute(targetRoute);
+      setPendingLocation(null);
+      setLocation(targetLoc);
     };
     window.addEventListener("popstate", handlePopState);
     return () => {
@@ -77,37 +110,50 @@ export function App() {
     };
   }, [isRouteDirty]);
 
-  const performNavigate = useCallback((nextRoute: AppRoute) => {
+  const performNavigate = useCallback((nextLoc: AppLocation) => {
     setIsRouteDirty(false);
-    setPendingRoute(null);
-    if (window.location.pathname !== nextRoute) {
-      window.history.pushState(null, "", nextRoute);
+    setPendingLocation(null);
+    const nextHref = formatLocation(nextLoc);
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (currentHref !== nextHref) {
+      window.history.pushState(null, "", nextHref);
     }
-    setRoute(nextRoute);
+    setLocation(nextLoc);
   }, []);
 
   const handleNavigate = useCallback(
-    (nextRoute: AppRoute) => {
-      if (nextRoute === route) {
+    (target: AppNavigateTarget) => {
+      const nextLoc = parseNavigateTarget(target);
+      if (formatLocation(nextLoc) === formatLocation(location)) {
         return;
       }
       if (isRouteDirty) {
-        setPendingRoute(nextRoute);
+        setPendingLocation(nextLoc);
         return;
       }
-      performNavigate(nextRoute);
+      performNavigate(nextLoc);
     },
-    [route, isRouteDirty, performNavigate],
+    [location, isRouteDirty, performNavigate],
   );
 
+  const zoneCameraParam = useMemo(() => {
+    if (location.route !== "/zones" || !location.search) {
+      return null;
+    }
+    const params = new URLSearchParams(location.search);
+    const cam = params.get("camera")?.trim();
+    return cam || null;
+  }, [location.route, location.search]);
+
   let content = <LiveMonitorPage onNavigate={handleNavigate} />;
-  switch (route) {
+  switch (location.route) {
     case "/":
       content = <LiveMonitorPage onNavigate={handleNavigate} />;
       break;
     case "/zones":
       content = (
         <ZoneEditorPage
+          initialCameraId={zoneCameraParam}
           onNavigate={handleNavigate}
           onDirtyChange={setIsRouteDirty}
         />
@@ -127,13 +173,13 @@ export function App() {
   }
 
   return (
-    <AppShell currentRoute={route} onNavigate={handleNavigate}>
+    <AppShell currentRoute={location.route} onNavigate={handleNavigate}>
       <ErrorBoundary
-        resetKey={route}
+        resetKey={location.route}
         onNavigateHome={
-          route !== "/"
+          location.route !== "/"
             ? () => {
-                performNavigate("/");
+                performNavigate({ route: "/", search: "" });
               }
             : undefined
         }
@@ -142,18 +188,18 @@ export function App() {
       </ErrorBoundary>
 
       <ConfirmDialog
-        open={pendingRoute !== null}
+        open={pendingLocation !== null}
         title="Rời khỏi trang hiện tại?"
         message="Bạn có thay đổi chưa được lưu. Nếu rời khỏi trang, các thay đổi này sẽ bị hủy bỏ."
         confirmLabel="Rời trang"
         cancelLabel="Ở lại"
         danger
         onCancel={() => {
-          setPendingRoute(null);
+          setPendingLocation(null);
         }}
         onConfirm={() => {
-          if (pendingRoute !== null) {
-            performNavigate(pendingRoute);
+          if (pendingLocation !== null) {
+            performNavigate(pendingLocation);
           }
         }}
       />

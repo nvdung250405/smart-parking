@@ -142,6 +142,7 @@ describe("SystemHealthPage", () => {
   });
 
   it("displays CPU-only note and snapshot storage usage", async () => {
+    const user = userEvent.setup();
     mockDefaultApi();
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
@@ -153,6 +154,8 @@ describe("SystemHealthPage", () => {
     expect(screen.getByText("PID 4321")).toBeInTheDocument();
     expect(screen.getByText("RSS: 312.5 MB")).toBeInTheDocument();
     expect(screen.getByText("v3")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Nhật ký sự kiện/ }));
 
     const logsSection = screen.getByRole("region", {
       name: "Nhật ký hệ thống và camera",
@@ -216,6 +219,8 @@ describe("SystemHealthPage", () => {
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
     const ttlInput = await screen.findByLabelText(
       /Thời gian lưu ảnh bằng chứng/,
     );
@@ -258,6 +263,8 @@ describe("SystemHealthPage", () => {
     });
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
 
     const debounceInput = await screen.findByLabelText(
       /Debounce chuyển sang có xe/,
@@ -403,6 +410,27 @@ describe("SystemHealthPage", () => {
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
+    const enableBtn = await screen.findByRole("button", { name: "Bật lại" });
+    await user.click(enableBtn);
+
+    const busyBtn = await screen.findByRole("button", { name: "Đang bật…" });
+    expect(busyBtn).toBeDisabled();
+    expect(enablePatchCount).toBe(1);
+
+    resolveEnable(
+      jsonResponse({
+        ...disabledCam,
+        enabled: true,
+        connectivity: "ONLINE",
+      }),
+    );
+
+    expect(
+      await screen.findByText(/Đã kích hoạt lại camera/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
     const hintLinkedFields = [
       ["Debounce chuyển sang có xe (giây)", "setting-debounce-occupied-hint"],
       ["Debounce chuyển sang trống (giây)", "setting-debounce-empty-hint"],
@@ -427,25 +455,6 @@ describe("SystemHealthPage", () => {
       expect(input).toHaveAttribute("aria-describedby", hintId);
       expect(document.getElementById(hintId)).not.toBeNull();
     }
-
-    const enableBtn = await screen.findByRole("button", { name: "Bật lại" });
-    await user.click(enableBtn);
-
-    const busyBtn = await screen.findByRole("button", { name: "Đang bật…" });
-    expect(busyBtn).toBeDisabled();
-    expect(enablePatchCount).toBe(1);
-
-    resolveEnable(
-      jsonResponse({
-        ...disabledCam,
-        enabled: true,
-        connectivity: "ONLINE",
-      }),
-    );
-
-    expect(
-      await screen.findByText(/Đã kích hoạt lại camera/),
-    ).toBeInTheDocument();
   });
 
   it("reports dirty state to parent when adding a camera in CameraManager", async () => {
@@ -535,5 +544,65 @@ describe("SystemHealthPage", () => {
         within(cameraSection).queryByRole("form", { name: "Chỉnh sửa camera" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("preserves unsaved settings and dirty state across Radix Tabs switches and supports camera row zone deep-link", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onDirtyChange = vi.fn();
+    mockDefaultApi();
+
+    render(
+      <SystemHealthPage
+        onNavigate={onNavigate}
+        onDirtyChange={onDirtyChange}
+      />,
+    );
+
+    const cameraSection = await screen.findByRole("region", {
+      name: "Quản lý camera",
+    });
+    await user.click(
+      await within(cameraSection).findByRole("button", {
+        name: "Thiết kế vùng",
+      }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/zones?camera=cam-1");
+
+    const settingsTab = screen.getByRole("tab", { name: /Cấu hình hệ thống/ });
+    const overviewTab = screen.getByRole("tab", { name: /Tổng quan & Camera/ });
+    const logsTab = screen.getByRole("tab", { name: /Nhật ký sự kiện/ });
+
+    await user.click(settingsTab);
+    const ttlInput = (await screen.findByLabelText(
+      /Thời gian lưu ảnh bằng chứng/,
+    )) as HTMLInputElement;
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "21");
+
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+      expect(
+        within(settingsTab).getByLabelText("Có thay đổi chưa lưu"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(overviewTab);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(
+      within(settingsTab).getByLabelText("Có thay đổi chưa lưu"),
+    ).toBeInTheDocument();
+
+    await user.click(logsTab);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(settingsTab);
+    expect(
+      (
+        screen.getByLabelText(
+          /Thời gian lưu ảnh bằng chứng/,
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("21");
   });
 });

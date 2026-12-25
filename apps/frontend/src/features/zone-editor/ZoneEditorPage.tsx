@@ -1,3 +1,4 @@
+import { AlertTriangle, Check, CheckCircle2, Pause } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCameraZone,
@@ -19,7 +20,7 @@ import {
   type ZoneType,
   type ZoneUpdateRequest,
 } from "../../api/types";
-import type { AppRoute } from "../../components/AppShell";
+import type { AppNavigateTarget } from "../../components/AppShell";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
@@ -34,7 +35,8 @@ import { ZoneForm } from "./ZoneForm";
 import "./zone-editor.css";
 
 export interface ZoneEditorPageProps {
-  onNavigate: (route: AppRoute) => void;
+  initialCameraId?: string | null | undefined;
+  onNavigate: (target: AppNavigateTarget) => void;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
@@ -79,6 +81,7 @@ function buildDuplicateLabel(base: string): string {
 }
 
 export function ZoneEditorPage({
+  initialCameraId = null,
   onNavigate,
   onDirtyChange,
 }: ZoneEditorPageProps) {
@@ -118,6 +121,9 @@ export function ZoneEditorPage({
   const mutationAbortRef = useRef<AbortController | null>(null);
   const selectedCameraIdRef = useRef<string | null>(selectedCameraId);
   selectedCameraIdRef.current = selectedCameraId;
+  const initialCameraIdRef = useRef<string | null>(initialCameraId);
+  initialCameraIdRef.current = initialCameraId;
+  const appliedInitialCameraRef = useRef<string | null>(null);
 
   const revokeBlobUrl = useCallback(() => {
     if (activeBlobUrlRef.current) {
@@ -169,6 +175,15 @@ export function ZoneEditorPage({
         }
         setCameras(res.items);
         setSelectedCameraId((prev) => {
+          const preferredId = initialCameraIdRef.current;
+          if (
+            preferredId &&
+            appliedInitialCameraRef.current !== preferredId &&
+            res.items.some((c) => c.camera_id === preferredId)
+          ) {
+            appliedInitialCameraRef.current = preferredId;
+            return preferredId;
+          }
           if (prev && res.items.some((c) => c.camera_id === prev)) {
             return prev;
           }
@@ -192,6 +207,17 @@ export function ZoneEditorPage({
       controller.abort();
     };
   }, [cameraReloadToken]);
+
+  useEffect(() => {
+    if (
+      initialCameraId &&
+      appliedInitialCameraRef.current !== initialCameraId &&
+      cameras.some((c) => c.camera_id === initialCameraId)
+    ) {
+      appliedInitialCameraRef.current = initialCameraId;
+      setSelectedCameraId(initialCameraId);
+    }
+  }, [initialCameraId, cameras]);
 
   useEffect(() => {
     if (!selectedCameraId) {
@@ -728,7 +754,11 @@ export function ZoneEditorPage({
                 selectedCamera.enabled ? (
                   <ConnectivityBadge connectivity={selectedCamera.connectivity} />
                 ) : (
-                  <StatusBadge tone="unknown" symbol="❚❚" label="Tạm tắt" />
+                  <StatusBadge
+                    tone="unknown"
+                    icon={<Pause size={14} aria-hidden="true" />}
+                    label="Tạm tắt"
+                  />
                 )
               ) : null}
             </div>
@@ -745,13 +775,15 @@ export function ZoneEditorPage({
 
           {notice ? (
             <div className="alert-banner alert-banner--success" role="status">
-              ✓ {notice}
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>{notice}</span>
             </div>
           ) : null}
 
           {zonesError ? (
             <div className="alert-banner alert-banner--error" role="alert">
-              ! {zonesError}
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>{zonesError}</span>
             </div>
           ) : null}
 
@@ -853,13 +885,13 @@ export function ZoneEditorPage({
                             {zone.zone_type === "NO_PARKING" ? (
                               <StatusBadge
                                 tone="violation"
-                                symbol="!"
+                                icon={<AlertTriangle size={14} aria-hidden="true" />}
                                 label="NO_PARKING"
                               />
                             ) : (
                               <StatusBadge
                                 tone="empty"
-                                symbol="✓"
+                                icon={<Check size={14} aria-hidden="true" />}
                                 label="PARKING_SLOT"
                               />
                             )}

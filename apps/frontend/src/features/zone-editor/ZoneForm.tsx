@@ -1,3 +1,14 @@
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ChevronRight,
+  Copy,
+  Plus,
+  X,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type {
   NormalizedPoint,
@@ -73,6 +84,7 @@ export function ZoneForm({
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [wholeMoveStep, setWholeMoveStep] = useState<number>(0.01);
+  const [coordsOpen, setCoordsOpen] = useState(false);
 
   const selectedZoneId = selectedZone?.zone_id ?? null;
 
@@ -116,7 +128,19 @@ export function ZoneForm({
   const mergedError = (field: string): string | undefined =>
     localErrors[field] ?? fieldErrors[field];
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const labelError = mergedError("label");
+  const thresholdError = mergedError("violation_threshold_sec");
+  const polygonError = mergedError("polygon");
+
+  useEffect(() => {
+    if (polygonError) {
+      setCoordsOpen(true);
+    }
+  }, [polygonError]);
+
+  const handleSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
     event.preventDefault();
     const nextErrors: Record<string, string> = {};
     const trimmedLabel = label.trim();
@@ -207,9 +231,6 @@ export function ZoneForm({
     ]);
   };
 
-  const labelError = mergedError("label");
-  const thresholdError = mergedError("violation_threshold_sec");
-  const polygonError = mergedError("polygon");
   const busy = saving || deleting;
 
   return (
@@ -229,7 +250,8 @@ export function ZoneForm({
 
         {submitError ? (
           <div className="alert-banner alert-banner--error" role="alert">
-            ! {submitError}
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>{submitError}</span>
           </div>
         ) : null}
 
@@ -313,217 +335,242 @@ export function ZoneForm({
         ) : null}
 
         <div className="zone-form__coords">
-          <div className="zone-form__coords-header">
-            <span className="field-label">
-              Tọa độ đỉnh chuẩn hóa [0..1] ({polygon.length} đỉnh)
-            </span>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={onAddVertex}
-              disabled={busy || createDisabled}
-            >
-              Thêm đỉnh
-            </button>
-          </div>
+          <details
+            className="zone-form__details"
+            open={coordsOpen}
+            onToggle={(event) => {
+              setCoordsOpen(event.currentTarget.open);
+            }}
+          >
+            <summary className="zone-form__details-summary">
+              <span className="zone-form__details-title">
+                <ChevronRight
+                  size={15}
+                  className="zone-form__details-chevron"
+                  aria-hidden="true"
+                />
+                <span>Tinh chỉnh tọa độ chính xác (bàn phím)</span>
+              </span>
+              <span className="zone-form__details-count mono">
+                {polygon.length} đỉnh
+              </span>
+            </summary>
 
-          {polygon.length >= 3 ? (
-            <div
-              className="zone-form__whole-move"
-              role="group"
-              aria-label="Di chuyển cả vùng"
-            >
-              <div className="zone-form__whole-move-header">
-                <span className="field-label">Di chuyển cả vùng</span>
-                <label className="zone-form__step-label">
-                  <span>Bước</span>
-                  <select
-                    aria-label="Bước dịch chuyển cả vùng"
-                    className="zone-form__step-select"
-                    value={String(wholeMoveStep)}
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value);
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        setWholeMoveStep(parsed);
-                      }
-                    }}
-                    disabled={busy}
-                  >
-                    {WHOLE_MOVE_STEPS.map((step) => (
-                      <option key={step} value={String(step)}>
-                        {step}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <div className="zone-form__nudge-group">
+            <div className="zone-form__details-body">
+              <div className="zone-form__coords-header">
+                <span className="field-hint">
+                  Tọa độ chuẩn hóa [0..1] ({polygon.length} đỉnh)
+                </span>
                 <button
                   type="button"
-                  className="zone-form__nudge-btn"
-                  aria-label="Dịch cả vùng sang trái"
-                  onClick={() => {
-                    onNudgeWholePolygon(-wholeMoveStep, 0);
-                  }}
-                  disabled={busy}
+                  className="btn btn--sm"
+                  onClick={onAddVertex}
+                  disabled={busy || createDisabled}
                 >
-                  ←
-                </button>
-                <button
-                  type="button"
-                  className="zone-form__nudge-btn"
-                  aria-label="Dịch cả vùng sang phải"
-                  onClick={() => {
-                    onNudgeWholePolygon(wholeMoveStep, 0);
-                  }}
-                  disabled={busy}
-                >
-                  →
-                </button>
-                <button
-                  type="button"
-                  className="zone-form__nudge-btn"
-                  aria-label="Dịch cả vùng lên trên"
-                  onClick={() => {
-                    onNudgeWholePolygon(0, -wholeMoveStep);
-                  }}
-                  disabled={busy}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  className="zone-form__nudge-btn"
-                  aria-label="Dịch cả vùng xuống dưới"
-                  onClick={() => {
-                    onNudgeWholePolygon(0, wholeMoveStep);
-                  }}
-                  disabled={busy}
-                >
-                  ↓
+                  <Plus size={14} aria-hidden="true" />
+                  <span>Thêm đỉnh</span>
                 </button>
               </div>
-            </div>
-          ) : null}
 
-          {polygon.length === 0 ? (
-            <p className="field-hint zone-form__empty-hint">
-              Chưa có đỉnh nào. Nhấp lên ảnh tham chiếu hoặc nhấn &quot;Thêm
-              đỉnh&quot;.
-            </p>
-          ) : (
-            <div className="data-table-wrap">
-              <table className="zone-form__coords-table">
-                <thead>
-                  <tr>
-                    <th scope="col">#</th>
-                    <th scope="col">x</th>
-                    <th scope="col">y</th>
-                    <th scope="col">Vi chỉnh</th>
-                    <th scope="col" aria-label="Xóa đỉnh" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {polygon.map((pt, index) => (
-                    <tr key={index}>
-                      <td className="mono">{index + 1}</td>
-                      <td>
-                        <input
-                          type="number"
-                          className="zone-form__coord-input"
-                          aria-label={`Đỉnh ${index + 1} tọa độ x`}
-                          min={0}
-                          max={1}
-                          step={0.005}
-                          value={pt[0]}
-                          onChange={(event) => {
-                            handleCoordInput(index, 0, event.target.value);
-                          }}
-                          disabled={busy}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          className="zone-form__coord-input"
-                          aria-label={`Đỉnh ${index + 1} tọa độ y`}
-                          min={0}
-                          max={1}
-                          step={0.005}
-                          value={pt[1]}
-                          onChange={(event) => {
-                            handleCoordInput(index, 1, event.target.value);
-                          }}
-                          disabled={busy}
-                        />
-                      </td>
-                      <td>
-                        <div className="zone-form__nudge-group">
-                          <button
-                            type="button"
-                            className="zone-form__nudge-btn"
-                            aria-label={`Dịch đỉnh ${index + 1} sang trái`}
-                            onClick={() => {
-                              handleNudge(index, -NUDGE_STEP, 0);
-                            }}
-                            disabled={busy}
-                          >
-                            ←
-                          </button>
-                          <button
-                            type="button"
-                            className="zone-form__nudge-btn"
-                            aria-label={`Dịch đỉnh ${index + 1} sang phải`}
-                            onClick={() => {
-                              handleNudge(index, NUDGE_STEP, 0);
-                            }}
-                            disabled={busy}
-                          >
-                            →
-                          </button>
-                          <button
-                            type="button"
-                            className="zone-form__nudge-btn"
-                            aria-label={`Dịch đỉnh ${index + 1} lên trên`}
-                            onClick={() => {
-                              handleNudge(index, 0, -NUDGE_STEP);
-                            }}
-                            disabled={busy}
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            className="zone-form__nudge-btn"
-                            aria-label={`Dịch đỉnh ${index + 1} xuống dưới`}
-                            onClick={() => {
-                              handleNudge(index, 0, NUDGE_STEP);
-                            }}
-                            disabled={busy}
-                          >
-                            ↓
-                          </button>
-                        </div>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="zone-form__nudge-btn"
-                          aria-label={`Xóa đỉnh ${index + 1}`}
-                          onClick={() => {
-                            onRemoveVertex(index);
-                          }}
-                          disabled={busy || polygon.length <= 3}
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {polygon.length >= 3 ? (
+                <div
+                  className="zone-form__whole-move"
+                  role="group"
+                  aria-label="Di chuyển cả vùng"
+                >
+                  <div className="zone-form__whole-move-header">
+                    <span className="field-label">Di chuyển cả vùng</span>
+                    <label className="zone-form__step-label">
+                      <span>Bước</span>
+                      <select
+                        aria-label="Bước dịch chuyển cả vùng"
+                        className="zone-form__step-select"
+                        value={String(wholeMoveStep)}
+                        onChange={(event) => {
+                          const parsed = Number(event.target.value);
+                          if (Number.isFinite(parsed) && parsed > 0) {
+                            setWholeMoveStep(parsed);
+                          }
+                        }}
+                        disabled={busy}
+                      >
+                        {WHOLE_MOVE_STEPS.map((step) => (
+                          <option key={step} value={String(step)}>
+                            {step}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="zone-form__nudge-group">
+                    <button
+                      type="button"
+                      className="zone-form__nudge-btn"
+                      aria-label="Dịch cả vùng sang trái"
+                      onClick={() => {
+                        onNudgeWholePolygon(-wholeMoveStep, 0);
+                      }}
+                      disabled={busy}
+                    >
+                      <ArrowLeft size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="zone-form__nudge-btn"
+                      aria-label="Dịch cả vùng sang phải"
+                      onClick={() => {
+                        onNudgeWholePolygon(wholeMoveStep, 0);
+                      }}
+                      disabled={busy}
+                    >
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="zone-form__nudge-btn"
+                      aria-label="Dịch cả vùng lên trên"
+                      onClick={() => {
+                        onNudgeWholePolygon(0, -wholeMoveStep);
+                      }}
+                      disabled={busy}
+                    >
+                      <ArrowUp size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="zone-form__nudge-btn"
+                      aria-label="Dịch cả vùng xuống dưới"
+                      onClick={() => {
+                        onNudgeWholePolygon(0, wholeMoveStep);
+                      }}
+                      disabled={busy}
+                    >
+                      <ArrowDown size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {polygon.length === 0 ? (
+                <p className="field-hint zone-form__empty-hint">
+                  Chưa có đỉnh nào. Nhấp lên ảnh tham chiếu hoặc nhấn &quot;Thêm
+                  đỉnh&quot;.
+                </p>
+              ) : (
+                <div className="data-table-wrap">
+                  <table className="zone-form__coords-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">x</th>
+                        <th scope="col">y</th>
+                        <th scope="col">Vi chỉnh</th>
+                        <th scope="col" aria-label="Xóa đỉnh" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {polygon.map((pt, index) => (
+                        <tr key={index}>
+                          <td className="mono">{index + 1}</td>
+                          <td>
+                            <input
+                              type="number"
+                              className="zone-form__coord-input"
+                              aria-label={`Đỉnh ${index + 1} tọa độ x`}
+                              min={0}
+                              max={1}
+                              step={0.005}
+                              value={pt[0]}
+                              onChange={(event) => {
+                                handleCoordInput(index, 0, event.target.value);
+                              }}
+                              disabled={busy}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              className="zone-form__coord-input"
+                              aria-label={`Đỉnh ${index + 1} tọa độ y`}
+                              min={0}
+                              max={1}
+                              step={0.005}
+                              value={pt[1]}
+                              onChange={(event) => {
+                                handleCoordInput(index, 1, event.target.value);
+                              }}
+                              disabled={busy}
+                            />
+                          </td>
+                          <td>
+                            <div className="zone-form__nudge-group">
+                              <button
+                                type="button"
+                                className="zone-form__nudge-btn"
+                                aria-label={`Dịch đỉnh ${index + 1} sang trái`}
+                                onClick={() => {
+                                  handleNudge(index, -NUDGE_STEP, 0);
+                                }}
+                                disabled={busy}
+                              >
+                                <ArrowLeft size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="zone-form__nudge-btn"
+                                aria-label={`Dịch đỉnh ${index + 1} sang phải`}
+                                onClick={() => {
+                                  handleNudge(index, NUDGE_STEP, 0);
+                                }}
+                                disabled={busy}
+                              >
+                                <ArrowRight size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="zone-form__nudge-btn"
+                                aria-label={`Dịch đỉnh ${index + 1} lên trên`}
+                                onClick={() => {
+                                  handleNudge(index, 0, -NUDGE_STEP);
+                                }}
+                                disabled={busy}
+                              >
+                                <ArrowUp size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="zone-form__nudge-btn"
+                                aria-label={`Dịch đỉnh ${index + 1} xuống dưới`}
+                                onClick={() => {
+                                  handleNudge(index, 0, NUDGE_STEP);
+                                }}
+                                disabled={busy}
+                              >
+                                <ArrowDown size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="zone-form__nudge-btn"
+                              aria-label={`Xóa đỉnh ${index + 1}`}
+                              onClick={() => {
+                                onRemoveVertex(index);
+                              }}
+                              disabled={busy || polygon.length <= 3}
+                            >
+                              <X size={13} aria-hidden="true" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
+          </details>
 
           <FieldError id="zone-polygon-error" message={polygonError} />
         </div>
@@ -550,7 +597,8 @@ export function ZoneForm({
                 onClick={onDuplicateZone}
                 disabled={busy || duplicateDisabled}
               >
-                Nhân bản vùng
+                <Copy size={14} aria-hidden="true" />
+                <span>Nhân bản vùng</span>
               </button>
             ) : null}
             <button

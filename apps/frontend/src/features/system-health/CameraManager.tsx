@@ -1,3 +1,4 @@
+import { Pentagon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   createCamera,
@@ -18,7 +19,7 @@ import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
 import { isAbortError } from "../../lib/errors";
-import { formatLocalTime } from "../../lib/geometry";
+import { formatLocalTime } from "../../lib/format";
 
 export interface CameraManagerProps {
   cameras: CameraResponse[];
@@ -28,6 +29,7 @@ export interface CameraManagerProps {
   onReload: () => void;
   onChanged: () => void;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
+  onEditZones?: ((cameraId: string) => void) | undefined;
 }
 
 interface CameraFormState {
@@ -118,6 +120,7 @@ export function CameraManager({
   onReload,
   onChanged,
   onDirtyChange,
+  onEditZones,
 }: CameraManagerProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCamera, setEditingCamera] = useState<CameraResponse | null>(
@@ -468,9 +471,8 @@ export function CameraManager({
 
       {actionBanner ? (
         <div
-          className={`alert-banner alert-banner--${actionBanner.tone}`}
+          className={`alert-banner alert-banner--${actionBanner.tone} alert-banner--spaced-bottom`}
           role={actionBanner.tone === "error" ? "alert" : "status"}
-          style={{ marginBottom: "var(--space-4)" }}
         >
           {actionBanner.message}
         </div>
@@ -723,6 +725,18 @@ export function CameraManager({
                     <td className="camera-error-cell">{lastError ?? "—"}</td>
                     <td>
                       <div className="camera-actions">
+                        {onEditZones ? (
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            onClick={() => {
+                              onEditZones(cam.camera_id);
+                            }}
+                          >
+                            <Pentagon size={13} aria-hidden="true" />
+                            <span>Thiết kế vùng</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn btn--sm"

@@ -18,6 +18,10 @@
   align-items: start;
 }
 
+.live-monitor__skeleton-body {
+  margin-top: var(--space-5);
+}
+
 .live-monitor__cameras {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
@@ -80,7 +84,7 @@
 
 .camera-card__title {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-lg);
   font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -89,6 +93,7 @@
 
 .camera-card__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -117,13 +122,13 @@
 
 .camera-card__placeholder-title {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-md);
   font-weight: 700;
 }
 
 .camera-card__placeholder-desc {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--text-on-dark-muted);
 }
 
@@ -133,7 +138,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -181,7 +186,7 @@
 
 .live-alerts__title {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-lg);
   font-weight: 700;
 }
 
@@ -214,13 +219,16 @@
 
 .live-alert-item__zone {
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   font-weight: 700;
   color: var(--status-violation-fg);
 }
 
 .live-alert-item__camera {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -230,7 +238,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--text-primary);
 }
 
@@ -243,11 +251,15 @@
 
 .live-alerts__empty {
   margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   padding: var(--space-4);
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
   text-align: center;
-  font-size: 0.875rem;
+  font-size: var(--text-base);
   color: var(--text-secondary);
   background-color: var(--bg-surface-muted);
 }
@@ -268,6 +280,10 @@
 @media (max-width: 1120px) {
   .live-monitor__content {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .live-monitor__content--has-alerts .live-alerts {
+    order: -1;
   }
 }
 

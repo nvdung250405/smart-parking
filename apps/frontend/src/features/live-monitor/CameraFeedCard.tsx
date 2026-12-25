@@ -1,3 +1,14 @@
+import {
+  Check,
+  CircleDot,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  Pause,
+  Pentagon,
+  Play,
+  RefreshCw,
+} from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { getCameraStreamUrl } from "../../api/client";
 import type {
@@ -6,11 +17,8 @@ import type {
   ZoneResponse,
 } from "../../api/types";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
-import {
-  computeContainedMediaRect,
-  formatLocalTime,
-  type Size2D,
-} from "../../lib/geometry";
+import { useContainedMediaRect } from "../../hooks/useContainedMediaRect";
+import { formatLocalTime } from "../../lib/format";
 import { PolygonOverlay } from "./PolygonOverlay";
 
 const EMPTY_ZONES: readonly ZoneResponse[] = [];
@@ -21,32 +29,32 @@ export interface CameraFeedCardProps {
   camera: CameraResponse;
   slots: readonly SlotStatusDetail[];
   noParkingZones?: readonly ZoneResponse[];
+  onEditZones?: ((cameraId: string) => void) | undefined;
 }
 
 export const CameraFeedCard = memo(function CameraFeedCard({
   camera,
   slots,
   noParkingZones = EMPTY_ZONES,
+  onEditZones,
 }: CameraFeedCardProps) {
   const [paused, setPaused] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
   const [streamError, setStreamError] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [autoRetryCount, setAutoRetryCount] = useState(0);
-  const [containerSize, setContainerSize] = useState<Size2D>({
-    width: 640,
-    height: 360,
-  });
-  const [naturalSize, setNaturalSize] = useState<Size2D>({
-    width: 0,
-    height: 0,
-  });
 
-  const frameRef = useRef<HTMLDivElement | null>(null);
+  const {
+    frameRef,
+    containerSize,
+    mediaRect,
+    updateNaturalSizeFromImage,
+  } = useContainedMediaRect();
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   const isOffline = !camera.enabled || camera.connectivity === "OFFLINE";
-  const streamActive = camera.enabled && camera.connectivity === "ONLINE" && !paused;
+  const streamActive =
+    camera.enabled && camera.connectivity === "ONLINE" && !paused;
   const streamActiveRef = useRef(streamActive);
   streamActiveRef.current = streamActive;
   const autoRetryExhausted = autoRetryCount >= MAX_AUTO_RETRIES;
@@ -84,44 +92,6 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   }, [streamActive, streamError, autoRetryCount]);
 
   useEffect(() => {
-    const frameEl = frameRef.current;
-    if (!frameEl) {
-      return;
-    }
-
-    const updateSize = (): void => {
-      const rect = frameEl.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setContainerSize({ width: rect.width, height: rect.height });
-      }
-    };
-
-    updateSize();
-
-    if (typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (!entry) {
-          return;
-        }
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setContainerSize({ width, height });
-        }
-      });
-      observer.observe(frameEl);
-      return () => {
-        observer.disconnect();
-      };
-    }
-
-    window.addEventListener("resize", updateSize);
-    return () => {
-      window.removeEventListener("resize", updateSize);
-    };
-  }, []);
-
-  useEffect(() => {
     const imgEl = imgRef.current;
     if (!streamActive || !imgEl) {
       if (imgEl) {
@@ -134,11 +104,6 @@ export const CameraFeedCard = memo(function CameraFeedCard({
       imgEl.removeAttribute("src");
     };
   }, [streamActive, baseStreamUrl]);
-
-  const mediaRect = useMemo(
-    () => computeContainedMediaRect(containerSize, naturalSize),
-    [containerSize, naturalSize],
-  );
 
   const counts = useMemo(() => {
     let empty = 0;
@@ -168,10 +133,26 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           {camera.enabled ? (
             <ConnectivityBadge connectivity={camera.connectivity} />
           ) : (
-            <StatusBadge tone="unknown" symbol="❚❚" label="Tạm tắt" />
+            <StatusBadge
+              tone="unknown"
+              icon={<Pause size={14} aria-hidden="true" />}
+              label="Tạm tắt"
+            />
           )}
         </div>
         <div className="camera-card__actions">
+          {onEditZones ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => {
+                onEditZones(camera.camera_id);
+              }}
+            >
+              <Pentagon size={14} aria-hidden="true" />
+              <span>Thiết kế vùng</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn--sm"
@@ -180,7 +161,12 @@ export const CameraFeedCard = memo(function CameraFeedCard({
               setShowLabels((prev) => !prev);
             }}
           >
-            {showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+            {showLabels ? (
+              <EyeOff size={14} aria-hidden="true" />
+            ) : (
+              <Eye size={14} aria-hidden="true" />
+            )}
+            <span>{showLabels ? "Ẩn nhãn" : "Hiện nhãn"}</span>
           </button>
           {camera.enabled && camera.connectivity === "ONLINE" ? (
             <button
@@ -191,7 +177,12 @@ export const CameraFeedCard = memo(function CameraFeedCard({
               }}
               aria-pressed={paused}
             >
-              {paused ? "Tiếp tục luồng" : "Tạm dừng luồng"}
+              {paused ? (
+                <Play size={14} aria-hidden="true" />
+              ) : (
+                <Pause size={14} aria-hidden="true" />
+              )}
+              <span>{paused ? "Tiếp tục luồng" : "Tạm dừng luồng"}</span>
             </button>
           ) : null}
         </div>
@@ -205,15 +196,9 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             src={streamUrl}
             alt={`Luồng camera trực tiếp ${camera.name}`}
             onLoad={(event) => {
-              const target = event.currentTarget;
               setStreamError(false);
               setAutoRetryCount(0);
-              if (target.naturalWidth > 0 && target.naturalHeight > 0) {
-                setNaturalSize({
-                  width: target.naturalWidth,
-                  height: target.naturalHeight,
-                });
-              }
+              updateNaturalSizeFromImage(event.currentTarget);
             }}
             onError={() => {
               if (!streamActive || !streamActiveRef.current) {
@@ -234,7 +219,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             <p className="camera-card__placeholder-desc">
               {isOffline
                 ? "Tất cả ô đỗ thuộc camera này được hiển thị ở trạng thái Không xác định (?)."
-                : "Nhấn \"Tiếp tục luồng\" để mở lại hình ảnh trực tiếp."}
+                : 'Nhấn "Tiếp tục luồng" để mở lại hình ảnh trực tiếp.'}
             </p>
           </div>
         )}
@@ -261,7 +246,8 @@ export const CameraFeedCard = memo(function CameraFeedCard({
                 setRetryAttempt((prev) => prev + 1);
               }}
             >
-              Thử kết nối lại
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>Thử kết nối lại</span>
             </button>
           </div>
         ) : null}
@@ -280,17 +266,17 @@ export const CameraFeedCard = memo(function CameraFeedCard({
         <div className="camera-card__counts">
           <StatusBadge
             tone="empty"
-            symbol="✓"
+            icon={<Check size={14} aria-hidden="true" />}
             label={`${counts.empty} Trống`}
           />
           <StatusBadge
             tone="occupied"
-            symbol="●"
+            icon={<CircleDot size={14} aria-hidden="true" />}
             label={`${counts.occupied} Đã đỗ`}
           />
           <StatusBadge
             tone="unknown"
-            symbol="?"
+            icon={<HelpCircle size={14} aria-hidden="true" />}
             label={`${counts.unknown} Không xác định`}
           />
         </div>

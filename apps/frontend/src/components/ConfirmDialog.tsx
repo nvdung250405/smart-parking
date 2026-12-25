@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef } from "react";
-import { useModalFocusTrap } from "../lib/focusTrap";
+import { useRef } from "react";
+import { Modal } from "./Modal";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -24,77 +24,37 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const titleId = useId();
-  const descId = useId();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  useModalFocusTrap(open, dialogRef, cancelBtnRef);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape" && !busy) {
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, busy, onCancel]);
-
-  if (!open) {
-    return null;
-  }
-
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) {
-          onCancel();
-        }
-      }}
+    <Modal
+      open={open}
+      variant="alertdialog"
+      busy={busy}
+      title={title}
+      description={message}
+      initialFocusRef={cancelBtnRef}
+      onClose={onCancel}
     >
-      <div
-        ref={dialogRef}
-        className="modal-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        tabIndex={-1}
-      >
-        <h2 id={titleId} className="modal-dialog__title">
-          {title}
-        </h2>
-        <p id={descId} style={{ margin: 0, color: "var(--text-secondary)" }}>
-          {message}
-        </p>
-        <div className="modal-dialog__actions">
-          <button
-            ref={cancelBtnRef}
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={onCancel}
-          >
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            className={`btn${danger ? " btn--danger" : " btn--primary"}`}
-            disabled={busy}
-            onClick={onConfirm}
-          >
-            {busy ? "Đang xử lý…" : confirmLabel}
-          </button>
-        </div>
+      <div className="modal-dialog__actions">
+        <button
+          ref={cancelBtnRef}
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={onCancel}
+        >
+          {cancelLabel}
+        </button>
+        <button
+          type="button"
+          className={`btn${danger ? " btn--danger" : " btn--primary"}`}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy ? "Đang xử lý…" : confirmLabel}
+        </button>
       </div>
-    </div>
+    </Modal>
   );
 }

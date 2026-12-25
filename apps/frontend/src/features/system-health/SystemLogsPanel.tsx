@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isApiError, listSystemLogs } from "../../api/client";
+import { ArrowRight, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { listSystemLogs } from "../../api/client";
 import type {
   CameraLogEventType,
   CameraResponse,
@@ -7,8 +8,8 @@ import type {
 } from "../../api/types";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
-import { isAbortError } from "../../lib/errors";
-import { formatLocalTime } from "../../lib/geometry";
+import { useCursorPagination } from "../../hooks/useCursorPagination";
+import { formatLocalTime } from "../../lib/format";
 
 export interface SystemLogsPanelProps {
   cameras: CameraResponse[];
@@ -33,17 +34,6 @@ const EVENT_TYPE_LABELS: Record<CameraLogEventType, string> = {
 export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
   const [cameraId, setCameraId] = useState("");
   const [eventType, setEventType] = useState<"" | CameraLogEventType>("");
-  const [items, setItems] = useState<CameraStatusLogItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-
-  const listAbortRef = useRef<AbortController | null>(null);
-  const moreAbortRef = useRef<AbortController | null>(null);
 
   const cameraNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -59,119 +49,46 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
     }
   }, [cameraId, cameras]);
 
-  useEffect(() => {
-    listAbortRef.current?.abort();
-    moreAbortRef.current?.abort();
-    setLoadingMore(false);
-    setLoadMoreError(null);
+  const fetchLogsPage = useCallback(
+    (cursor: string | undefined, signal: AbortSignal) => {
+      const query: {
+        cameraId?: string;
+        eventType?: CameraLogEventType;
+        limit: number;
+        cursor?: string;
+      } = { limit: LOG_PAGE_LIMIT };
+      if (cameraId) {
+        query.cameraId = cameraId;
+      }
+      if (eventType) {
+        query.eventType = eventType;
+      }
+      if (cursor) {
+        query.cursor = cursor;
+      }
+      return listSystemLogs(query, signal);
+    },
+    [cameraId, eventType],
+  );
 
-    const controller = new AbortController();
-    listAbortRef.current = controller;
+  const getLogKey = useCallback((entry: CameraStatusLogItem) => entry.log_id, []);
 
-    setLoading(true);
-    setErrorMessage(null);
-
-    const query: {
-      cameraId?: string;
-      eventType?: CameraLogEventType;
-      limit: number;
-    } = { limit: LOG_PAGE_LIMIT };
-    if (cameraId) {
-      query.cameraId = cameraId;
-    }
-    if (eventType) {
-      query.eventType = eventType;
-    }
-
-    void listSystemLogs(query, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setItems(response.items);
-        setNextCursor(response.pagination.next_cursor);
-        setHasMore(response.pagination.has_more);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) {
-          return;
-        }
-        setErrorMessage(
-          isApiError(error)
-            ? error.message
-            : "Không thể tải nhật ký hệ thống.",
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      controller.abort();
-      moreAbortRef.current?.abort();
-    };
-  }, [cameraId, eventType, reloadToken]);
-
-  const handleLoadMore = useCallback(() => {
-    if (!hasMore || !nextCursor || loadingMore) {
-      return;
-    }
-    moreAbortRef.current?.abort();
-    const controller = new AbortController();
-    moreAbortRef.current = controller;
-
-    setLoadingMore(true);
-    setLoadMoreError(null);
-
-    const query: {
-      cameraId?: string;
-      eventType?: CameraLogEventType;
-      limit: number;
-      cursor: string;
-    } = { limit: LOG_PAGE_LIMIT, cursor: nextCursor };
-    if (cameraId) {
-      query.cameraId = cameraId;
-    }
-    if (eventType) {
-      query.eventType = eventType;
-    }
-
-    void listSystemLogs(query, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setItems((prev) => {
-          const seen = new Set(prev.map((entry) => entry.log_id));
-          const merged = [...prev];
-          for (const entry of response.items) {
-            if (!seen.has(entry.log_id)) {
-              merged.push(entry);
-            }
-          }
-          return merged;
-        });
-        setNextCursor(response.pagination.next_cursor);
-        setHasMore(response.pagination.has_more);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) {
-          return;
-        }
-        setLoadMoreError(
-          isApiError(error)
-            ? error.message
-            : "Không thể tải thêm nhật ký hệ thống.",
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingMore(false);
-        }
-      });
-  }, [cameraId, eventType, hasMore, loadingMore, nextCursor]);
+  const {
+    items,
+    nextCursor,
+    hasMore,
+    loading,
+    loadingMore,
+    errorMessage,
+    loadMoreError,
+    loadMore,
+    reload,
+  } = useCursorPagination({
+    fetchPage: fetchLogsPage,
+    getItemKey: getLogKey,
+    fallbackErrorMessage: "Không thể tải nhật ký hệ thống.",
+    fallbackLoadMoreErrorMessage: "Không thể tải thêm nhật ký hệ thống.",
+  });
 
   return (
     <section className="card" aria-label="Nhật ký hệ thống và camera">
@@ -187,11 +104,10 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
           type="button"
           className="btn"
           disabled={loading}
-          onClick={() => {
-            setReloadToken((n) => n + 1);
-          }}
+          onClick={reload}
         >
-          Làm mới nhật ký
+          <RefreshCw size={15} aria-hidden="true" />
+          <span>Làm mới nhật ký</span>
         </button>
       </div>
 
@@ -267,9 +183,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
             <button
               type="button"
               className="btn btn--primary"
-              onClick={() => {
-                setReloadToken((n) => n + 1);
-              }}
+              onClick={reload}
             >
               Thử lại
             </button>
@@ -310,19 +224,13 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
                       <td>{EVENT_TYPE_LABELS[entry.event_type]}</td>
                       <td>
                         {entry.new_connectivity ? (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "var(--space-1)",
-                            }}
-                          >
+                          <span className="logs-transition">
                             {entry.previous_connectivity ? (
                               <>
                                 <ConnectivityBadge
                                   connectivity={entry.previous_connectivity}
                                 />
-                                <span aria-hidden="true">→</span>
+                                <ArrowRight size={14} aria-hidden="true" />
                               </>
                             ) : null}
                             <ConnectivityBadge
@@ -343,22 +251,23 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
 
           {loadMoreError ? (
             <div
-              className="alert-banner alert-banner--error"
+              className="alert-banner alert-banner--error alert-banner--spaced-top"
               role="alert"
-              style={{ marginTop: "var(--space-3)" }}
             >
               {loadMoreError}
             </div>
           ) : null}
 
           <div className="logs-pagination">
-            <span className="field-hint">Đang hiển thị {items.length} sự kiện</span>
+            <span className="field-hint">
+              Đang hiển thị {items.length} sự kiện
+            </span>
             {hasMore && nextCursor ? (
               <button
                 type="button"
                 className="btn"
                 disabled={loadingMore}
-                onClick={handleLoadMore}
+                onClick={loadMore}
               >
                 {loadingMore ? "Đang tải…" : "Tải thêm"}
               </button>

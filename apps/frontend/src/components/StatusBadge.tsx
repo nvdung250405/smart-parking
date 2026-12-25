@@ -1,3 +1,15 @@
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  CircleDot,
+  CircleOff,
+  Clock,
+  HelpCircle,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import type {
   CameraConnectivity,
   SlotStatus,
@@ -9,15 +21,15 @@ export type BadgeTone = "empty" | "occupied" | "unknown" | "violation" | "info";
 
 export interface StatusBadgeProps {
   tone: BadgeTone;
-  symbol: string;
+  icon: ReactNode;
   label: string;
 }
 
-export function StatusBadge({ tone, symbol, label }: StatusBadgeProps) {
+export function StatusBadge({ tone, icon, label }: StatusBadgeProps) {
   return (
     <span className={`badge badge--${tone}`}>
       <span className="badge__symbol" aria-hidden="true">
-        {symbol}
+        {icon}
       </span>
       <span>{label}</span>
     </span>
@@ -27,11 +39,29 @@ export function StatusBadge({ tone, symbol, label }: StatusBadgeProps) {
 export function SlotStatusBadge({ status }: { status: SlotStatus }) {
   switch (status) {
     case "EMPTY":
-      return <StatusBadge tone="empty" symbol="✓" label="Trống" />;
+      return (
+        <StatusBadge
+          tone="empty"
+          icon={<Check size={14} aria-hidden="true" />}
+          label="Trống"
+        />
+      );
     case "OCCUPIED":
-      return <StatusBadge tone="occupied" symbol="●" label="Đã đỗ" />;
+      return (
+        <StatusBadge
+          tone="occupied"
+          icon={<CircleDot size={14} aria-hidden="true" />}
+          label="Đã đỗ"
+        />
+      );
     case "UNKNOWN":
-      return <StatusBadge tone="unknown" symbol="?" label="Không xác định" />;
+      return (
+        <StatusBadge
+          tone="unknown"
+          icon={<HelpCircle size={14} aria-hidden="true" />}
+          label="Không xác định"
+        />
+      );
   }
 }
 
@@ -41,29 +71,77 @@ export function ConnectivityBadge({
   connectivity: CameraConnectivity;
 }) {
   if (connectivity === "ONLINE") {
-    return <StatusBadge tone="empty" symbol="●" label="ONLINE" />;
+    return (
+      <StatusBadge
+        tone="empty"
+        icon={<Wifi size={14} aria-hidden="true" />}
+        label="ONLINE"
+      />
+    );
   }
-  return <StatusBadge tone="occupied" symbol="×" label="OFFLINE" />;
+  return (
+    <StatusBadge
+      tone="occupied"
+      icon={<WifiOff size={14} aria-hidden="true" />}
+      label="OFFLINE"
+    />
+  );
 }
 
 export function ViolationStatusBadge({ status }: { status: ViolationStatus }) {
   switch (status) {
     case "OPEN":
-      return <StatusBadge tone="violation" symbol="!" label="Mở" />;
+      return (
+        <StatusBadge
+          tone="violation"
+          icon={<AlertTriangle size={14} aria-hidden="true" />}
+          label="Mở"
+        />
+      );
     case "ACKNOWLEDGED":
-      return <StatusBadge tone="info" symbol="◐" label="Đã xác nhận" />;
+      return (
+        <StatusBadge
+          tone="info"
+          icon={<Clock size={14} aria-hidden="true" />}
+          label="Đã xác nhận"
+        />
+      );
     case "RESOLVED":
-      return <StatusBadge tone="empty" symbol="✓" label="Đã đóng" />;
+      return (
+        <StatusBadge
+          tone="empty"
+          icon={<CheckCircle2 size={14} aria-hidden="true" />}
+          label="Đã đóng"
+        />
+      );
   }
 }
 
 export function WorkerStatusBadge({ status }: { status: WorkerStatus }) {
   switch (status) {
     case "READY":
-      return <StatusBadge tone="empty" symbol="●" label="READY" />;
+      return (
+        <StatusBadge
+          tone="empty"
+          icon={<CheckCircle2 size={14} aria-hidden="true" />}
+          label="READY"
+        />
+      );
     case "NO_CAMERAS":
-      return <StatusBadge tone="unknown" symbol="○" label="NO_CAMERAS" />;
+      return (
+        <StatusBadge
+          tone="unknown"
+          icon={<CircleOff size={14} aria-hidden="true" />}
+          label="NO_CAMERAS"
+        />
+      );
     case "DEGRADED":
-      return <StatusBadge tone="violation" symbol="!" label="DEGRADED" />;
+      return (
+        <StatusBadge
+          tone="violation"
+          icon={<AlertTriangle size={14} aria-hidden="true" />}
+          label="DEGRADED"
+        />
+      );
   }
 }

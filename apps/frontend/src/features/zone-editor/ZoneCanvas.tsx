@@ -1,7 +1,18 @@
 import {
+  AlertTriangle,
+  CheckSquare,
+  Eye,
+  EyeOff,
+  Hand,
+  Minus,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -11,13 +22,12 @@ import type {
   ZoneResponse,
   ZoneType,
 } from "../../api/types";
+import { useContainedMediaRect } from "../../hooks/useContainedMediaRect";
 import {
-  computeContainedMediaRect,
   normalizedToPixel,
   pixelToNormalized,
   polygonCentroid,
   translatePolygonClamped,
-  type Size2D,
 } from "../../lib/geometry";
 
 export type ZoneEditorMode = "draw" | "edit";
@@ -92,7 +102,6 @@ export function ZoneCanvas({
   onReloadSnapshot,
 }: ZoneCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const polygonDragRef = useRef<PolygonDragState | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
@@ -105,64 +114,26 @@ export function ZoneCanvas({
   const [panMode, setPanMode] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
-  const [containerSize, setContainerSize] = useState<Size2D>({
-    width: 640,
-    height: 360,
-  });
-  const [naturalSize, setNaturalSize] = useState<Size2D>({
-    width: 0,
-    height: 0,
-  });
+
+  const {
+    frameRef,
+    containerSize,
+    mediaRect,
+    resetNaturalSize,
+    updateNaturalSizeFromImage,
+  } = useContainedMediaRect();
 
   const activePanMode = zoom > MIN_ZOOM && panMode;
 
   useEffect(() => {
-    setNaturalSize({ width: 0, height: 0 });
-  }, [cameraId]);
+    resetNaturalSize();
+  }, [cameraId, resetNaturalSize]);
 
   useEffect(() => {
     if (blobUrl === null) {
-      setNaturalSize({ width: 0, height: 0 });
+      resetNaturalSize();
     }
-  }, [blobUrl]);
-
-  useEffect(() => {
-    const frameEl = frameRef.current;
-    if (!frameEl) {
-      return;
-    }
-
-    const updateSize = (): void => {
-      const rect = frameEl.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setContainerSize({ width: rect.width, height: rect.height });
-      }
-    };
-
-    updateSize();
-
-    if (typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (!entry) {
-          return;
-        }
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setContainerSize({ width, height });
-        }
-      });
-      observer.observe(frameEl);
-      return () => {
-        observer.disconnect();
-      };
-    }
-
-    window.addEventListener("resize", updateSize);
-    return () => {
-      window.removeEventListener("resize", updateSize);
-    };
-  }, []);
+  }, [blobUrl, resetNaturalSize]);
 
   const applyZoom = useCallback((nextValue: number) => {
     const clamped = clampZoom(nextValue);
@@ -204,11 +175,6 @@ export function ZoneCanvas({
       viewportEl.removeEventListener("wheel", handleWheel);
     };
   }, [applyZoom]);
-
-  const mediaRect = useMemo(
-    () => computeContainedMediaRect(containerSize, naturalSize),
-    [containerSize, naturalSize],
-  );
 
   const clientToNormalized = useCallback(
     (clientX: number, clientY: number): NormalizedPoint | null => {
@@ -516,7 +482,8 @@ export function ZoneCanvas({
             onClick={onUndoDraftPoint}
             disabled={draftPolygon.length === 0 || draftClosed || mode === "edit"}
           >
-            Hoàn tác đỉnh
+            <Undo2 size={14} aria-hidden="true" />
+            <span>Hoàn tác đỉnh</span>
           </button>
           <button
             type="button"
@@ -524,7 +491,8 @@ export function ZoneCanvas({
             onClick={onClearDraft}
             disabled={draftPolygon.length === 0 || mode === "edit"}
           >
-            Xóa nháp
+            <Trash2 size={14} aria-hidden="true" />
+            <span>Xóa nháp</span>
           </button>
           <button
             type="button"
@@ -537,7 +505,8 @@ export function ZoneCanvas({
               drawingDisabled
             }
           >
-            Đóng đa giác
+            <CheckSquare size={14} aria-hidden="true" />
+            <span>Đóng đa giác</span>
           </button>
         </div>
 
@@ -552,7 +521,7 @@ export function ZoneCanvas({
               }}
               disabled={zoom <= MIN_ZOOM}
             >
-              −
+              <Minus size={14} aria-hidden="true" />
             </button>
             <span className="zone-canvas__zoom-value" aria-live="polite">
               {Math.round(zoom * 100)}%
@@ -566,7 +535,7 @@ export function ZoneCanvas({
               }}
               disabled={zoom >= MAX_ZOOM}
             >
-              +
+              <Plus size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -589,7 +558,8 @@ export function ZoneCanvas({
                 setPanMode((prev) => !prev);
               }}
             >
-              Kéo ảnh
+              <Hand size={14} aria-hidden="true" />
+              <span>Kéo ảnh</span>
             </button>
           ) : null}
 
@@ -601,7 +571,12 @@ export function ZoneCanvas({
               setShowLabels((prev) => !prev);
             }}
           >
-            {showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+            {showLabels ? (
+              <EyeOff size={14} aria-hidden="true" />
+            ) : (
+              <Eye size={14} aria-hidden="true" />
+            )}
+            <span>{showLabels ? "Ẩn nhãn" : "Hiện nhãn"}</span>
           </button>
 
           <button
@@ -610,19 +585,24 @@ export function ZoneCanvas({
             onClick={onReloadSnapshot}
             disabled={snapshotLoading}
           >
-            {snapshotLoading ? "Đang tải ảnh…" : "Tải lại ảnh"}
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>{snapshotLoading ? "Đang tải ảnh…" : "Tải lại ảnh"}</span>
           </button>
         </div>
       </div>
 
       {snapshotOffline ? (
         <div className="alert-banner alert-banner--warning" role="status">
-          ! Camera đang ngoại tuyến hoặc chưa có khung hình (503). Đã khóa vẽ
-          vùng mới nhưng bạn vẫn có thể xem và chỉnh sửa các vùng hiện có.
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>
+            Camera đang ngoại tuyến hoặc chưa có khung hình (503). Đã khóa vẽ
+            vùng mới nhưng bạn vẫn có thể xem và chỉnh sửa các vùng hiện có.
+          </span>
         </div>
       ) : snapshotError ? (
         <div className="alert-banner alert-banner--error" role="alert">
-          ! {snapshotError}
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{snapshotError}</span>
         </div>
       ) : null}
 
@@ -646,13 +626,7 @@ export function ZoneCanvas({
               className="media-frame__img"
               draggable={false}
               onLoad={(event) => {
-                const target = event.currentTarget;
-                if (target.naturalWidth > 0 && target.naturalHeight > 0) {
-                  setNaturalSize({
-                    width: target.naturalWidth,
-                    height: target.naturalHeight,
-                  });
-                }
+                updateNaturalSizeFromImage(event.currentTarget);
               }}
             />
           ) : (

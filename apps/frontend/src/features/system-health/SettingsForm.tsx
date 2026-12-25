@@ -1,3 +1,4 @@
+import { AlertCircle } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   getSystemSettings,
@@ -13,7 +14,7 @@ import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
 import { isAbortError } from "../../lib/errors";
-import { formatLocalTime } from "../../lib/geometry";
+import { formatLocalTime } from "../../lib/format";
 
 export interface SettingsFormProps {
   onSaved?: ((settings: SystemSettingsResponse) => void) | undefined;
@@ -375,9 +376,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
         >
           {formError ? (
             <div
-              className="alert-banner alert-banner--error"
+              className="alert-banner alert-banner--error alert-banner--spaced-bottom"
               role="alert"
-              style={{ marginBottom: "var(--space-4)" }}
             >
               {formError}
             </div>
@@ -385,9 +385,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
 
           {successMessage ? (
             <div
-              className="alert-banner alert-banner--success"
+              className="alert-banner alert-banner--success alert-banner--spaced-bottom"
               role="status"
-              style={{ marginBottom: "var(--space-4)" }}
             >
               {successMessage}
             </div>
@@ -699,7 +698,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
               {isDirty ? (
                 <StatusBadge
                   tone="violation"
-                  symbol="●"
+                  icon={<AlertCircle size={14} aria-hidden="true" />}
                   label="Có thay đổi chưa lưu"
                 />
               ) : null}

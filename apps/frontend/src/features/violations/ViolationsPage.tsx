@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { isApiError, listCameras, listViolations } from "../../api/client";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { listCameras, listViolations } from "../../api/client";
 import type {
   CameraResponse,
   ViolationResponse,
@@ -7,12 +8,12 @@ import type {
 } from "../../api/types";
 import { StatePanel } from "../../components/StatePanel";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
-import { isAbortError } from "../../lib/errors";
+import { useCursorPagination } from "../../hooks/useCursorPagination";
 import {
   formatDuration,
   formatLocalTime,
   toUtcSecondIso,
-} from "../../lib/geometry";
+} from "../../lib/format";
 import {
   ViolationDetailModal,
   formatTerminationReason,
@@ -79,19 +80,8 @@ function buildViolationQuery(
 export function ViolationsPage() {
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
   const [filter, setFilter] = useState<ViolationsFilter>(INITIAL_FILTER);
-  const [items, setItems] = useState<ViolationResponse[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedViolation, setSelectedViolation] =
     useState<ViolationResponse | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-
-  const listAbortRef = useRef<AbortController | null>(null);
-  const moreAbortRef = useRef<AbortController | null>(null);
 
   const dateRangeInvalid =
     Boolean(filter.fromLocal) &&
@@ -114,115 +104,50 @@ export function ViolationsPage() {
     };
   }, []);
 
-  useEffect(() => {
-    listAbortRef.current?.abort();
-    moreAbortRef.current?.abort();
-    setLoadingMore(false);
-    setLoadMoreError(null);
+  const fetchViolationsPage = useCallback(
+    (cursor: string | undefined, signal: AbortSignal) =>
+      listViolations(buildViolationQuery(filter, cursor), signal),
+    [filter],
+  );
 
-    if (dateRangeInvalid) {
-      setLoading(false);
-      setErrorMessage(null);
-      return;
-    }
+  const getViolationKey = useCallback(
+    (item: ViolationResponse) => item.violation_id,
+    [],
+  );
 
-    const controller = new AbortController();
-    listAbortRef.current = controller;
+  const {
+    items,
+    setItems,
+    nextCursor,
+    hasMore,
+    loading,
+    loadingMore,
+    errorMessage,
+    loadMoreError,
+    loadMore,
+    reload,
+  } = useCursorPagination({
+    fetchPage: fetchViolationsPage,
+    getItemKey: getViolationKey,
+    enabled: !dateRangeInvalid,
+    fallbackErrorMessage: "Không thể tải danh sách vi phạm. Vui lòng thử lại.",
+    fallbackLoadMoreErrorMessage:
+      "Không thể tải thêm vi phạm. Vui lòng thử lại.",
+  });
 
-    setLoading(true);
-    setErrorMessage(null);
-
-    const query = buildViolationQuery(filter);
-
-    void listViolations(query, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setItems(response.items);
-        setNextCursor(response.pagination.next_cursor);
-        setHasMore(response.pagination.has_more);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) {
-          return;
-        }
-        setErrorMessage(
-          isApiError(error)
-            ? error.message
-            : "Không thể tải danh sách vi phạm. Vui lòng thử lại.",
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      controller.abort();
-      moreAbortRef.current?.abort();
-    };
-  }, [dateRangeInvalid, filter, reloadToken]);
-
-  const handleLoadMore = useCallback(() => {
-    if (!hasMore || !nextCursor || loadingMore) {
-      return;
-    }
-    moreAbortRef.current?.abort();
-    const controller = new AbortController();
-    moreAbortRef.current = controller;
-
-    setLoadingMore(true);
-    setLoadMoreError(null);
-
-    const query = buildViolationQuery(filter, nextCursor);
-
-    void listViolations(query, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setItems((prev) => {
-          const seen = new Set(prev.map((item) => item.violation_id));
-          const merged = [...prev];
-          for (const item of response.items) {
-            if (!seen.has(item.violation_id)) {
-              merged.push(item);
-            }
-          }
-          return merged;
-        });
-        setNextCursor(response.pagination.next_cursor);
-        setHasMore(response.pagination.has_more);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) {
-          return;
-        }
-        setLoadMoreError(
-          isApiError(error)
-            ? error.message
-            : "Không thể tải thêm vi phạm. Vui lòng thử lại.",
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingMore(false);
-        }
-      });
-  }, [filter, hasMore, loadingMore, nextCursor]);
-
-  const handleViolationUpdated = useCallback((updated: ViolationResponse) => {
-    setItems((prev) =>
-      prev.map((item) =>
-        item.violation_id === updated.violation_id ? updated : item,
-      ),
-    );
-    setSelectedViolation((prev) =>
-      prev && prev.violation_id === updated.violation_id ? updated : prev,
-    );
-  }, []);
+  const handleViolationUpdated = useCallback(
+    (updated: ViolationResponse) => {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.violation_id === updated.violation_id ? updated : item,
+        ),
+      );
+      setSelectedViolation((prev) =>
+        prev && prev.violation_id === updated.violation_id ? updated : prev,
+      );
+    },
+    [setItems],
+  );
 
   const handleResetFilters = (): void => {
     setFilter(INITIAL_FILTER);
@@ -241,12 +166,11 @@ export function ViolationsPage() {
         <button
           type="button"
           className="btn"
-          onClick={() => {
-            setReloadToken((n) => n + 1);
-          }}
+          onClick={reload}
           disabled={loading || dateRangeInvalid}
         >
-          Làm mới
+          <RefreshCw size={15} aria-hidden="true" />
+          <span>Làm mới</span>
         </button>
       </header>
 
@@ -420,9 +344,7 @@ export function ViolationsPage() {
             <button
               type="button"
               className="btn btn--primary"
-              onClick={() => {
-                setReloadToken((n) => n + 1);
-              }}
+              onClick={reload}
             >
               Thử lại
             </button>
@@ -508,9 +430,8 @@ export function ViolationsPage() {
 
           {loadMoreError ? (
             <div
-              className="alert-banner alert-banner--error"
+              className="alert-banner alert-banner--error alert-banner--spaced-top"
               role="alert"
-              style={{ marginTop: "var(--space-3)" }}
             >
               {loadMoreError}
             </div>
@@ -525,7 +446,7 @@ export function ViolationsPage() {
                 type="button"
                 className="btn"
                 disabled={loadingMore}
-                onClick={handleLoadMore}
+                onClick={loadMore}
               >
                 {loadingMore ? "Đang tải…" : "Tải thêm"}
               </button>
