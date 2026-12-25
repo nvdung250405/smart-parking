@@ -24,7 +24,8 @@ DEFAULT_SCHEMA_PATH = REPO_ROOT / "docs" / "contracts" / "schema.sql"
 DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "apps" / "frontend" / "dist"
 
 _LOOPBACK_HOST_BASES = ("127.0.0.1", "localhost", "[::1]")
-_WILDCARD_BIND_HOSTS = frozenset({"*", "0.0.0.0", "::", "[::]"})
+# Wildcard-host detection set used to reject/normalize wildcard bind hosts (not a socket bind).
+_WILDCARD_BIND_HOSTS = frozenset({"*", "0.0.0.0", "::", "[::]"})  # nosec B104
 
 
 def _has_explicit_port(host: str) -> bool:

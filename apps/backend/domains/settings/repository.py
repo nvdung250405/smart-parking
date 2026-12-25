@@ -46,8 +46,9 @@ class SettingsRepository:
 
     def get_settings(self) -> dict[str, Any]:
         with self._db.connection() as conn:
+            # _SELECT_COLUMNS is a module-level static column list constant.
             row = conn.execute(
-                f"SELECT {_SELECT_COLUMNS} FROM system_settings WHERE id = 1"
+                f"SELECT {_SELECT_COLUMNS} FROM system_settings WHERE id = 1"  # nosec B608
             ).fetchone()
         if row is None:
             raise RuntimeError("Required system_settings row (id=1) is missing.")
@@ -70,11 +71,12 @@ class SettingsRepository:
 
         with self._db.write_transaction() as conn:
             conn.execute(
-                f"UPDATE system_settings SET {', '.join(set_clauses)} WHERE id = 1",
+                f"UPDATE system_settings SET {', '.join(set_clauses)} WHERE id = 1",  # nosec B608
                 params,
             )
+            # _SELECT_COLUMNS is a module-level static column list constant.
             row = conn.execute(
-                f"SELECT {_SELECT_COLUMNS} FROM system_settings WHERE id = 1"
+                f"SELECT {_SELECT_COLUMNS} FROM system_settings WHERE id = 1"  # nosec B608
             ).fetchone()
         if row is None:
             raise RuntimeError("Required system_settings row (id=1) is missing.")

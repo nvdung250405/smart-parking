@@ -55,7 +55,7 @@ no_implicit_optional = true
 check_untyped_defs = true
 strict_equality = true
 explicit_package_bases = true
-exclude = '(^|[\\/])tests([\\/]|$)'
+exclude = '(^|[\\/])(tests|node_modules|dist|\.venv)([\\/]|$)'
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
