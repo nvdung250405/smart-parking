@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +22,12 @@ from .detector import ExecutionProviderName, NullDetector, ObjectDetector, OnnxY
 from .ingestion import CameraStreamReader, mask_rtsp_uri
 from .privacy import build_anonymized_snapshot_payload, encode_jpeg_bounded
 from .reporter import WorkerReporter
-from .spatial import validate_normalized_polygon
+from .spatial import (
+    NormalizedBBox,
+    compute_bottom_band_coverage,
+    filter_vehicle_detections,
+    validate_normalized_polygon,
+)
 from .state_engine import (
     CameraStateEngine,
     EngineSettings,
@@ -167,8 +172,10 @@ def _step_result_to_events(
     *,
     now_utc: str,
     frame_bgr: np.ndarray | None = None,
-    vehicles: tuple[Any, ...] = (),
-    persons: tuple[Any, ...] = (),
+    vehicles: Sequence[Any] = (),
+    persons: Sequence[Any] = (),
+    zones_by_id: Mapping[str, ZoneDefinition] | None = None,
+    bottom_band_ratio: float = 0.25,
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     if result.slot_transitions:
@@ -189,16 +196,38 @@ def _step_result_to_events(
             }
         )
 
+    filtered_vehicles = (
+        filter_vehicle_detections(vehicles) if result.violations_opened and vehicles else ()
+    )
     for opened in result.violations_opened:
         if frame_bgr is None:
             continue
         snapshot_id = f"snp-{uuid4().hex[:12]}"
+        zone = zones_by_id.get(opened.zone_id) if zones_by_id is not None else None
+        violation_zone_polygon = zone.polygon if zone is not None else None
+        violation_label = zone.label if zone is not None else None
+        offending_bboxes: tuple[NormalizedBBox, ...] = ()
+        if zone is not None and filtered_vehicles:
+            offending_bboxes = tuple(
+                det.bbox
+                for det in filtered_vehicles
+                if compute_bottom_band_coverage(
+                    det.bbox,
+                    zone.polygon,
+                    strip_height_ratio=0.10,
+                )
+                + 1e-9
+                >= bottom_band_ratio
+            )
         snapshot = build_anonymized_snapshot_payload(
             frame_bgr=frame_bgr,
             vehicles=vehicles,
             persons=persons,
             snapshot_id=snapshot_id,
             captured_at=now_utc,
+            violation_zone_polygon=violation_zone_polygon,
+            offending_bboxes=offending_bboxes,
+            violation_label=violation_label,
         )
         events.append(
             {
@@ -251,6 +280,7 @@ class _CameraPipelineState:
     loop_enabled: bool
     reader: CameraStreamReader
     engine: CameraStateEngine
+    zones_by_id: dict[str, ZoneDefinition] = field(default_factory=dict)
     sequence_no: int = 0
     connectivity: str = "OFFLINE"
     stream_needed: bool = False
@@ -347,6 +377,7 @@ class CVWorkerApp:
                     loop_enabled=loop_enabled,
                     reader=reader,
                     engine=engine,
+                    zones_by_id={zone.zone_id: zone for zone in zones},
                     last_heartbeat_mono=current_mono - self._heartbeat_interval_sec,
                 )
                 continue
@@ -364,6 +395,7 @@ class CVWorkerApp:
                 existing.source_uri = source_uri
                 existing.loop_enabled = loop_enabled
 
+            existing.zones_by_id = {zone.zone_id: zone for zone in zones}
             update_result = existing.engine.update_config(
                 self._settings,
                 zones,
@@ -462,6 +494,8 @@ class CVWorkerApp:
                         frame_bgr=captured.frame_bgr,
                         vehicles=detections.vehicles,
                         persons=detections.persons,
+                        zones_by_id=pipeline.zones_by_id,
+                        bottom_band_ratio=self._settings.bottom_band_ratio,
                     )
                 )
 

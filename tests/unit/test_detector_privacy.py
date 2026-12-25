@@ -22,6 +22,8 @@ from apps.cv_worker.detector import (
 from apps.cv_worker.privacy import (
     MAX_SNAPSHOT_BASE64_LEN,
     MAX_SNAPSHOT_BYTES,
+    _to_ascii_label,
+    annotate_violation_regions,
     anonymize_frame_in_memory,
     build_anonymized_snapshot_payload,
     compute_face_regions,
@@ -320,3 +322,143 @@ def test_encode_jpeg_bounded_respects_max_height_and_max_bytes() -> None:
     jpeg_small = encode_jpeg_bounded(tall_frame, max_bytes=tight_limit, max_height=720)
     assert jpeg_small.startswith(b"\xff\xd8\xff")
     assert len(jpeg_small) <= tight_limit
+
+
+def test_to_ascii_label_normalizes_and_truncates() -> None:
+    assert _to_ascii_label("A-01") == "A-01"
+    assert _to_ascii_label("Đường Trước 1") == "Duong Truoc 1"
+    assert _to_ascii_label("đỗ   xe\t cấm") == "do xe cam"
+    assert _to_ascii_label("") == "NO_PARKING"
+    assert _to_ascii_label("   ") == "NO_PARKING"
+    assert _to_ascii_label(None) == "NO_PARKING"
+    assert _to_ascii_label("12345678901234567890123 456") == "12345678901234567890123"
+    long_label = "ZONE-" + "X" * 30
+    normalized = _to_ascii_label(long_label)
+    assert len(normalized) == 24
+    assert normalized == ("ZONE-" + "X" * 19)
+
+
+def test_annotate_violation_regions_draws_overlays_without_mutating_or_unblurring() -> None:
+    frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    vehicle = VehicleDetection(
+        label="car",
+        confidence=0.95,
+        bbox=NormalizedBBox(x1=0.25, y1=0.30, x2=0.55, y2=0.75),
+    )
+    zone_polygon = ((0.20, 0.55), (0.60, 0.55), (0.60, 0.85), (0.20, 0.85))
+
+    px1, py1, px2, py2 = compute_plate_regions([vehicle], frame_width=1280, frame_height=720)[0]
+    frame[py1:py2, px1:px2] = _make_checkerboard(py2 - py1, px2 - px1)
+    plate_var_raw = _laplacian_variance(frame[py1:py2, px1:px2])
+
+    anonymized = anonymize_frame_in_memory(frame, [vehicle], [])
+    anonymized_copy = anonymized.copy()
+
+    annotated = annotate_violation_regions(
+        anonymized,
+        zone_polygon,
+        [vehicle.bbox],
+        label_text="Đường A-01",
+    )
+
+    assert np.array_equal(anonymized, anonymized_copy)
+    assert annotated.shape == anonymized.shape
+
+    amber_bgr = np.array([11, 158, 245], dtype=np.uint8)
+    red_bgr = np.array([68, 68, 239], dtype=np.uint8)
+    dark_bgr = np.array([42, 23, 15], dtype=np.uint8)
+    white_bgr = np.array([248, 250, 252], dtype=np.uint8)
+
+    top_edge_y = int(round(0.55 * 720))
+    top_edge_row = annotated[top_edge_y, int(round(0.22 * 1280)) : int(round(0.58 * 1280))]
+    amber_edge_hits = np.all(np.abs(top_edge_row.astype(np.int16) - amber_bgr) <= 5, axis=1)
+    assert int(amber_edge_hits.sum()) > 20
+    assert int((~amber_edge_hits).sum()) > 20
+
+    interior_pixel = annotated[int(round(0.80 * 720)), int(round(0.22 * 1280))]
+    expected_fill = np.round(0.14 * amber_bgr + 0.86 * np.array([120, 120, 120])).astype(np.uint8)
+    assert np.all(np.abs(interior_pixel.astype(np.int16) - expected_fill) <= 2)
+
+    bbox_top_y = int(round(0.30 * 720))
+    bbox_top_row = annotated[bbox_top_y, int(round(0.26 * 1280)) : int(round(0.54 * 1280))]
+    red_hits = np.all(np.abs(bbox_top_row.astype(np.int16) - red_bgr) <= 5, axis=1)
+    assert int(red_hits.mean() * 100) >= 95
+
+    badge_band = annotated[
+        top_edge_y - 60 : top_edge_y - 2,
+        int(round(0.25 * 1280)) : int(round(0.55 * 1280)),
+    ]
+    assert bool(np.any(np.all(np.abs(badge_band.astype(np.int16) - dark_bgr) <= 5, axis=2)))
+    assert bool(np.any(np.all(np.abs(badge_band.astype(np.int16) - amber_bgr) <= 5, axis=2)))
+    assert bool(np.any(np.all(np.abs(badge_band.astype(np.int16) - white_bgr) <= 15, axis=2)))
+
+    inset_plate = annotated[py1 + 20 : py2 - 20, px1 + 20 : px2 - 20]
+    assert _laplacian_variance(inset_plate) < plate_var_raw * 0.1
+
+    top_clamped = annotate_violation_regions(
+        anonymized,
+        ((0.0, 0.0), (0.3, 0.0), (0.3, 0.2), (0.0, 0.2)),
+        [],
+        label_text="TOP-01",
+    )
+    assert top_clamped.shape == anonymized.shape
+
+
+def test_build_anonymized_snapshot_payload_with_violation_overlay() -> None:
+    schema_doc = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+    snapshot_schema = {
+        "$schema": schema_doc["$schema"],
+        "$defs": schema_doc["$defs"],
+        "$ref": "#/$defs/AnonymizedSnapshotPayload",
+    }
+    validator = jsonschema.Draft202012Validator(snapshot_schema)
+
+    frame = np.full((720, 1280, 3), 110, dtype=np.uint8)
+    vehicle = VehicleDetection(
+        label="car",
+        confidence=0.91,
+        bbox=NormalizedBBox(x1=0.25, y1=0.30, x2=0.55, y2=0.75),
+    )
+    person = NormalizedBBox(x1=0.70, y1=0.20, x2=0.82, y2=0.65)
+    zone_polygon = ((0.20, 0.58), (0.60, 0.58), (0.60, 0.84), (0.20, 0.84))
+
+    px1, py1, px2, py2 = compute_plate_regions([vehicle], frame_width=1280, frame_height=720)[0]
+    frame[py1:py2, px1:px2] = _make_checkerboard(py2 - py1, px2 - px1)
+    plate_var_raw = _laplacian_variance(frame[py1:py2, px1:px2])
+
+    plain_payload = build_anonymized_snapshot_payload(
+        frame,
+        [vehicle],
+        [person],
+        snapshot_id="snap-plain",
+        captured_at="2026-12-24T12:00:00Z",
+    )
+    annotated_payload = build_anonymized_snapshot_payload(
+        frame,
+        [vehicle],
+        [person],
+        snapshot_id="snap-annotated",
+        captured_at="2026-12-24T12:00:00Z",
+        violation_zone_polygon=zone_polygon,
+        offending_bboxes=[vehicle.bbox],
+        violation_label="A-01",
+    )
+
+    validator.validate(annotated_payload)
+    assert annotated_payload["anonymized"] is True
+    assert annotated_payload["mime_type"] == "image/jpeg"
+    assert len(annotated_payload["image_base64"]) <= MAX_SNAPSHOT_BASE64_LEN
+
+    raw_plain = base64.b64decode(plain_payload["image_base64"], validate=True)
+    raw_annotated = base64.b64decode(annotated_payload["image_base64"], validate=True)
+    assert raw_annotated.startswith(b"\xff\xd8\xff")
+    assert len(raw_annotated) <= MAX_SNAPSHOT_BYTES
+    assert raw_annotated != raw_plain
+
+    img_plain = cv2.imdecode(np.frombuffer(raw_plain, dtype=np.uint8), cv2.IMREAD_COLOR)
+    img_annotated = cv2.imdecode(np.frombuffer(raw_annotated, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert img_plain is not None and img_annotated is not None
+    assert float(np.mean(np.abs(img_annotated.astype(np.int16) - img_plain.astype(np.int16)))) > 0.5
+
+    inset_plate = img_annotated[py1 + 25 : py2 - 25, px1 + 25 : px2 - 25]
+    assert _laplacian_variance(inset_plate) < plate_var_raw * 0.1
