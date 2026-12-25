@@ -15,18 +15,22 @@ def _is_channel_three(dim: object) -> bool:
     return isinstance(dim, int) and dim == 3
 
 
-def verify_onnx_model(onnx_path: Path, input_size: int = 640) -> dict[str, Any]:
+def verify_onnx_model(onnx_path: Path, input_size: int | None = None) -> dict[str, Any]:
     """Verify an ONNX model works with runtime cv_worker pre/post-processing on CPU."""
     model_file = Path(onnx_path)
     if not model_file.is_file():
         raise FileNotFoundError(f"ONNX model not found: {model_file}")
-    if input_size <= 0:
+    if input_size is not None and input_size <= 0:
         raise ValueError(f"input_size must be positive, got {input_size}.")
 
     import numpy as np
     import onnxruntime as ort
 
-    from apps.cv_worker.detector import decode_yolo_output, letterbox_bgr
+    from apps.cv_worker.detector import (
+        _infer_static_square_input_size,
+        decode_yolo_output,
+        letterbox_bgr,
+    )
 
     session = ort.InferenceSession(str(model_file), providers=["CPUExecutionProvider"])
     inputs = session.get_inputs()
@@ -42,8 +46,14 @@ def verify_onnx_model(onnx_path: Path, input_size: int = 640) -> dict[str, Any]:
     if isinstance(channel_dim, int) and not _is_channel_three(channel_dim):
         raise ValueError(f"Expected 3 input channels in NCHW tensor, got shape {input_shape}.")
 
+    resolved_input_size = (
+        int(input_size)
+        if input_size is not None
+        else _infer_static_square_input_size(input_shape, default=640)
+    )
+
     synthetic_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-    blob, scale, pad_xy = letterbox_bgr(synthetic_frame, input_size=input_size)
+    blob, scale, pad_xy = letterbox_bgr(synthetic_frame, input_size=resolved_input_size)
 
     start = time.perf_counter()
     outputs = session.run(None, {input_name: blob})
@@ -56,7 +66,7 @@ def verify_onnx_model(onnx_path: Path, input_size: int = 640) -> dict[str, Any]:
     vehicles, persons = decode_yolo_output(
         raw_output,
         orig_shape=(720, 1280),
-        input_size=input_size,
+        input_size=resolved_input_size,
         scale=scale,
         pad_xy=pad_xy,
     )
@@ -65,6 +75,7 @@ def verify_onnx_model(onnx_path: Path, input_size: int = 640) -> dict[str, Any]:
         "onnx_path": str(model_file),
         "input_name": input_name,
         "input_shape": input_shape,
+        "resolved_input_size": resolved_input_size,
         "output_shape": list(raw_output.shape),
         "output_dtype": str(raw_output.dtype),
         "cpu_inference_ms": round(cpu_inference_ms, 3),
@@ -77,7 +88,7 @@ def verify_onnx_model(onnx_path: Path, input_size: int = 640) -> dict[str, Any]:
 def export_pt_to_onnx(
     weights_path: Path,
     output_path: Path,
-    input_size: int = 640,
+    input_size: int = 960,
     half: bool = False,
     simplify: bool = True,
 ) -> Path:
@@ -138,8 +149,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--imgsz",
         type=int,
-        default=640,
-        help="Square input resolution (default: 640).",
+        default=None,
+        help=(
+            "Square input resolution (auto-inferred for --verify-only; "
+            "defaults to 960 for --weights)."
+        ),
     )
     parser.add_argument("--half", action="store_true", help="Export FP16 weights where supported.")
     parser.add_argument(
@@ -160,10 +174,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.output is None:
         raise SystemExit("--output is required when using --weights.")
 
+    export_imgsz = 960 if args.imgsz is None else args.imgsz
     exported_path = export_pt_to_onnx(
         weights_path=args.weights,
         output_path=args.output,
-        input_size=args.imgsz,
+        input_size=export_imgsz,
         half=args.half,
         simplify=not args.no_simplify,
     )
