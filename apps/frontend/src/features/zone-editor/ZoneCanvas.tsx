@@ -110,10 +110,13 @@ export function ZoneCanvas({
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [isDraggingPolygon, setIsDraggingPolygon] = useState(false);
   const [zoom, setZoom] = useState(MIN_ZOOM);
-  zoomRef.current = zoom;
   const [panMode, setPanMode] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
 
   const {
     frameRef,

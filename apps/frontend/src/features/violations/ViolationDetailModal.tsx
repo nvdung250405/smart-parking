@@ -96,6 +96,11 @@ export function ViolationDetailModal({
               controller.signal,
             );
             if (!controller.signal.aborted) {
+              if (fresh.status === "RESOLVED") {
+                setErrorMessage(
+                  "Trạng thái vi phạm đã được cập nhật từ phiên khác và vừa được đồng bộ lại.",
+                );
+              }
               onUpdated(fresh);
             }
           } catch {
@@ -188,7 +193,7 @@ export function ViolationDetailModal({
         alt={`Ảnh bằng chứng vi phạm tại ${violation.camera_name_snapshot} - ${violation.zone_label_snapshot}`}
       />
 
-      {violation.status === "RESOLVED" ? (
+      {violation.status === "RESOLVED" && errorMessage === null ? (
         <div className="alert-banner alert-banner--info" role="status">
           Vi phạm đã được đóng.
         </div>

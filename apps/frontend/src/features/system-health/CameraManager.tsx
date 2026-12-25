@@ -77,6 +77,9 @@ function validateCameraForm(
         errors.source_uri =
           "URI RTSP phải bắt đầu bằng rtsp:// hoặc rtsps://.";
       }
+    } else if (trimmedUri.includes("://")) {
+      errors.source_uri =
+        "Đường dẫn tệp video cục bộ không được chứa tiền tố URL (://).";
     } else if (!/\.(mp4|mkv|avi)$/i.test(trimmedUri)) {
       errors.source_uri =
         "Đường dẫn tệp video phải có phần mở rộng .mp4, .mkv hoặc .avi.";

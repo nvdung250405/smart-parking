@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AppShell,
   type AppNavigateTarget,
@@ -6,10 +14,24 @@ import {
 } from "./components/AppShell";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { StatePanel } from "./components/StatePanel";
 import { LiveMonitorPage } from "./features/live-monitor/LiveMonitorPage";
-import { SystemHealthPage } from "./features/system-health/SystemHealthPage";
-import { ViolationsPage } from "./features/violations/ViolationsPage";
-import { ZoneEditorPage } from "./features/zone-editor/ZoneEditorPage";
+
+const ZoneEditorPage = lazy(() =>
+  import("./features/zone-editor/ZoneEditorPage").then((m) => ({
+    default: m.ZoneEditorPage,
+  })),
+);
+const ViolationsPage = lazy(() =>
+  import("./features/violations/ViolationsPage").then((m) => ({
+    default: m.ViolationsPage,
+  })),
+);
+const SystemHealthPage = lazy(() =>
+  import("./features/system-health/SystemHealthPage").then((m) => ({
+    default: m.SystemHealthPage,
+  })),
+);
 
 interface AppLocation {
   route: AppRoute;
@@ -64,9 +86,15 @@ export function App() {
     null,
   );
   const locationRef = useRef<AppLocation>(location);
-  locationRef.current = location;
   const isRouteDirtyRef = useRef<boolean>(isRouteDirty);
-  isRouteDirtyRef.current = isRouteDirty;
+
+  useEffect(() => {
+    locationRef.current = location;
+  }, [location]);
+
+  useEffect(() => {
+    isRouteDirtyRef.current = isRouteDirty;
+  }, [isRouteDirty]);
 
   useEffect(() => {
     document.title = ROUTE_TITLES[location.route];
@@ -202,7 +230,17 @@ export function App() {
             : undefined
         }
       >
-        {content}
+        <Suspense
+          fallback={
+            <StatePanel
+              variant="loading"
+              title="Đang tải màn hình…"
+              description="Vui lòng chờ trong giây lát."
+            />
+          }
+        >
+          {content}
+        </Suspense>
       </ErrorBoundary>
 
       <ConfirmDialog

@@ -481,7 +481,7 @@ export function SystemHealthPage({
           />
         </Tabs.Content>
 
-        <Tabs.Content value="logs" forceMount className="health-tabs__panel">
+        <Tabs.Content value="logs" className="health-tabs__panel">
           <SystemLogsPanel cameras={cameras} />
         </Tabs.Content>
       </Tabs.Root>

@@ -167,7 +167,18 @@ export function useLiveMonitor(): LiveMonitorState {
   const slotsRef = useRef<SlotStatusDetail[]>([]);
   const summaryRef = useRef<LotOccupancySummary | null>(null);
   const snapshotAbortRef = useRef<AbortController | null>(null);
+  const ackControllersRef = useRef<Map<string, AbortController>>(new Map());
   const prevSseStateRef = useRef<SseConnectionState>("connecting");
+
+  useEffect(() => {
+    const controllers = ackControllersRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     camerasRef.current = cameras;
@@ -225,6 +236,7 @@ export function useLiveMonitor(): LiveMonitorState {
             return {
               ...slot,
               status: "UNKNOWN" as const,
+              confidence: null,
               camera_connectivity: cam.connectivity,
             };
           }
@@ -308,6 +320,7 @@ export function useLiveMonitor(): LiveMonitorState {
               return {
                 ...slot,
                 status: "UNKNOWN",
+                confidence: null,
                 camera_connectivity: "OFFLINE",
                 updated_at: occurred_at,
               };
@@ -355,10 +368,11 @@ export function useLiveMonitor(): LiveMonitorState {
               return slot;
             }
             anyUpdated = true;
+            const nextStatus = forceUnknown ? "UNKNOWN" : patch.status;
             return {
               ...slot,
-              status: forceUnknown ? "UNKNOWN" : patch.status,
-              confidence: patch.confidence,
+              status: nextStatus,
+              confidence: nextStatus === "UNKNOWN" ? null : patch.confidence,
               updated_at: patch.updated_at,
             };
           });
@@ -523,6 +537,10 @@ export function useLiveMonitor(): LiveMonitorState {
 
   const acknowledgeViolation = useCallback(
     async (violationId: string) => {
+      ackControllersRef.current.get(violationId)?.abort();
+      const controller = new AbortController();
+      ackControllersRef.current.set(violationId, controller);
+
       setActionError(null);
       setAcknowledgingIds((prev) => {
         const next = new Set(prev);
@@ -530,11 +548,21 @@ export function useLiveMonitor(): LiveMonitorState {
         return next;
       });
       try {
-        await updateViolationStatus(violationId, { status: "ACKNOWLEDGED" });
+        await updateViolationStatus(
+          violationId,
+          { status: "ACKNOWLEDGED" },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
         setOpenViolations((prev) =>
           prev.filter((v) => v.violation_id !== violationId),
         );
       } catch (err: unknown) {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
         if (isApiError(err) && err.status === 409) {
           setOpenViolations((prev) =>
             prev.filter((v) => v.violation_id !== violationId),
@@ -548,11 +576,16 @@ export function useLiveMonitor(): LiveMonitorState {
           );
         }
       } finally {
-        setAcknowledgingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(violationId);
-          return next;
-        });
+        if (ackControllersRef.current.get(violationId) === controller) {
+          ackControllersRef.current.delete(violationId);
+        }
+        if (!controller.signal.aborted) {
+          setAcknowledgingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(violationId);
+            return next;
+          });
+        }
       }
     },
     [runSnapshotFetch],
