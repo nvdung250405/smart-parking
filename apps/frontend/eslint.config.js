@@ -29,7 +29,76 @@ export default tseslint.config(
     },
   },
   {
-    files: ["e2e/**/*.ts", "*.config.ts"],
+    files: ["src/features/zone-editor/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["../live-monitor*", "../violations*", "../system-health*"],
+              message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/features/violations/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["../live-monitor*", "../zone-editor*", "../system-health*"],
+              message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/features/system-health/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["../live-monitor*", "../zone-editor*", "../violations*"],
+              message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/features/live-monitor/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "../zone-editor*",
+                "../system-health*",
+                "../violations/*",
+                "!../violations/ViolationDetailModal",
+              ],
+              message: "Only ViolationDetailModal is allowlisted from features/violations.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["tests/e2e/**/*.ts", "*.config.ts"],
     languageOptions: {
       globals: {
         ...globals.node,

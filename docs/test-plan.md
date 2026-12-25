@@ -17,15 +17,17 @@ inputs:
 
 ## 1. Tầng kiểm thử tự động (Automated Test Pyramid)
 
-Toàn bộ bộ kiểm thử `pytest` trong `tests/` được tổ chức thành **4 nhóm độc lập** (dùng chung hằng đường dẫn từ `tests/_helpers.py`), kết hợp cùng kiểm thử component Frontend (`Vitest`). Cổng kiểm định bắt buộc là `.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`0` test skipped).
+Bộ kiểm thử tự động tách bạch hoàn toàn mã nguồn sản phẩm với tệp kiểm thử theo **2 tầng độc lập** (dùng chung hằng đường dẫn từ `tests/_helpers.py`), giúp mỗi module có thể phát triển và kiểm thử song song không đụng chạm nhau. Cổng kiểm định bắt buộc là `.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`0` test skipped; thêm `--with-frontend` để chạy kèm Frontend).
 
-| Nhóm | Vị trí | Phạm vi chính | Số test | Lệnh chạy nhanh |
-| --- | --- | --- | :---: | --- |
-| **Unit** | `tests/unit/` | Scaffold gói, hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`), hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `44` | `.\.venv\Scripts\python.exe -m pytest -q tests/unit` |
-| **Contract** | `tests/contract/` | SQLite WAL `schema.sql` (`BR-05`, soft/hard delete), OpenAPI `3.1.0` & JSON Schema cho CRUD Camera/Zone, Monitoring/Settings, Worker Bridge, SSE/MJPEG, Violations/Privacy (`410 Gone`) và phục vụ SPA tĩnh | `31` | `.\.venv\Scripts\python.exe -m pytest -q tests/contract` |
-| **Security** | `tests/security/` | Middleware bảo mật cục bộ (`Host` allowlist chống DNS Rebinding cả `GET`, cookie `sp_session` + `Origin`, 4 security headers, token 1 lần, mask log) và chế độ LAN chỉ đọc `FR-05` + `X-API-Key` | `12` | `.\.venv\Scripts\python.exe -m pytest -q tests/security` |
-| **Integration** | `tests/integration/` | Vòng đời `apps/desktop/launcher.py`, Heartbeat Watchdog & Worker-Kill fault safety (`CAMERA_OFFLINE`), ingestion `drop-oldest`/EOF loop + HTTP reporter, pipeline `cv_worker → backend → SQLite`, và smoke test `soak_test.py` | `23` | `.\.venv\Scripts\python.exe -m pytest -q tests/integration` |
-| **Frontend (UI)** | `apps/frontend/src/**/__tests__/` | `Vitest` + Testing Library cho 4 màn hình SPA, chuyển đổi tọa độ chuẩn hóa ↔ pixel, tách biệt `UNKNOWN`/`EMPTY`, `410 Gone`, cleanup `EventSource`/MJPEG/polling và validate số nguyên | `23` | `cd apps/frontend; npm run typecheck; npm run lint; npm run test; npm run build` |
+| Tầng | Nhóm | Vị trí | Phạm vi chính | Lệnh chạy nhanh |
+| --- | --- | --- | --- | --- |
+| **Module (Construction)** | **CV Worker** | `apps/cv_worker/tests/` | Unit test thuần xác định cho hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`) | `.\.venv\Scripts\python.exe -m pytest -q apps/cv_worker/tests` |
+| **Module (Construction)** | **Backend** | `apps/backend/tests/` | Contract test SQLite WAL `schema.sql` (`BR-05`, soft/hard delete), OpenAPI `3.1.0` & JSON Schema cho 31 endpoints, phục vụ SPA tĩnh (`contract/`); bảo mật cục bộ & chế độ LAN `FR-05` (`security/`) | `.\.venv\Scripts\python.exe -m pytest -q apps/backend/tests` |
+| **Module (Construction)** | **Desktop** | `apps/desktop/tests/` | Unit test vòng đời `apps/desktop/launcher.py` (nạp `.env`, chặn token nhạy cảm, cấp port, health poll, tắt mềm, phát hiện thoát sớm `< 2s`) | `.\.venv\Scripts\python.exe -m pytest -q apps/desktop/tests` |
+| **Module (Construction)** | **Training** | `training/tests/` | Hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `.\.venv\Scripts\python.exe -m pytest -q training/tests` |
+| **Module (Construction)** | **Frontend (UI)** | `apps/frontend/tests/{unit,integration}/` | `Vitest` + Testing Library (tách hẳn khỏi `apps/frontend/src/`) cho 4 màn hình SPA, hình học chuẩn hóa ↔ pixel, primitives WCAG, tách biệt `UNKNOWN`/`EMPTY`, `410 Gone`, cleanup `EventSource`/MJPEG | `cd apps/frontend; npm run typecheck; npm run lint; npm run test; npm run build` |
+| **System (Cross-Module)** | **System & Soak** | `tests/{smoke,integration,soak}/` | Smoke scaffold (`smoke/`); tích hợp liên-module thật `desktop ↔ backend`, `cv_worker ↔ backend ↔ SQLite`, Heartbeat Watchdog & Worker-Kill (`integration/`); smoke test `soak_test.py` (`soak/`) | `.\.venv\Scripts\python.exe -m pytest -q tests` |
+| **System (Cross-Module)** | **Full-Stack E2E** | `apps/frontend/tests/e2e/` | Playwright Chromium chạy trên FastAPI `uvicorn` + SQLite WAL + `apps/frontend/dist/` thật (cookie `/__launch`, CRUD, vẽ vùng, MJPEG, SSE, vi phạm, tắt mềm) | `cd apps/frontend; npm run test:e2e` |
 
 ---
 

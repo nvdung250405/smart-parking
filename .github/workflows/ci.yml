@@ -168,7 +168,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install "bandit>=1.8,<2.0"
-          bandit -r apps -ll -iii -q
+          bandit -r apps -x "apps/backend/tests,apps/cv_worker/tests,apps/desktop/tests" -ll -iii -q
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4

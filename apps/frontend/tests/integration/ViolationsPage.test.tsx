@@ -6,8 +6,8 @@ import type {
   ErrorResponse,
   ViolationListResponse,
   ViolationResponse,
-} from "../../../api/types";
-import { ViolationsPage } from "../ViolationsPage";
+} from "../../src/api/types";
+import { ViolationsPage } from "../../src/features/violations/ViolationsPage";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

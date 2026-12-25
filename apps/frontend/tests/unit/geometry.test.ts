@@ -6,7 +6,7 @@ import {
   pixelToNormalized,
   translatePolygonClamped,
   validateNormalizedPolygon,
-} from "../../../lib/geometry";
+} from "../../src/lib/geometry";
 
 describe("geometry helpers", () => {
   it("computes pillarboxed rect when natural image is narrower than container", () => {

@@ -89,6 +89,7 @@ def _run_optional_tool(
     strict: bool,
     *,
     forbid_skipped: bool = False,
+    pass_targets: bool = True,
 ) -> CheckResult:
     existing = [d for d in target_dirs if d.exists()]
     if not existing:
@@ -100,7 +101,7 @@ def _run_optional_tool(
         status = "FAIL" if strict else "SKIP"
         return CheckResult(name, status, f"'{tool}' not found in interpreter env or PATH")
 
-    cmd = [*base_cmd, *args, *(str(d) for d in existing)]
+    cmd = [*base_cmd, *args, *(str(d) for d in existing)] if pass_targets else [*base_cmd, *args]
     return _run_subprocess_step(name, cmd, forbid_skipped=forbid_skipped)
 
 
@@ -188,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         ["-q"],
         args.strict_tools,
         forbid_skipped=True,
+        pass_targets=False,
     )
     for res in (ruff_res, mypy_res, pytest_res):
         results.append(res)
