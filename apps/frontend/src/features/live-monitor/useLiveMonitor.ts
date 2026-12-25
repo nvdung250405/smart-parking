@@ -3,6 +3,7 @@ import {
   getLotSummary,
   isApiError,
   listCameras,
+  listCameraZones,
   listLotSlots,
   listViolations,
   updateViolationStatus,
@@ -19,6 +20,7 @@ import {
   type LotOccupancySummary,
   type SlotStatusDetail,
   type ViolationResponse,
+  type ZoneResponse,
 } from "../../api/types";
 
 export interface LiveMonitorState {
@@ -28,15 +30,42 @@ export interface LiveMonitorState {
   summary: LotOccupancySummary | null;
   cameras: CameraResponse[];
   slots: SlotStatusDetail[];
+  noParkingZones: ZoneResponse[];
   openViolations: ViolationResponse[];
   sseState: SseConnectionState;
   acknowledgingIds: ReadonlySet<string>;
   retry: () => void;
   acknowledgeViolation: (violationId: string) => Promise<void>;
+  applyViolationUpdate: (updated: ViolationResponse) => void;
 }
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
+}
+
+function patchCameraLastFrameAt(
+  cameras: CameraResponse[],
+  cameraId: string | null,
+  timestamp: string,
+): { cameras: CameraResponse[]; changed: boolean } {
+  if (!cameraId) {
+    return { cameras, changed: false };
+  }
+  let changed = false;
+  const next = cameras.map((cam) => {
+    if (cam.camera_id !== cameraId) {
+      return cam;
+    }
+    if (cam.last_frame_at === timestamp) {
+      return cam;
+    }
+    changed = true;
+    return {
+      ...cam,
+      last_frame_at: timestamp,
+    };
+  });
+  return changed ? { cameras: next, changed: true } : { cameras, changed: false };
 }
 
 function recomputeSummary(
@@ -128,6 +157,7 @@ export function useLiveMonitor(): LiveMonitorState {
   const [summary, setSummary] = useState<LotOccupancySummary | null>(null);
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
   const [slots, setSlots] = useState<SlotStatusDetail[]>([]);
+  const [noParkingZones, setNoParkingZones] = useState<ZoneResponse[]>([]);
   const [openViolations, setOpenViolations] = useState<ViolationResponse[]>([]);
   const [sseState, setSseState] = useState<SseConnectionState>("connecting");
   const [acknowledgingIds, setAcknowledgingIds] = useState<ReadonlySet<string>>(
@@ -163,11 +193,26 @@ export function useLiveMonitor(): LiveMonitorState {
       listCameras({ lotId: DEFAULT_LOT_ID }, controller.signal),
       listViolations({ status: "OPEN", limit: 50 }, controller.signal),
     ])
-      .then(([summaryRes, slotsRes, camerasRes, violationsRes]) => {
+      .then(async ([summaryRes, slotsRes, camerasRes, violationsRes]) => {
         if (controller.signal.aborted) {
           return;
         }
         const nextCameras = camerasRes.items;
+        const zoneResults = await Promise.allSettled(
+          nextCameras.map((cam) =>
+            listCameraZones(cam.camera_id, "NO_PARKING", controller.signal),
+          ),
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        const nextNoParkingZones: ZoneResponse[] = [];
+        for (const result of zoneResults) {
+          if (result.status === "fulfilled") {
+            nextNoParkingZones.push(...result.value.items);
+          }
+        }
+
         const cameraById = new Map(
           nextCameras.map((cam) => [cam.camera_id, cam]),
         );
@@ -189,6 +234,7 @@ export function useLiveMonitor(): LiveMonitorState {
 
         setCameras(nextCameras);
         setSlots(normalizedSlots);
+        setNoParkingZones(nextNoParkingZones);
         setSummary(summaryRes);
         setOpenViolations(violationsRes.items);
         setLoading(false);
@@ -256,7 +302,24 @@ export function useLiveMonitor(): LiveMonitorState {
         }
         case "slot_states_updated": {
           const { camera_id, updated_at, slots: updates } = item.data;
-          latestTimestamp = updated_at;
+          let frameTimestamp = updated_at;
+          for (const u of updates) {
+            if (u.updated_at > frameTimestamp) {
+              frameTimestamp = u.updated_at;
+            }
+          }
+          latestTimestamp = frameTimestamp;
+
+          const patched = patchCameraLastFrameAt(
+            nextCameras,
+            camera_id,
+            frameTimestamp,
+          );
+          if (patched.changed) {
+            nextCameras = patched.cameras;
+            camerasChanged = true;
+          }
+
           const cam = nextCameras.find((c) => c.camera_id === camera_id);
           const forceUnknown =
             cam !== undefined && (!cam.enabled || cam.connectivity === "OFFLINE");
@@ -284,9 +347,54 @@ export function useLiveMonitor(): LiveMonitorState {
           }
           break;
         }
-        case "violation_opened":
-        case "violation_updated":
+        case "violation_opened": {
+          const { violation } = item.data;
+          latestTimestamp = violation.detected_at;
+          const patched = patchCameraLastFrameAt(
+            nextCameras,
+            violation.camera_id,
+            violation.detected_at,
+          );
+          if (patched.changed) {
+            nextCameras = patched.cameras;
+            camerasChanged = true;
+          }
+          if (violationMutations === null) {
+            violationMutations = [];
+          }
+          violationMutations.push(item);
+          break;
+        }
+        case "violation_updated": {
+          const { camera_id, updated_at } = item.data;
+          latestTimestamp = updated_at;
+          const patched = patchCameraLastFrameAt(
+            nextCameras,
+            camera_id,
+            updated_at,
+          );
+          if (patched.changed) {
+            nextCameras = patched.cameras;
+            camerasChanged = true;
+          }
+          if (violationMutations === null) {
+            violationMutations = [];
+          }
+          violationMutations.push(item);
+          break;
+        }
         case "violation_ended": {
+          const { camera_id, ended_at } = item.data;
+          latestTimestamp = ended_at;
+          const patched = patchCameraLastFrameAt(
+            nextCameras,
+            camera_id,
+            ended_at,
+          );
+          if (patched.changed) {
+            nextCameras = patched.cameras;
+            camerasChanged = true;
+          }
           if (violationMutations === null) {
             violationMutations = [];
           }
@@ -405,6 +513,17 @@ export function useLiveMonitor(): LiveMonitorState {
     }
   }, []);
 
+  const applyViolationUpdate = useCallback((updated: ViolationResponse) => {
+    setOpenViolations((prev) => {
+      if (updated.status !== "OPEN") {
+        return prev.filter((v) => v.violation_id !== updated.violation_id);
+      }
+      return prev.map((v) =>
+        v.violation_id === updated.violation_id ? updated : v,
+      );
+    });
+  }, []);
+
   return {
     loading,
     error,
@@ -412,10 +531,12 @@ export function useLiveMonitor(): LiveMonitorState {
     summary,
     cameras,
     slots,
+    noParkingZones,
     openViolations,
     sseState,
     acknowledgingIds,
     retry,
     acknowledgeViolation,
+    applyViolationUpdate,
   };
 }

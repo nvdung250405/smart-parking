@@ -11,6 +11,7 @@ import type {
 } from "../../api/types";
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
+import { StatusBadge } from "../../components/StatusBadge";
 import { formatLocalTime } from "../../lib/geometry";
 
 export interface SettingsFormProps {
@@ -153,6 +154,29 @@ function validateSettingsDraft(draft: SettingsDraft): {
   };
 }
 
+function isDraftDirty(
+  draft: SettingsDraft | null,
+  saved: SystemSettingsResponse | null,
+): boolean {
+  if (!draft || !saved) {
+    return false;
+  }
+  const baseline = toDraft(saved);
+  return (
+    draft.ttl_days !== baseline.ttl_days ||
+    draft.debounce_occupied_sec !== baseline.debounce_occupied_sec ||
+    draft.debounce_empty_sec !== baseline.debounce_empty_sec ||
+    draft.grace_period_sec !== baseline.grace_period_sec ||
+    draft.default_violation_threshold_sec !==
+      baseline.default_violation_threshold_sec ||
+    draft.camera_offline_timeout_sec !==
+      baseline.camera_offline_timeout_sec ||
+    draft.bottom_band_ratio !== baseline.bottom_band_ratio ||
+    draft.snapshot_quota_mb !== baseline.snapshot_quota_mb ||
+    draft.lan_readonly_enabled !== baseline.lan_readonly_enabled
+  );
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
@@ -277,6 +301,8 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
     setFormError(null);
     setSuccessMessage(null);
   };
+
+  const isDirty = isDraftDirty(draft, savedSettings);
 
   return (
     <section className="card" aria-label="Cấu hình hệ thống">
@@ -589,7 +615,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
 
             <div className="field-group">
               <label className="field-label" htmlFor="setting-bottom-band">
-                Tỷ lệ dải đáy bbox (bottom_band_ratio)
+                Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)
               </label>
               <input
                 id="setting-bottom-band"
@@ -650,16 +676,25 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
           </div>
 
           <div className="settings-form__footer">
-            <span className="field-hint">
-              {savedSettings
-                ? `Đang giữ cấu hình v${savedSettings.config_version}.`
-                : ""}
-            </span>
-            <div style={{ display: "flex", gap: "var(--space-2)" }}>
+            <div className="settings-form__status">
+              <span className="field-hint">
+                {savedSettings
+                  ? `Đang giữ cấu hình v${savedSettings.config_version}.`
+                  : ""}
+              </span>
+              {isDirty ? (
+                <StatusBadge
+                  tone="violation"
+                  symbol="●"
+                  label="Có thay đổi chưa lưu"
+                />
+              ) : null}
+            </div>
+            <div className="settings-form__actions">
               <button
                 type="button"
                 className="btn"
-                disabled={saving}
+                disabled={saving || !isDirty}
                 onClick={handleReset}
               >
                 Khôi phục đã lưu

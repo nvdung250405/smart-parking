@@ -24,6 +24,9 @@ export interface AppShellProps {
 export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) {
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Bỏ qua tới nội dung chính
+      </a>
       <aside className="app-sidebar" aria-label="Điều hướng chính">
         <div className="app-brand">
           <span className="app-brand__title">Smart Parking</span>

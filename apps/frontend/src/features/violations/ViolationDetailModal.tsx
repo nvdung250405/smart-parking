@@ -6,6 +6,7 @@ import type {
   ViolationStatusUpdate,
 } from "../../api/types";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
+import { useModalFocusTrap } from "../../lib/focusTrap";
 import { formatDuration, formatLocalTime } from "../../lib/geometry";
 import { EvidenceImage } from "./EvidenceImage";
 
@@ -38,14 +39,16 @@ export function ViolationDetailModal({
   onUpdated,
 }: ViolationDetailModalProps) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [submittingStatus, setSubmittingStatus] =
     useState<ViolationStatusUpdate | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useModalFocusTrap(true, dialogRef, closeBtnRef);
+
   useEffect(() => {
-    closeBtnRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && submittingStatus === null) {
         onClose();
@@ -122,10 +125,12 @@ export function ViolationDetailModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-dialog modal-dialog--wide"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
       >
         <div className="violation-modal__header">
           <div>

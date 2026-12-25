@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { getCameraStreamUrl } from "../../api/client";
 import type {
   CameraResponse,
@@ -13,16 +13,18 @@ import {
 } from "../../lib/geometry";
 import { PolygonOverlay } from "./PolygonOverlay";
 
+const EMPTY_ZONES: readonly ZoneResponse[] = [];
+
 export interface CameraFeedCardProps {
   camera: CameraResponse;
   slots: readonly SlotStatusDetail[];
   noParkingZones?: readonly ZoneResponse[];
 }
 
-export function CameraFeedCard({
+export const CameraFeedCard = memo(function CameraFeedCard({
   camera,
   slots,
-  noParkingZones = [],
+  noParkingZones = EMPTY_ZONES,
 }: CameraFeedCardProps) {
   const [paused, setPaused] = useState(false);
   const [streamError, setStreamError] = useState(false);
@@ -235,4 +237,4 @@ export function CameraFeedCard({
       </div>
     </article>
   );
-}
+});

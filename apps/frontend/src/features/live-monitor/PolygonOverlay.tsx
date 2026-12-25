@@ -29,22 +29,22 @@ function getSlotStyle(status: SlotStatus): SlotStyle {
   switch (status) {
     case "EMPTY":
       return {
-        stroke: "#22c55e",
-        fill: "rgba(34, 197, 94, 0.22)",
+        stroke: "var(--overlay-empty-stroke)",
+        fill: "var(--overlay-empty-fill)",
         symbol: "✓",
         statusText: "Trống",
       };
     case "OCCUPIED":
       return {
-        stroke: "#ef4444",
-        fill: "rgba(239, 68, 68, 0.24)",
+        stroke: "var(--overlay-occupied-stroke)",
+        fill: "var(--overlay-occupied-fill)",
         symbol: "●",
         statusText: "Đã đỗ",
       };
     case "UNKNOWN":
       return {
-        stroke: "#94a3b8",
-        fill: "rgba(100, 116, 139, 0.26)",
+        stroke: "var(--overlay-unknown-stroke)",
+        fill: "var(--overlay-unknown-fill)",
         symbol: "?",
         statusText: "Không xác định",
       };
@@ -109,7 +109,7 @@ export function PolygonOverlay({
             <polygon
               points={points}
               fill="none"
-              stroke="rgba(15, 23, 42, 0.9)"
+              stroke="var(--overlay-outline)"
               strokeWidth={5}
               strokeLinejoin="round"
             />
@@ -176,15 +176,15 @@ export function PolygonOverlay({
             <polygon
               points={points}
               fill="none"
-              stroke="rgba(15, 23, 42, 0.9)"
+              stroke="var(--overlay-outline)"
               strokeWidth={5}
               strokeDasharray="8 5"
               strokeLinejoin="round"
             />
             <polygon
               points={points}
-              fill="rgba(245, 158, 11, 0.2)"
-              stroke="#f59e0b"
+              fill="var(--overlay-noparking-fill)"
+              stroke="var(--overlay-noparking-stroke)"
               strokeWidth={2.5}
               strokeDasharray="8 5"
               strokeLinejoin="round"
@@ -197,7 +197,7 @@ export function PolygonOverlay({
                 height={20}
                 rx={5}
                 className="overlay-label-bg"
-                stroke="#f59e0b"
+                stroke="var(--overlay-noparking-stroke)"
                 strokeWidth={1}
               />
               <text

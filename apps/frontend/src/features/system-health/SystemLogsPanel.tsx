@@ -22,6 +22,13 @@ const EVENT_TYPE_OPTIONS: readonly CameraLogEventType[] = [
   "EOF_LOOP_RESET",
 ];
 
+const EVENT_TYPE_LABELS: Record<CameraLogEventType, string> = {
+  CONNECTIVITY_CHANGE: "Đổi kết nối (CONNECTIVITY_CHANGE)",
+  STREAM_ERROR: "Lỗi luồng (STREAM_ERROR)",
+  WORKER_RESTART: "Khởi động lại AI (WORKER_RESTART)",
+  EOF_LOOP_RESET: "Lặp lại video (EOF_LOOP_RESET)",
+};
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
@@ -222,7 +229,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
             <option value="">Tất cả</option>
             {EVENT_TYPE_OPTIONS.map((option) => (
               <option key={option} value={option}>
-                {option}
+                {EVENT_TYPE_LABELS[option]}
               </option>
             ))}
           </select>
@@ -297,7 +304,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
                     <tr key={entry.log_id}>
                       <td>{formatLocalTime(entry.occurred_at)}</td>
                       <td>{camLabel}</td>
-                      <td className="mono">{entry.event_type}</td>
+                      <td>{EVENT_TYPE_LABELS[entry.event_type]}</td>
                       <td>
                         {entry.new_connectivity ? (
                           <span

@@ -30,8 +30,10 @@ export interface ZoneFormProps {
   onZoneTypeChange: (value: ZoneType) => void;
   onThresholdChange: (value: string) => void;
   onUpdateVertex: (index: number, point: NormalizedPoint) => void;
+  onNudgeWholePolygon: (dx: number, dy: number) => void;
   onRemoveVertex: (index: number) => void;
   onAddVertex: () => void;
+  onDuplicateZone: () => void;
   onResetSelection: () => void;
   onCreate: (payload: ZoneCreateRequest) => Promise<void>;
   onUpdate: (zoneId: string, payload: ZoneUpdateRequest) => Promise<void>;
@@ -39,6 +41,7 @@ export interface ZoneFormProps {
 }
 
 const NUDGE_STEP = 0.01;
+const WHOLE_MOVE_STEPS = [0.005, 0.01, 0.02] as const;
 
 export function ZoneForm({
   mode,
@@ -56,8 +59,10 @@ export function ZoneForm({
   onZoneTypeChange,
   onThresholdChange,
   onUpdateVertex,
+  onNudgeWholePolygon,
   onRemoveVertex,
   onAddVertex,
+  onDuplicateZone,
   onResetSelection,
   onCreate,
   onUpdate,
@@ -65,6 +70,7 @@ export function ZoneForm({
 }: ZoneFormProps) {
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [wholeMoveStep, setWholeMoveStep] = useState<number>(0.01);
 
   const mergedError = (field: string): string | undefined =>
     localErrors[field] ?? fieldErrors[field];
@@ -223,8 +229,8 @@ export function ZoneForm({
             }}
             disabled={mode === "edit" || busy}
           >
-            <option value="PARKING_SLOT">PARKING_SLOT (Ô đỗ xe)</option>
-            <option value="NO_PARKING">NO_PARKING (Vùng cấm đỗ)</option>
+            <option value="PARKING_SLOT">Ô đỗ xe (PARKING_SLOT)</option>
+            <option value="NO_PARKING">Vùng cấm đỗ (NO_PARKING)</option>
           </select>
           {mode === "edit" ? (
             <span className="field-hint">
@@ -277,8 +283,87 @@ export function ZoneForm({
             </button>
           </div>
 
+          {polygon.length >= 3 ? (
+            <div
+              className="zone-form__whole-move"
+              role="group"
+              aria-label="Di chuyển cả vùng"
+            >
+              <div className="zone-form__whole-move-header">
+                <span className="field-label">Di chuyển cả vùng</span>
+                <label className="zone-form__step-label">
+                  <span>Bước</span>
+                  <select
+                    aria-label="Bước dịch chuyển cả vùng"
+                    className="zone-form__step-select"
+                    value={String(wholeMoveStep)}
+                    onChange={(event) => {
+                      const parsed = Number(event.target.value);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        setWholeMoveStep(parsed);
+                      }
+                    }}
+                    disabled={busy}
+                  >
+                    {WHOLE_MOVE_STEPS.map((step) => (
+                      <option key={step} value={String(step)}>
+                        {step}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="zone-form__nudge-group">
+                <button
+                  type="button"
+                  className="zone-form__nudge-btn"
+                  aria-label="Dịch cả vùng sang trái"
+                  onClick={() => {
+                    onNudgeWholePolygon(-wholeMoveStep, 0);
+                  }}
+                  disabled={busy}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  className="zone-form__nudge-btn"
+                  aria-label="Dịch cả vùng sang phải"
+                  onClick={() => {
+                    onNudgeWholePolygon(wholeMoveStep, 0);
+                  }}
+                  disabled={busy}
+                >
+                  →
+                </button>
+                <button
+                  type="button"
+                  className="zone-form__nudge-btn"
+                  aria-label="Dịch cả vùng lên trên"
+                  onClick={() => {
+                    onNudgeWholePolygon(0, -wholeMoveStep);
+                  }}
+                  disabled={busy}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="zone-form__nudge-btn"
+                  aria-label="Dịch cả vùng xuống dưới"
+                  onClick={() => {
+                    onNudgeWholePolygon(0, wholeMoveStep);
+                  }}
+                  disabled={busy}
+                >
+                  ↓
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {polygon.length === 0 ? (
-            <p className="field-hint" style={{ margin: 0 }}>
+            <p className="field-hint zone-form__empty-hint">
               Chưa có đỉnh nào. Nhấp lên ảnh tham chiếu hoặc nhấn &quot;Thêm
               đỉnh&quot;.
             </p>
@@ -400,7 +485,7 @@ export function ZoneForm({
         </div>
 
         {createDisabled ? (
-          <p className="field-hint" role="status" style={{ margin: 0 }}>
+          <p className="field-hint zone-form__empty-hint" role="status">
             Cần ảnh tham chiếu từ camera ONLINE mới có thể tạo vùng mới.
           </p>
         ) : null}
@@ -414,6 +499,16 @@ export function ZoneForm({
             >
               {saving ? "Đang lưu…" : "Lưu vùng"}
             </button>
+            {mode === "edit" && selectedZone ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={onDuplicateZone}
+                disabled={busy}
+              >
+                Nhân bản vùng
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn"

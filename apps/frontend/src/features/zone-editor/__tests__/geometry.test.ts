@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   computeContainedMediaRect,
+  duplicatePolygonOffset,
   normalizedToPixel,
   pixelToNormalized,
+  translatePolygonClamped,
   validateNormalizedPolygon,
 } from "../../../lib/geometry";
 
@@ -120,5 +122,108 @@ describe("validateNormalizedPolygon", () => {
       [0.4, 0.4],
     ]);
     expect(result.valid).toBe(false);
+  });
+});
+
+describe("translatePolygonClamped", () => {
+  it("returns empty array for empty polygon", () => {
+    expect(translatePolygonClamped([], 0.1, 0.1)).toEqual([]);
+  });
+
+  it("shifts all vertices uniformly when inside bounds", () => {
+    const moved = translatePolygonClamped(
+      [
+        [0.1, 0.2],
+        [0.3, 0.2],
+        [0.3, 0.5],
+        [0.1, 0.5],
+      ],
+      0.05,
+      -0.05,
+    );
+    expect(moved).toEqual([
+      [0.15, 0.15],
+      [0.35, 0.15],
+      [0.35, 0.45],
+      [0.15, 0.45],
+    ]);
+  });
+
+  it("clamps at right and bottom edges while preserving exact width and height", () => {
+    const poly = [
+      [0.7, 0.6],
+      [0.9, 0.6],
+      [0.9, 0.85],
+      [0.7, 0.85],
+    ] as const;
+    const moved = translatePolygonClamped(poly, 0.25, 0.3);
+    expect(moved).toEqual([
+      [0.8, 0.75],
+      [1, 0.75],
+      [1, 1],
+      [0.8, 1],
+    ]);
+    const p0 = moved[0];
+    const p1 = moved[1];
+    const p2 = moved[2];
+    expect(p0).toBeDefined();
+    expect(p1).toBeDefined();
+    expect(p2).toBeDefined();
+    if (p0 && p1 && p2) {
+      expect(p1[0] - p0[0]).toBeCloseTo(0.2, 4);
+      expect(p2[1] - p1[1]).toBeCloseTo(0.25, 4);
+    }
+  });
+
+  it("clamps at left and top edges while preserving exact width and height", () => {
+    const poly = [
+      [0.05, 0.1],
+      [0.25, 0.1],
+      [0.25, 0.4],
+      [0.05, 0.4],
+    ] as const;
+    const moved = translatePolygonClamped(poly, -0.2, -0.3);
+    expect(moved).toEqual([
+      [0, 0],
+      [0.2, 0],
+      [0.2, 0.3],
+      [0, 0.3],
+    ]);
+  });
+});
+
+describe("duplicatePolygonOffset", () => {
+  it("returns empty array for empty polygon", () => {
+    expect(duplicatePolygonOffset([])).toEqual([]);
+  });
+
+  it("applies default positive offset when space is available", () => {
+    const duplicated = duplicatePolygonOffset([
+      [0.1, 0.2],
+      [0.3, 0.2],
+      [0.3, 0.4],
+      [0.1, 0.4],
+    ]);
+    expect(duplicated).toEqual([
+      [0.13, 0.23],
+      [0.33, 0.23],
+      [0.33, 0.43],
+      [0.13, 0.43],
+    ]);
+  });
+
+  it("falls back to negative offset when stuck at bottom-right corner", () => {
+    const duplicated = duplicatePolygonOffset([
+      [0.8, 0.8],
+      [1, 0.8],
+      [1, 1],
+      [0.8, 1],
+    ]);
+    expect(duplicated).toEqual([
+      [0.77, 0.77],
+      [0.97, 0.77],
+      [0.97, 0.97],
+      [0.77, 0.97],
+    ]);
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from "react";
+import { useModalFocusTrap } from "../lib/focusTrap";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -25,13 +26,15 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const titleId = useId();
   const descId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useModalFocusTrap(open, dialogRef, cancelBtnRef);
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    cancelBtnRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !busy) {
         onCancel();
@@ -58,11 +61,13 @@ export function ConfirmDialog({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descId}
+        tabIndex={-1}
       >
         <h2 id={titleId} className="modal-dialog__title">
           {title}

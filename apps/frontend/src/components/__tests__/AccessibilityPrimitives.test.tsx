@@ -1,0 +1,277 @@
+import { useState } from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../../App";
+import type {
+  CameraListResponse,
+  CameraStatusLogListResponse,
+  LotOccupancySummary,
+  LotSlotsResponse,
+  SystemHealthResponse,
+  SystemSettingsResponse,
+  ViolationListResponse,
+  ZoneListResponse,
+} from "../../api/types";
+import { AppShell } from "../AppShell";
+import { ConfirmDialog } from "../ConfirmDialog";
+
+class FakeEventSource {
+  public readonly url: string;
+  public readonly withCredentials: boolean;
+
+  constructor(url: string | URL, init?: EventSourceInit) {
+    this.url = String(url);
+    this.withCredentials = init?.withCredentials ?? false;
+  }
+
+  public addEventListener(): void {}
+
+  public removeEventListener(): void {}
+
+  public close(): void {}
+}
+
+const EMPTY_CAMERAS: CameraListResponse = { items: [] };
+
+const EMPTY_SUMMARY: LotOccupancySummary = {
+  lot_id: "default-lot",
+  lot_name: "Bãi xe trung tâm",
+  active_cameras: 0,
+  online_cameras: 0,
+  total_slots: 0,
+  empty_slots: 0,
+  occupied_slots: 0,
+  unknown_slots: 0,
+  updated_at: null,
+  cameras: [],
+};
+
+const EMPTY_SLOTS: LotSlotsResponse = {
+  lot_id: "default-lot",
+  updated_at: null,
+  items: [],
+};
+
+const EMPTY_ZONES: ZoneListResponse = { items: [] };
+
+const EMPTY_VIOLATIONS: ViolationListResponse = {
+  items: [],
+  pagination: {
+    limit: 50,
+    next_cursor: null,
+    has_more: false,
+  },
+};
+
+const SAMPLE_HEALTH: SystemHealthResponse = {
+  worker_status: "NO_CAMERAS",
+  worker_pid: 1234,
+  worker_rss_mb: 128,
+  execution_provider: "CPU",
+  snapshot_storage_used_mb: 0,
+  snapshot_quota_mb: 1024,
+  config_version: 1,
+  server_time: "2026-12-25T09:00:00Z",
+  cameras: [],
+};
+
+const SAMPLE_SETTINGS: SystemSettingsResponse = {
+  ttl_days: 7,
+  debounce_occupied_sec: 3,
+  debounce_empty_sec: 3,
+  grace_period_sec: 5,
+  default_violation_threshold_sec: 15,
+  camera_offline_timeout_sec: 10,
+  bottom_band_ratio: 0.25,
+  snapshot_quota_mb: 1024,
+  config_version: 1,
+  lan_readonly_enabled: false,
+  updated_at: "2026-12-25T09:00:00Z",
+};
+
+const EMPTY_LOGS: CameraStatusLogListResponse = {
+  items: [],
+  pagination: {
+    limit: 50,
+    next_cursor: null,
+    has_more: false,
+  },
+};
+
+function makeJsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function ConfirmDialogHarness() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Mở hộp thoại xác nhận
+      </button>
+      <ConfirmDialog
+        open={open}
+        title="Xác nhận xóa vùng"
+        message="Bạn có chắc chắn muốn xóa vùng này không?"
+        confirmLabel="Xóa vùng"
+        onConfirm={() => setOpen(false)}
+        onCancel={() => setOpen(false)}
+      />
+    </div>
+  );
+}
+
+describe("ConfirmDialog focus trap", () => {
+  it("moves focus into dialog, wraps Tab and Shift+Tab inside dialog, and restores focus on close", async () => {
+    const user = userEvent.setup();
+    render(<ConfirmDialogHarness />);
+
+    const triggerButton = screen.getByRole("button", {
+      name: "Mở hộp thoại xác nhận",
+    });
+    await user.click(triggerButton);
+
+    const cancelButton = screen.getByRole("button", { name: "Hủy" });
+    const confirmButton = screen.getByRole("button", { name: "Xóa vùng" });
+
+    expect(cancelButton).toHaveFocus();
+
+    await user.tab();
+    expect(confirmButton).toHaveFocus();
+
+    await user.tab();
+    expect(cancelButton).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(confirmButton).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(cancelButton).toHaveFocus();
+
+    await user.click(cancelButton);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(triggerButton).toHaveFocus();
+  });
+
+  it("closes on Escape and restores focus to trigger button", async () => {
+    const user = userEvent.setup();
+    render(<ConfirmDialogHarness />);
+
+    const triggerButton = screen.getByRole("button", {
+      name: "Mở hộp thoại xác nhận",
+    });
+    await user.click(triggerButton);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(triggerButton).toHaveFocus();
+  });
+});
+
+describe("AppShell skip link", () => {
+  it("renders skip link targeting #main-content before sidebar and main landmark", () => {
+    const { container } = render(
+      <AppShell currentRoute="/" onNavigate={vi.fn()}>
+        <p>Nội dung thử nghiệm</p>
+      </AppShell>,
+    );
+
+    const skipLink = screen.getByRole("link", {
+      name: "Bỏ qua tới nội dung chính",
+    });
+    expect(skipLink).toHaveAttribute("href", "#main-content");
+    expect(skipLink).toHaveClass("skip-link");
+
+    const shell = container.querySelector(".app-shell");
+    expect(shell?.firstElementChild).toBe(skipLink);
+
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main-content");
+  });
+});
+
+describe("App document title", () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalTitle = document.title;
+
+  beforeEach(() => {
+    window.history.pushState(null, "", "/");
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/summary")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_SLOTS));
+        }
+        if (url.includes("/zones")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_ZONES));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_VIOLATIONS));
+        }
+        if (url.includes("/system/health")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_HEALTH));
+        }
+        if (url.includes("/system/settings")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SETTINGS));
+        }
+        if (url.includes("/system/logs")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_LOGS));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_CAMERAS));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+  });
+
+  afterEach(() => {
+    document.title = originalTitle;
+    window.history.pushState(null, "", "/");
+    globalThis.EventSource = originalEventSource;
+    vi.unstubAllGlobals();
+  });
+
+  it("updates document.title across all four routes", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+    });
+
+    await user.click(screen.getByRole("link", { name: "Thiết kế vùng" }));
+    await waitFor(() => {
+      expect(document.title).toBe("Thiết kế vùng — Smart Parking");
+    });
+
+    await user.click(screen.getByRole("link", { name: "Vi phạm đỗ sai" }));
+    await waitFor(() => {
+      expect(document.title).toBe("Vi phạm đỗ sai — Smart Parking");
+    });
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    await waitFor(() => {
+      expect(document.title).toBe("Camera & Hệ thống — Smart Parking");
+    });
+
+    await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+    });
+  });
+});

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -85,7 +85,17 @@ function makeSettings(): SystemSettingsResponse {
 
 function makeLogs(): CameraStatusLogListResponse {
   return {
-    items: [],
+    items: [
+      {
+        log_id: 1,
+        camera_id: "cam-1",
+        event_type: "CONNECTIVITY_CHANGE",
+        previous_connectivity: "OFFLINE",
+        new_connectivity: "ONLINE",
+        message: "Camera reconnected",
+        occurred_at: "2026-05-01T09:59:00Z",
+      },
+    ],
     pagination: {
       limit: 20,
       next_cursor: null,
@@ -139,6 +149,17 @@ describe("SystemHealthPage", () => {
     expect(screen.getByText("PID 4321")).toBeInTheDocument();
     expect(screen.getByText("RSS: 312.5 MB")).toBeInTheDocument();
     expect(screen.getByText("v3")).toBeInTheDocument();
+
+    const logsSection = screen.getByRole("region", {
+      name: "Nhật ký hệ thống và camera",
+    });
+    expect(
+      (
+        await within(logsSection).findAllByText(
+          "Đổi kết nối (CONNECTIVITY_CHANGE)",
+        )
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it("opens ConfirmDialog before sending DELETE /api/v1/cameras/{id}", async () => {
@@ -275,5 +296,72 @@ describe("SystemHealthPage", () => {
     unmount();
 
     expect(clearIntervalSpy).toHaveBeenCalledWith(intervalHandle);
+  });
+
+  it("pauses health polling when tab is hidden and resumes on visibilitychange to visible", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    let healthFetchCount = 0;
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        healthFetchCount += 1;
+        return jsonResponse(makeHealth());
+      }
+      return undefined;
+    });
+
+    let currentVisibility: DocumentVisibilityState = "visible";
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => currentVisibility,
+    });
+
+    try {
+      render(<SystemHealthPage onNavigate={vi.fn()} />);
+      await screen.findByText("Đang chạy chế độ CPU-only");
+      expect(healthFetchCount).toBe(1);
+
+      const healthIntervalCall = setIntervalSpy.mock.calls.find(
+        (args) => args[1] === 5000,
+      );
+      expect(healthIntervalCall).toBeDefined();
+      const pollCallback = healthIntervalCall?.[0] as () => void;
+
+      currentVisibility = "hidden";
+      act(() => {
+        pollCallback();
+      });
+      expect(healthFetchCount).toBe(1);
+
+      currentVisibility = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => {
+        expect(healthFetchCount).toBe(2);
+      });
+
+      act(() => {
+        pollCallback();
+      });
+      await waitFor(() => {
+        expect(healthFetchCount).toBe(3);
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(
+          document,
+          "visibilityState",
+          originalDescriptor,
+        );
+      } else {
+        delete (document as unknown as Record<string, unknown>)
+          .visibilityState;
+      }
+    }
   });
 });

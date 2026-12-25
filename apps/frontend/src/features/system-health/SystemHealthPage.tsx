@@ -110,11 +110,22 @@ export function SystemHealthPage({ onNavigate }: SystemHealthPageProps) {
     fetchCameras();
 
     const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "hidden") {
+        return;
+      }
       fetchHealth(false);
     }, HEALTH_POLL_INTERVAL_MS);
 
+    const handleVisibilityChange = (): void => {
+      if (document.visibilityState === "visible") {
+        fetchHealth(false);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       healthAbortRef.current?.abort();
       camerasAbortRef.current?.abort();
     };
@@ -255,7 +266,7 @@ export function SystemHealthPage({ onNavigate }: SystemHealthPageProps) {
                 </span>
               ) : (
                 <span className="health-kpi-card__sub">
-                  Execution provider đang hoạt động
+                  Đang tăng tốc phần cứng
                 </span>
               )}
             </article>
