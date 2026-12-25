@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import signal
 import socket
 import subprocess
 import urllib.request
@@ -14,14 +15,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apps.desktop import launcher
 from apps.desktop.launcher import (
     DESKTOP_SEAM_ENV_VARS,
     ENV_APP_ENV_FILE,
     FORBIDDEN_DOTENV_KEYS,
     build_backend_env,
+    cleanup_stale_profile_dirs,
+    ensure_port_available,
     find_free_port,
     is_early_browser_exit,
     load_launcher_env,
+    main,
     parse_env_file,
     request_backend_shutdown,
     resolve_host_and_local_host,
@@ -29,6 +34,7 @@ from apps.desktop.launcher import (
     resolve_repo_path,
     stop_backend_process,
     wait_for_ready,
+    warn_if_model_missing,
 )
 from tests._helpers import REPO_ROOT
 
@@ -38,6 +44,66 @@ def test_find_free_port_returns_bindable_port() -> None:
     assert 1024 <= port <= 65535
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", port))
+
+
+def test_ensure_port_available_passes_when_free_and_fails_when_occupied() -> None:
+    free_port = find_free_port("127.0.0.1")
+    ensure_port_available("127.0.0.1", free_port)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        busy_port = int(occupied.getsockname()[1])
+        with pytest.raises(OSError, match=str(busy_port)):
+            ensure_port_available("127.0.0.1", busy_port)
+
+
+def test_cleanup_stale_profile_dirs_removes_only_expired_profile_dirs(tmp_path: Path) -> None:
+    now = 10_000.0
+    stale_dir = tmp_path / "smart-parking-profile-old123"
+    fresh_dir = tmp_path / "smart-parking-profile-new456"
+    other_dir = tmp_path / "other-temp-dir"
+    stale_file = tmp_path / "smart-parking-profile-notadir.txt"
+
+    stale_dir.mkdir()
+    (stale_dir / "nested.txt").write_text("old", encoding="utf-8")
+    fresh_dir.mkdir()
+    other_dir.mkdir()
+    stale_file.write_text("file", encoding="utf-8")
+
+    os.utime(stale_dir, (now - 7200.0, now - 7200.0))
+    os.utime(fresh_dir, (now - 120.0, now - 120.0))
+    os.utime(other_dir, (now - 7200.0, now - 7200.0))
+    os.utime(stale_file, (now - 7200.0, now - 7200.0))
+
+    removed = cleanup_stale_profile_dirs(tmp_path, max_age_sec=3600.0, now_epoch=now)
+
+    assert removed == 1
+    assert not stale_dir.exists()
+    assert fresh_dir.is_dir()
+    assert other_dir.is_dir()
+    assert stale_file.is_file()
+
+
+def test_warn_if_model_missing_respects_file_presence_and_spawn_flag(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing_model = tmp_path / "missing.onnx"
+    existing_model = tmp_path / "yolo.onnx"
+    existing_model.write_bytes(b"onnx")
+
+    warn_if_model_missing({}, missing_model)
+    captured = capsys.readouterr()
+    assert "Warning: ONNX model not found" in captured.err
+    assert str(missing_model) in captured.err
+
+    warn_if_model_missing({}, existing_model)
+    assert capsys.readouterr().err == ""
+
+    for disabled_val in ("false", "0", "no", "off", "FALSE"):
+        warn_if_model_missing({"APP_WORKER_SPAWN_ENABLED": disabled_val}, missing_model)
+        assert capsys.readouterr().err == ""
 
 
 def test_build_backend_env_sets_all_seam_vars(tmp_path: Path) -> None:
@@ -235,7 +301,7 @@ def test_stop_backend_process_requests_shutdown_and_escalates_on_timeout() -> No
     proc.kill.assert_called_once()
 
 
-def test_parse_env_file_blocks_lowercase_tokens_and_handles_escaped_backslashes(
+def test_parse_env_file_blocks_lowercase_tokens_and_normalizes_app_keys(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -250,6 +316,8 @@ def test_parse_env_file_blocks_lowercase_tokens_and_handles_escaped_backslashes(
                 "app_shutdown_token=lower-shutdown-secret",
                 "app_worker_token=lower-worker-secret",
                 "app_host=0.0.0.0",
+                "app_allowed_hosts=192.168.0.10",
+                "custom_flag=keep_case",
             ]
         ),
         encoding="utf-8",
@@ -261,6 +329,11 @@ def test_parse_env_file_blocks_lowercase_tokens_and_handles_escaped_backslashes(
     assert parsed["APP_DATA_DIR"] == "C:\\data\\"
     assert parsed["APP_TRAILING"] == "abc\\\\"
     assert parsed["APP_QUOTED"] == 'say "hi"'
+    assert parsed["APP_HOST"] == "0.0.0.0"
+    assert parsed["APP_ALLOWED_HOSTS"] == "192.168.0.10"
+    assert parsed["custom_flag"] == "keep_case"
+    assert "app_host" not in parsed
+    assert "app_allowed_hosts" not in parsed
     assert "app_launch_token" not in parsed
     assert "app_shutdown_token" not in parsed
     assert "app_worker_token" not in parsed
@@ -277,7 +350,9 @@ def test_parse_env_file_blocks_lowercase_tokens_and_handles_escaped_backslashes(
         default_env_path=env_file,
     )
     assert merged["APP_HOST"] == "127.0.0.1"
+    assert merged["APP_ALLOWED_HOSTS"] == "192.168.0.10"
     assert "app_host" not in merged
+    assert "app_allowed_hosts" not in merged
     assert all(k.upper() not in FORBIDDEN_DOTENV_KEYS for k in merged)
 
 
@@ -304,3 +379,251 @@ def test_launcher_loopback_requests_bypass_proxy_and_use_8s_shutdown_timeout() -
     proxy_handlers = [h for h in built_handlers if isinstance(h, urllib.request.ProxyHandler)]
     assert len(proxy_handlers) == 1
     assert proxy_handlers[0].proxies == {}
+
+
+def test_main_returns_1_on_configuration_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing_env = tmp_path / "nonexistent.env"
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: load_launcher_env(base_env={ENV_APP_ENV_FILE: str(missing_env)}),
+    )
+    with patch("apps.desktop.launcher.subprocess.Popen") as mock_popen:
+        assert main() == 1
+        mock_popen.assert_not_called()
+    assert "Configuration error" in capsys.readouterr().err
+
+    monkeypatch.setattr(launcher, "load_launcher_env", lambda: {"APP_PORT": "abc"})
+    with patch("apps.desktop.launcher.subprocess.Popen") as mock_popen:
+        assert main() == 1
+        mock_popen.assert_not_called()
+    assert "Configuration error" in capsys.readouterr().err
+
+
+def test_main_fails_fast_when_explicit_port_is_occupied(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        busy_port = int(occupied.getsockname()[1])
+
+        monkeypatch.setattr(
+            launcher,
+            "load_launcher_env",
+            lambda: {
+                "APP_HOST": "127.0.0.1",
+                "APP_PORT": str(busy_port),
+                "APP_WORKER_SPAWN_ENABLED": "false",
+            },
+        )
+        with patch("apps.desktop.launcher.subprocess.Popen") as mock_popen:
+            assert main() == 1
+            mock_popen.assert_not_called()
+
+    err = capsys.readouterr().err
+    assert str(busy_port) in err
+
+
+def test_main_distinguishes_early_backend_exit_vs_ready_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: {"APP_HOST": "127.0.0.1", "APP_WORKER_SPAWN_ENABLED": "false"},
+    )
+
+    exited_proc = MagicMock()
+    exited_proc.poll.return_value = 2
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", return_value=exited_proc),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=False),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 1
+        mock_stop.assert_called_once()
+    assert "Backend exited early with code 2." in capsys.readouterr().err
+
+    hanging_proc = MagicMock()
+    hanging_proc.poll.return_value = None
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", return_value=hanging_proc),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=False),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 1
+        mock_stop.assert_called_once()
+    assert "Backend failed to become ready in time." in capsys.readouterr().err
+
+
+def test_main_falls_back_to_manual_url_when_browser_missing_or_popen_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: {"APP_HOST": "127.0.0.1", "APP_WORKER_SPAWN_ENABLED": "false"},
+    )
+
+    backend_proc = MagicMock()
+    backend_proc.poll.return_value = None
+
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", return_value=backend_proc),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=True),
+        patch("apps.desktop.launcher.find_browser_executable", return_value=None),
+        patch("apps.desktop.launcher._wait_for_interrupt", side_effect=KeyboardInterrupt),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 0
+        mock_stop.assert_called_once()
+    out = capsys.readouterr().out
+    assert "/__launch?t=" in out
+
+    created_profiles: list[Path] = []
+
+    def _fake_mkdtemp(*, prefix: str) -> str:
+        p = tmp_path / f"{prefix}test"
+        p.mkdir()
+        created_profiles.append(p)
+        return str(p)
+
+    def _popen_fail_second(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        if "uvicorn" in cmd:
+            return backend_proc
+        raise OSError("browser binary cannot execute")
+
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", side_effect=_popen_fail_second),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=True),
+        patch(
+            "apps.desktop.launcher.find_browser_executable",
+            return_value=tmp_path / "msedge.exe",
+        ),
+        patch("apps.desktop.launcher.cleanup_stale_profile_dirs", return_value=0) as mock_cleanup,
+        patch("apps.desktop.launcher.tempfile.mkdtemp", side_effect=_fake_mkdtemp),
+        patch("apps.desktop.launcher._wait_for_interrupt", side_effect=KeyboardInterrupt),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 0
+        mock_cleanup.assert_called_once()
+        mock_stop.assert_called_once()
+
+    captured = capsys.readouterr()
+    assert "OSError" in captured.err
+    assert "/__launch?t=" in captured.out
+    assert len(created_profiles) == 1
+    assert not created_profiles[0].exists()
+
+
+def test_main_keeps_backend_alive_on_edge_startup_boost_early_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: {"APP_HOST": "127.0.0.1", "APP_WORKER_SPAWN_ENABLED": "false"},
+    )
+
+    backend_proc = MagicMock()
+    backend_proc.poll.return_value = None
+    browser_proc = MagicMock()
+    browser_proc.poll.return_value = 0
+
+    def _popen_pair(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        return backend_proc if "uvicorn" in cmd else browser_proc
+
+    profile_path = tmp_path / "smart-parking-profile-boost"
+
+    def _fake_mkdtemp(*, prefix: str) -> str:
+        assert prefix == "smart-parking-profile-"
+        profile_path.mkdir()
+        return str(profile_path)
+
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", side_effect=_popen_pair),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=True),
+        patch(
+            "apps.desktop.launcher.find_browser_executable",
+            return_value=tmp_path / "msedge.exe",
+        ),
+        patch("apps.desktop.launcher.cleanup_stale_profile_dirs", return_value=1) as mock_cleanup,
+        patch("apps.desktop.launcher.tempfile.mkdtemp", side_effect=_fake_mkdtemp),
+        patch("apps.desktop.launcher.time.monotonic", side_effect=[100.0, 100.4]),
+        patch(
+            "apps.desktop.launcher._wait_for_interrupt",
+            side_effect=KeyboardInterrupt,
+        ) as mock_wait,
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 0
+        mock_cleanup.assert_called_once()
+        mock_wait.assert_called_once()
+        mock_stop.assert_called_once()
+
+    assert "Startup Boost" in capsys.readouterr().out
+    assert not profile_path.exists()
+
+
+def test_main_installs_handles_and_restores_sigterm_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not hasattr(signal, "SIGTERM"):
+        return
+
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: {"APP_HOST": "127.0.0.1", "APP_WORKER_SPAWN_ENABLED": "false"},
+    )
+
+    backend_proc = MagicMock()
+    backend_proc.poll.return_value = None
+
+    original_handler = signal.getsignal(signal.SIGTERM)
+    installed_handlers: list[Any] = []
+    real_signal = signal.signal
+
+    def _spy_signal(signum: int, handler: Any) -> Any:
+        if signum == signal.SIGTERM:
+            installed_handlers.append(handler)
+        return real_signal(signum, handler)
+
+    def _trigger_sigterm_while_waiting(
+        proc: Any,
+        *,
+        stop_event: Any = None,
+    ) -> None:
+        assert len(installed_handlers) >= 1
+        assert callable(installed_handlers[0])
+        installed_handlers[0](signal.SIGTERM, None)
+        assert stop_event is not None and stop_event.is_set()
+
+    with (
+        patch("apps.desktop.launcher.signal.signal", side_effect=_spy_signal),
+        patch("apps.desktop.launcher.subprocess.Popen", return_value=backend_proc),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=True),
+        patch("apps.desktop.launcher.find_browser_executable", return_value=None),
+        patch(
+            "apps.desktop.launcher._wait_for_interrupt",
+            side_effect=_trigger_sigterm_while_waiting,
+        ),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 0
+        mock_stop.assert_called_once()
+
+    assert signal.getsignal(signal.SIGTERM) == original_handler
+    assert len(installed_handlers) == 2
+    assert installed_handlers[1] == original_handler
