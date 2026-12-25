@@ -12,10 +12,12 @@ import type {
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/geometry";
 
 export interface SettingsFormProps {
-  onSaved?: (settings: SystemSettingsResponse) => void;
+  onSaved?: ((settings: SystemSettingsResponse) => void) | undefined;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 interface SettingsDraft {
@@ -177,11 +179,7 @@ function isDraftDirty(
   );
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-export function SettingsForm({ onSaved }: SettingsFormProps) {
+export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
   const [savedSettings, setSavedSettings] =
     useState<SystemSettingsResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
@@ -303,6 +301,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
   };
 
   const isDirty = isDraftDirty(draft, savedSettings);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   return (
     <section className="card" aria-label="Cấu hình hệ thống">
@@ -454,7 +462,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.debounce_occupied_sec
                     ? "setting-debounce-occupied-error"
-                    : undefined
+                    : "setting-debounce-occupied-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -464,7 +472,9 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 1 giây.</span>
+              <span id="setting-debounce-occupied-hint" className="field-hint">
+                Tối thiểu 1 giây.
+              </span>
               <FieldError
                 id="setting-debounce-occupied-error"
                 message={fieldErrors.debounce_occupied_sec}
@@ -486,7 +496,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.debounce_empty_sec
                     ? "setting-debounce-empty-error"
-                    : undefined
+                    : "setting-debounce-empty-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -496,7 +506,9 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 1 giây.</span>
+              <span id="setting-debounce-empty-hint" className="field-hint">
+                Tối thiểu 1 giây.
+              </span>
               <FieldError
                 id="setting-debounce-empty-error"
                 message={fieldErrors.debounce_empty_sec}
@@ -518,7 +530,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.grace_period_sec
                     ? "setting-grace-period-error"
-                    : undefined
+                    : "setting-grace-period-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -528,7 +540,9 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Lớn hơn hoặc bằng 0 giây.</span>
+              <span id="setting-grace-period-hint" className="field-hint">
+                Lớn hơn hoặc bằng 0 giây.
+              </span>
               <FieldError
                 id="setting-grace-period-error"
                 message={fieldErrors.grace_period_sec}
@@ -555,7 +569,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.default_violation_threshold_sec
                     ? "setting-default-violation-threshold-error"
-                    : undefined
+                    : "setting-default-violation-threshold-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -568,7 +582,12 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 5 giây.</span>
+              <span
+                id="setting-default-violation-threshold-hint"
+                className="field-hint"
+              >
+                Tối thiểu 5 giây.
+              </span>
               <FieldError
                 id="setting-default-violation-threshold-error"
                 message={fieldErrors.default_violation_threshold_sec}
@@ -593,7 +612,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.camera_offline_timeout_sec
                     ? "setting-camera-offline-timeout-error"
-                    : undefined
+                    : "setting-camera-offline-timeout-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -606,7 +625,12 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 5 giây.</span>
+              <span
+                id="setting-camera-offline-timeout-hint"
+                className="field-hint"
+              >
+                Tối thiểu 5 giây.
+              </span>
               <FieldError
                 id="setting-camera-offline-timeout-error"
                 message={fieldErrors.camera_offline_timeout_sec}
@@ -628,7 +652,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-describedby={
                   fieldErrors.bottom_band_ratio
                     ? "setting-bottom-band-error"
-                    : undefined
+                    : "setting-bottom-band-hint"
                 }
                 onChange={(event) => {
                   setDraft((prev) =>
@@ -638,7 +662,9 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   );
                 }}
               />
-              <span className="field-hint">Giá trị trong khoảng (0, 1].</span>
+              <span id="setting-bottom-band-hint" className="field-hint">
+                Giá trị trong khoảng (0, 1].
+              </span>
               <FieldError
                 id="setting-bottom-band-error"
                 message={fieldErrors.bottom_band_ratio}

@@ -343,6 +343,12 @@ describe("ViolationsPage", () => {
     expect(fromInput).toHaveAttribute("aria-invalid", "true");
     expect(toInput).toHaveAttribute("aria-invalid", "true");
     expect(violationFetchCount).toBe(2);
+
+    const historySection = screen.getByRole("region", {
+      name: "Lịch sử vi phạm",
+    });
+    expect(historySection).toHaveClass("violations-table--stale");
+    expect(historySection).toHaveAttribute("aria-disabled", "true");
   });
 
   it("renders modal dialog with tabIndex=-1 and keeps loading evidence inside evidence-box__frame", async () => {

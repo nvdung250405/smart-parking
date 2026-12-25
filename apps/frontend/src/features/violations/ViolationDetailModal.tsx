@@ -6,6 +6,7 @@ import type {
   ViolationStatusUpdate,
 } from "../../api/types";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import { useModalFocusTrap } from "../../lib/focusTrap";
 import { formatDuration, formatLocalTime } from "../../lib/geometry";
 import { EvidenceImage } from "./EvidenceImage";
@@ -27,10 +28,6 @@ export function formatTerminationReason(
     case null:
       return "—";
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 export function ViolationDetailModal({

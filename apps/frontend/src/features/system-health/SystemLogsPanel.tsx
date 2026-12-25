@@ -7,6 +7,7 @@ import type {
 } from "../../api/types";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/geometry";
 
 export interface SystemLogsPanelProps {
@@ -28,10 +29,6 @@ const EVENT_TYPE_LABELS: Record<CameraLogEventType, string> = {
   WORKER_RESTART: "Khởi động lại AI (WORKER_RESTART)",
   EOF_LOOP_RESET: "Lặp lại video (EOF_LOOP_RESET)",
 };
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
   const [cameraId, setCameraId] = useState("");

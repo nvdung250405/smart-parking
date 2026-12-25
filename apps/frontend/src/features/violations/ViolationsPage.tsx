@@ -7,6 +7,7 @@ import type {
 } from "../../api/types";
 import { StatePanel } from "../../components/StatePanel";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import {
   formatDuration,
   formatLocalTime,
@@ -33,10 +34,6 @@ const INITIAL_FILTER: ViolationsFilter = {
 };
 
 const PAGE_LIMIT = 20;
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 function buildViolationQuery(
   filter: ViolationsFilter,
@@ -442,7 +439,11 @@ export function ViolationsPage() {
       ) : null}
 
       {!loading && !errorMessage && items.length > 0 ? (
-        <section className="card" aria-label="Lịch sử vi phạm">
+        <section
+          className={`card${dateRangeInvalid ? " violations-table--stale" : ""}`}
+          aria-label="Lịch sử vi phạm"
+          aria-disabled={dateRangeInvalid ? "true" : undefined}
+        >
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>

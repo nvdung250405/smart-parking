@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CameraListResponse,
+  CameraResponse,
   CameraStatusLogListResponse,
   SystemHealthResponse,
   SystemSettingsResponse,
@@ -105,7 +106,10 @@ function makeLogs(): CameraStatusLogListResponse {
 }
 
 function mockDefaultApi(
-  onRequest?: (method: string, url: string) => Response | undefined,
+  onRequest?: (
+    method: string,
+    url: string,
+  ) => Response | Promise<Response> | undefined,
 ): void {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -363,5 +367,79 @@ describe("SystemHealthPage", () => {
           .visibilityState;
       }
     }
+  });
+
+  it("links aria-describedby to hint elements for all numeric settings and locks Bật lại button while enabling", async () => {
+    const user = userEvent.setup();
+    let resolveEnable: (res: Response) => void = () => {};
+    let enablePatchCount = 0;
+
+    const firstCam = makeCameras().items[0];
+    if (!firstCam) {
+      throw new Error("Missing sample camera");
+    }
+    const disabledCam: CameraResponse = {
+      ...firstCam,
+      enabled: false,
+      connectivity: "OFFLINE",
+    };
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse({ items: [disabledCam] });
+      }
+      if (method === "PATCH" && url === "/api/v1/cameras/cam-1") {
+        enablePatchCount += 1;
+        return new Promise<Response>((resolve) => {
+          resolveEnable = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const hintLinkedFields = [
+      ["Debounce chuyển sang có xe (giây)", "setting-debounce-occupied-hint"],
+      ["Debounce chuyển sang trống (giây)", "setting-debounce-empty-hint"],
+      ["Thời gian ân hạn vi phạm (giây)", "setting-grace-period-hint"],
+      [
+        "Ngưỡng vi phạm mặc định (giây)",
+        "setting-default-violation-threshold-hint",
+      ],
+      [
+        "Thời gian chờ mất tín hiệu camera (giây)",
+        "setting-camera-offline-timeout-hint",
+      ],
+      [
+        "Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)",
+        "setting-bottom-band-hint",
+      ],
+    ] as const;
+
+    for (const [label, hintId] of hintLinkedFields) {
+      const input = await screen.findByLabelText(label);
+      expect(input).toHaveAttribute("aria-describedby", hintId);
+      expect(document.getElementById(hintId)).not.toBeNull();
+    }
+
+    const enableBtn = await screen.findByRole("button", { name: "Bật lại" });
+    await user.click(enableBtn);
+
+    const busyBtn = await screen.findByRole("button", { name: "Đang bật…" });
+    expect(busyBtn).toBeDisabled();
+    expect(enablePatchCount).toBe(1);
+
+    resolveEnable(
+      jsonResponse({
+        ...disabledCam,
+        enabled: true,
+        connectivity: "ONLINE",
+      }),
+    );
+
+    expect(
+      await screen.findByText(/Đã kích hoạt lại camera/),
+    ).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { AppShell } from "../AppShell";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { ErrorBoundary } from "../ErrorBoundary";
 
 class FakeEventSource {
   public readonly url: string;
@@ -273,5 +274,69 @@ describe("App document title", () => {
     await waitFor(() => {
       expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
     });
+  });
+
+  it("guards route navigation with ConfirmDialog when settings form has unsaved edits", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    const ttlInput = await screen.findByLabelText(/Thời gian lưu ảnh bằng chứng/);
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "14");
+
+    await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Rời khỏi trang hiện tại?"),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(document.title).toBe("Camera & Hệ thống — Smart Parking");
+
+    await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
+    const confirmDialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Rời trang" }),
+    );
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+    });
+  });
+});
+
+describe("ErrorBoundary", () => {
+  it("catches render errors and recovers on retry", async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    let shouldThrow = true;
+
+    function FlakyChild() {
+      if (shouldThrow) {
+        throw new Error("Boom render error");
+      }
+      return <p>Khôi phục thành công</p>;
+    }
+
+    try {
+      render(
+        <ErrorBoundary resetKey="k1">
+          <FlakyChild />
+        </ErrorBoundary>,
+      );
+
+      expect(screen.getByText("Đã xảy ra lỗi hiển thị")).toBeInTheDocument();
+      expect(screen.getByText("Boom render error")).toBeInTheDocument();
+
+      shouldThrow = false;
+      await user.click(screen.getByRole("button", { name: "Thử tải lại" }));
+
+      expect(screen.getByText("Khôi phục thành công")).toBeInTheDocument();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

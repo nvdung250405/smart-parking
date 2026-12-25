@@ -23,6 +23,8 @@ import {
   type ZoneResponse,
 } from "../../api/types";
 
+import { isAbortError } from "../../lib/errors";
+
 export interface LiveMonitorState {
   loading: boolean;
   error: string | null;
@@ -37,10 +39,6 @@ export interface LiveMonitorState {
   retry: () => void;
   acknowledgeViolation: (violationId: string) => Promise<void>;
   applyViolationUpdate: (updated: ViolationResponse) => void;
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 function patchCameraLastFrameAt(
@@ -168,6 +166,8 @@ export function useLiveMonitor(): LiveMonitorState {
   const camerasRef = useRef<CameraResponse[]>([]);
   const slotsRef = useRef<SlotStatusDetail[]>([]);
   const summaryRef = useRef<LotOccupancySummary | null>(null);
+  const resyncAbortRef = useRef<AbortController | null>(null);
+  const prevSseStateRef = useRef<SseConnectionState>("connecting");
 
   useEffect(() => {
     camerasRef.current = cameras;
@@ -181,29 +181,32 @@ export function useLiveMonitor(): LiveMonitorState {
     summaryRef.current = summary;
   }, [summary]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setActionError(null);
+  const fetchSnapshotData = useCallback(
+    async (signal: AbortSignal, silent: boolean): Promise<void> => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+        setActionError(null);
+      }
 
-    Promise.all([
-      getLotSummary(DEFAULT_LOT_ID, controller.signal),
-      listLotSlots(DEFAULT_LOT_ID, {}, controller.signal),
-      listCameras({ lotId: DEFAULT_LOT_ID }, controller.signal),
-      listViolations({ status: "OPEN", limit: 50 }, controller.signal),
-    ])
-      .then(async ([summaryRes, slotsRes, camerasRes, violationsRes]) => {
-        if (controller.signal.aborted) {
+      try {
+        const [summaryRes, slotsRes, camerasRes, violationsRes] =
+          await Promise.all([
+            getLotSummary(DEFAULT_LOT_ID, signal),
+            listLotSlots(DEFAULT_LOT_ID, {}, signal),
+            listCameras({ lotId: DEFAULT_LOT_ID }, signal),
+            listViolations({ status: "OPEN", limit: 50 }, signal),
+          ]);
+        if (signal.aborted) {
           return;
         }
         const nextCameras = camerasRes.items;
         const zoneResults = await Promise.allSettled(
           nextCameras.map((cam) =>
-            listCameraZones(cam.camera_id, "NO_PARKING", controller.signal),
+            listCameraZones(cam.camera_id, "NO_PARKING", signal),
           ),
         );
-        if (controller.signal.aborted) {
+        if (signal.aborted) {
           return;
         }
         const nextNoParkingZones: ZoneResponse[] = [];
@@ -237,24 +240,39 @@ export function useLiveMonitor(): LiveMonitorState {
         setNoParkingZones(nextNoParkingZones);
         setSummary(summaryRes);
         setOpenViolations(violationsRes.items);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
+        if (!silent) {
+          setLoading(false);
+        }
+      } catch (err: unknown) {
+        if (signal.aborted || isAbortError(err)) {
           return;
         }
-        setError(
-          isApiError(err)
-            ? err.message
-            : "Không thể tải dữ liệu giám sát. Vui lòng thử lại.",
-        );
-        setLoading(false);
-      });
+        if (!silent) {
+          setError(
+            isApiError(err)
+              ? err.message
+              : "Không thể tải dữ liệu giám sát. Vui lòng thử lại.",
+          );
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchSnapshotData(controller.signal, false);
     return () => {
       controller.abort();
     };
-  }, [reloadToken]);
+  }, [reloadToken, fetchSnapshotData]);
+
+  useEffect(() => {
+    return () => {
+      resyncAbortRef.current?.abort();
+    };
+  }, []);
 
   const applySseBatch = useCallback((events: readonly QueuedSseEvent[]) => {
     let nextCameras = camerasRef.current;
@@ -471,16 +489,32 @@ export function useLiveMonitor(): LiveMonitorState {
     }
   }, []);
 
+  const handleSseConnectionStateChange = useCallback(
+    (nextState: SseConnectionState) => {
+      const previous = prevSseStateRef.current;
+      prevSseStateRef.current = nextState;
+      setSseState(nextState);
+
+      if (previous === "reconnecting" && nextState === "connected") {
+        resyncAbortRef.current?.abort();
+        const controller = new AbortController();
+        resyncAbortRef.current = controller;
+        void fetchSnapshotData(controller.signal, true);
+      }
+    },
+    [fetchSnapshotData],
+  );
+
   useEffect(() => {
     const unsubscribe = subscribeMonitoringEvents({
       lotId: DEFAULT_LOT_ID,
       onBatch: applySseBatch,
-      onConnectionStateChange: setSseState,
+      onConnectionStateChange: handleSseConnectionStateChange,
     });
     return () => {
       unsubscribe();
     };
-  }, [applySseBatch]);
+  }, [applySseBatch, handleSseConnectionStateChange]);
 
   const retry = useCallback(() => {
     setReloadToken((prev) => prev + 1);

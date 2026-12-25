@@ -14,6 +14,8 @@ import {
 import { PolygonOverlay } from "./PolygonOverlay";
 
 const EMPTY_ZONES: readonly ZoneResponse[] = [];
+const STREAM_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000] as const;
+const MAX_AUTO_RETRIES = 5;
 
 export interface CameraFeedCardProps {
   camera: CameraResponse;
@@ -27,7 +29,9 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   noParkingZones = EMPTY_ZONES,
 }: CameraFeedCardProps) {
   const [paused, setPaused] = useState(false);
+  const [showLabels, setShowLabels] = useState(true);
   const [streamError, setStreamError] = useState(false);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [containerSize, setContainerSize] = useState<Size2D>({
     width: 640,
     height: 360,
@@ -39,17 +43,45 @@ export const CameraFeedCard = memo(function CameraFeedCard({
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const autoRetryCountRef = useRef(0);
 
   const isOffline = !camera.enabled || camera.connectivity === "OFFLINE";
   const streamActive = camera.enabled && camera.connectivity === "ONLINE" && !paused;
-  const streamUrl = useMemo(
+  const baseStreamUrl = useMemo(
     () => getCameraStreamUrl(camera.camera_id),
     [camera.camera_id],
   );
+  const streamUrl =
+    retryAttempt > 0 ? `${baseStreamUrl}?r=${retryAttempt}` : baseStreamUrl;
 
   useEffect(() => {
     setStreamError(false);
-  }, [streamActive, streamUrl]);
+    setRetryAttempt(0);
+    autoRetryCountRef.current = 0;
+  }, [streamActive, baseStreamUrl]);
+
+  useEffect(() => {
+    if (!streamActive || !streamError) {
+      return;
+    }
+    if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+      return;
+    }
+    const delayIndex = Math.min(
+      autoRetryCountRef.current,
+      STREAM_RETRY_DELAYS_MS.length - 1,
+    );
+    const delayMs = STREAM_RETRY_DELAYS_MS[delayIndex] ?? 2000;
+    const timerId = window.setTimeout(() => {
+      autoRetryCountRef.current += 1;
+      setStreamError(false);
+      setRetryAttempt((prev) => prev + 1);
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [streamActive, streamError]);
 
   useEffect(() => {
     const frameEl = frameRef.current;
@@ -103,7 +135,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
       imgEl.src = "";
       imgEl.removeAttribute("src");
     };
-  }, [streamActive, streamUrl]);
+  }, [streamActive, baseStreamUrl]);
 
   const mediaRect = useMemo(
     () => computeContainedMediaRect(containerSize, naturalSize),
@@ -142,6 +174,16 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           )}
         </div>
         <div className="camera-card__actions">
+          <button
+            type="button"
+            className="btn btn--sm"
+            aria-pressed={!showLabels}
+            onClick={() => {
+              setShowLabels((prev) => !prev);
+            }}
+          >
+            {showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+          </button>
           {camera.enabled && camera.connectivity === "ONLINE" ? (
             <button
               type="button"
@@ -167,6 +209,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             onLoad={(event) => {
               const target = event.currentTarget;
               setStreamError(false);
+              autoRetryCountRef.current = 0;
               if (target.naturalWidth > 0 && target.naturalHeight > 0) {
                 setNaturalSize({
                   width: target.naturalWidth,
@@ -201,8 +244,19 @@ export const CameraFeedCard = memo(function CameraFeedCard({
               Không thể tải khung hình MJPEG
             </p>
             <p className="camera-card__placeholder-desc">
-              Đang chờ kết nối lại từ bộ xử lý video.
+              Đang tự động thử kết nối lại từ bộ xử lý video.
             </p>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => {
+                autoRetryCountRef.current = 0;
+                setStreamError(false);
+                setRetryAttempt((prev) => prev + 1);
+              }}
+            >
+              Thử kết nối lại
+            </button>
           </div>
         ) : null}
 
@@ -210,6 +264,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           slots={slots}
           noParkingZones={noParkingZones}
           cameraOffline={isOffline}
+          showLabels={showLabels}
           rect={mediaRect}
           containerSize={containerSize}
         />

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, type AppRoute } from "./components/AppShell";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LiveMonitorPage } from "./features/live-monitor/LiveMonitorPage";
 import { SystemHealthPage } from "./features/system-health/SystemHealthPage";
 import { ViolationsPage } from "./features/violations/ViolationsPage";
@@ -29,6 +31,8 @@ export function App() {
   const [route, setRoute] = useState<AppRoute>(() =>
     normalizeRoute(window.location.pathname),
   );
+  const [isRouteDirty, setIsRouteDirty] = useState(false);
+  const [pendingRoute, setPendingRoute] = useState<AppRoute | null>(null);
 
   useEffect(() => {
     document.title = ROUTE_TITLES[route];
@@ -36,6 +40,8 @@ export function App() {
 
   useEffect(() => {
     const handlePopState = (): void => {
+      setIsRouteDirty(false);
+      setPendingRoute(null);
       setRoute(normalizeRoute(window.location.pathname));
     };
     window.addEventListener("popstate", handlePopState);
@@ -44,12 +50,42 @@ export function App() {
     };
   }, []);
 
-  const handleNavigate = useCallback((nextRoute: AppRoute) => {
+  useEffect(() => {
+    if (!isRouteDirty) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isRouteDirty]);
+
+  const performNavigate = useCallback((nextRoute: AppRoute) => {
+    setIsRouteDirty(false);
+    setPendingRoute(null);
     if (window.location.pathname !== nextRoute) {
       window.history.pushState(null, "", nextRoute);
     }
     setRoute(nextRoute);
   }, []);
+
+  const handleNavigate = useCallback(
+    (nextRoute: AppRoute) => {
+      if (nextRoute === route) {
+        return;
+      }
+      if (isRouteDirty) {
+        setPendingRoute(nextRoute);
+        return;
+      }
+      performNavigate(nextRoute);
+    },
+    [route, isRouteDirty, performNavigate],
+  );
 
   let content = <LiveMonitorPage onNavigate={handleNavigate} />;
   switch (route) {
@@ -57,19 +93,57 @@ export function App() {
       content = <LiveMonitorPage onNavigate={handleNavigate} />;
       break;
     case "/zones":
-      content = <ZoneEditorPage onNavigate={handleNavigate} />;
+      content = (
+        <ZoneEditorPage
+          onNavigate={handleNavigate}
+          onDirtyChange={setIsRouteDirty}
+        />
+      );
       break;
     case "/violations":
       content = <ViolationsPage />;
       break;
     case "/health":
-      content = <SystemHealthPage onNavigate={handleNavigate} />;
+      content = (
+        <SystemHealthPage
+          onNavigate={handleNavigate}
+          onDirtyChange={setIsRouteDirty}
+        />
+      );
       break;
   }
 
   return (
     <AppShell currentRoute={route} onNavigate={handleNavigate}>
-      {content}
+      <ErrorBoundary
+        resetKey={route}
+        onNavigateHome={
+          route !== "/"
+            ? () => {
+                performNavigate("/");
+              }
+            : undefined
+        }
+      >
+        {content}
+      </ErrorBoundary>
+
+      <ConfirmDialog
+        open={pendingRoute !== null}
+        title="Rời khỏi trang hiện tại?"
+        message="Bạn có thay đổi chưa được lưu. Nếu rời khỏi trang, các thay đổi này sẽ bị hủy bỏ."
+        confirmLabel="Rời trang"
+        cancelLabel="Ở lại"
+        danger
+        onCancel={() => {
+          setPendingRoute(null);
+        }}
+        onConfirm={() => {
+          if (pendingRoute !== null) {
+            performNavigate(pendingRoute);
+          }
+        }}
+      />
     </AppShell>
   );
 }

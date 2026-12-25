@@ -11,6 +11,7 @@ import {
   StatusBadge,
   WorkerStatusBadge,
 } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/geometry";
 import { CameraManager } from "./CameraManager";
 import { SettingsForm } from "./SettingsForm";
@@ -19,15 +20,15 @@ import "./system-health.css";
 
 export interface SystemHealthPageProps {
   onNavigate: (route: AppRoute) => void;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 const HEALTH_POLL_INTERVAL_MS = 5000;
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-export function SystemHealthPage({ onNavigate }: SystemHealthPageProps) {
+export function SystemHealthPage({
+  onNavigate,
+  onDirtyChange,
+}: SystemHealthPageProps) {
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -354,6 +355,7 @@ export function SystemHealthPage({ onNavigate }: SystemHealthPageProps) {
         onSaved={() => {
           fetchHealth(false);
         }}
+        onDirtyChange={onDirtyChange}
       />
 
       <SystemLogsPanel cameras={cameras} />

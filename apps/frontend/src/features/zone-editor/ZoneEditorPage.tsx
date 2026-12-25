@@ -23,6 +23,7 @@ import type { AppRoute } from "../../components/AppShell";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import {
   duplicatePolygonOffset,
   roundNormalized,
@@ -34,6 +35,7 @@ import "./zone-editor.css";
 
 export interface ZoneEditorPageProps {
   onNavigate: (route: AppRoute) => void;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 type PendingDiscardAction =
@@ -43,10 +45,6 @@ type PendingDiscardAction =
 
 const DUPLICATE_SUFFIX = " (bản sao)";
 const MAX_ZONE_LABEL_LENGTH = 64;
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 function polygonsEqual(
   a: readonly NormalizedPoint[],
@@ -80,7 +78,10 @@ function buildDuplicateLabel(base: string): string {
   return `${trimmed.slice(0, sliceLen)}${DUPLICATE_SUFFIX}`;
 }
 
-export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
+export function ZoneEditorPage({
+  onNavigate,
+  onDirtyChange,
+}: ZoneEditorPageProps) {
   const [loadingCameras, setLoadingCameras] = useState(true);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
@@ -293,6 +294,16 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     }
     return polygon.length > 0 || label.trim() !== "";
   }, [mode, selectedZone, label, zoneType, thresholdSec, polygon]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const applySelectZone = useCallback((zone: ZoneResponse) => {
     setNotice(null);

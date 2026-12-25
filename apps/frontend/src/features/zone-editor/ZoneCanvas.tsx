@@ -116,6 +116,12 @@ export function ZoneCanvas({
 
   useEffect(() => {
     setNaturalSize({ width: 0, height: 0 });
+  }, [cameraId]);
+
+  useEffect(() => {
+    if (blobUrl === null) {
+      setNaturalSize({ width: 0, height: 0 });
+    }
   }, [blobUrl]);
 
   useEffect(() => {

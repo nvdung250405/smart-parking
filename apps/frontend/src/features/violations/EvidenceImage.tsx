@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchProtectedImageBlob, isApiError } from "../../api/client";
 import type { SnapshotMeta } from "../../api/types";
+import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/geometry";
 
 export interface EvidenceImageProps {
@@ -15,10 +16,6 @@ type EvidenceState =
   | { kind: "loading" }
   | { kind: "ready"; objectUrl: string }
   | { kind: "error"; message: string };
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
   const [state, setState] = useState<EvidenceState>(() => {

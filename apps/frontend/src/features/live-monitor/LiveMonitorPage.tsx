@@ -315,7 +315,11 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                             tone="violation"
                             symbol="!"
                             label={
-                              violation.ended_at ? "Đã rời vùng" : "Đang vi phạm"
+                              violation.termination_reason === "CAMERA_OFFLINE"
+                                ? "Mất tín hiệu"
+                                : violation.ended_at
+                                  ? "Đã rời vùng"
+                                  : "Đang vi phạm"
                             }
                           />
                         </div>

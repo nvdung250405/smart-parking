@@ -17,6 +17,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/geometry";
 
 export interface CameraManagerProps {
@@ -47,10 +48,6 @@ const EMPTY_FORM: CameraFormState = {
   loopEnabled: false,
   enabled: true,
 };
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 function validateCameraForm(
   form: CameraFormState,
@@ -105,12 +102,21 @@ export function CameraManager({
     null,
   );
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [enablingCameraIds, setEnablingCameraIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
 
   const mutationAbortRef = useRef<AbortController | null>(null);
+  const enableAbortMapRef = useRef<Map<string, AbortController>>(new Map());
 
   useEffect(() => {
+    const enableControllers = enableAbortMapRef.current;
     return () => {
       mutationAbortRef.current?.abort();
+      for (const controller of enableControllers.values()) {
+        controller.abort();
+      }
+      enableControllers.clear();
     };
   }, []);
 
@@ -236,9 +242,16 @@ export function CameraManager({
   };
 
   const handleEnableCamera = async (camera: CameraResponse): Promise<void> => {
-    mutationAbortRef.current?.abort();
+    if (enablingCameraIds.has(camera.camera_id)) {
+      return;
+    }
     const controller = new AbortController();
-    mutationAbortRef.current = controller;
+    enableAbortMapRef.current.set(camera.camera_id, controller);
+    setEnablingCameraIds((prev) => {
+      const next = new Set(prev);
+      next.add(camera.camera_id);
+      return next;
+    });
 
     setActionBanner(null);
     try {
@@ -265,6 +278,17 @@ export function CameraManager({
           ? err.message
           : "Không thể kích hoạt camera. Vui lòng thử lại.",
       });
+    } finally {
+      if (enableAbortMapRef.current.get(camera.camera_id) === controller) {
+        enableAbortMapRef.current.delete(camera.camera_id);
+      }
+      if (!controller.signal.aborted) {
+        setEnablingCameraIds((prev) => {
+          const next = new Set(prev);
+          next.delete(camera.camera_id);
+          return next;
+        });
+      }
     }
   };
 
@@ -634,11 +658,14 @@ export function CameraManager({
                           <button
                             type="button"
                             className="btn btn--sm"
+                            disabled={enablingCameraIds.has(cam.camera_id)}
                             onClick={() => {
                               void handleEnableCamera(cam);
                             }}
                           >
-                            Bật lại
+                            {enablingCameraIds.has(cam.camera_id)
+                              ? "Đang bật…"
+                              : "Bật lại"}
                           </button>
                         )}
                         <button

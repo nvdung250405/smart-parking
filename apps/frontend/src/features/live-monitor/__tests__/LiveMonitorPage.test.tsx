@@ -63,6 +63,17 @@ class FakeEventSource {
     }
   }
 
+  public dispatchLifecycleEvent(type: "open" | "error"): void {
+    const event = new Event(type);
+    const set = this.listeners.get(type);
+    if (!set) {
+      return;
+    }
+    for (const fn of set) {
+      fn(event);
+    }
+  }
+
   public close(): void {
     this.closeCount += 1;
   }
@@ -525,5 +536,78 @@ describe("LiveMonitorPage", () => {
 
     expect(source?.closeCount).toBe(1);
     expect(img.getAttribute("src")).toBeNull();
+  });
+
+  it("shows Mất tín hiệu badge for CAMERA_OFFLINE violation instead of Đã rời vùng", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-offline",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:01:00Z",
+          detected_at: "2026-12-24T10:01:15Z",
+          ended_at: "2026-12-24T10:02:00Z",
+          termination_reason: "CAMERA_OFFLINE",
+          duration_sec: 60,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    const item = await screen.findByTestId("open-violation-vio-offline");
+    expect(within(item).getByText("Mất tín hiệu")).toBeInTheDocument();
+    expect(within(item).queryByText("Đã rời vùng")).not.toBeInTheDocument();
+  });
+
+  it("re-syncs snapshot data silently when SSE reconnects and supports MJPEG manual retry and label toggle", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const img = (await screen.findByAltText(
+      "Luồng camera trực tiếp Camera Cổng A",
+    )) as HTMLImageElement;
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const initialCalls = fetchMock.mock.calls.length;
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchLifecycleEvent("error");
+      source?.dispatchLifecycleEvent("open");
+    });
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Ẩn nhãn" }));
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).queryByText("✓ A-01"),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hiện nhãn" }));
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).getByText("✓ A-01"),
+    ).toBeInTheDocument();
+
+    act(() => {
+      img.dispatchEvent(new Event("error"));
+    });
+
+    const retryBtn = await screen.findByRole("button", {
+      name: "Thử kết nối lại",
+    });
+    await user.click(retryBtn);
+
+    expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=1");
   });
 });
