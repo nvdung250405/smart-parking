@@ -283,4 +283,58 @@ describe("ZoneEditorPage", () => {
       expect(screen.getByRole("button", { name: /B-01/ })).toBeInTheDocument();
     });
   });
+
+  it("guards Hủy chọn with ConfirmDialog when form is dirty", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    fireEvent.click(zoneABtn);
+
+    const labelInput = screen.getByLabelText("Tên vùng") as HTMLInputElement;
+    fireEvent.change(labelInput, { target: { value: "A-01-dirty" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Hủy chọn" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(within(dialog).getByText("Bỏ thay đổi chưa lưu?")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Tiếp tục chỉnh sửa" }),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(labelInput.value).toBe("A-01-dirty");
+
+    fireEvent.click(screen.getByRole("button", { name: "Hủy chọn" }));
+    const dialogConfirm = screen.getByRole("alertdialog");
+    fireEvent.click(
+      within(dialogConfirm).getByRole("button", { name: "Bỏ thay đổi" }),
+    );
+
+    expect(screen.getByRole("heading", { name: "Tạo vùng mới" })).toBeInTheDocument();
+    expect((screen.getByLabelText("Tên vùng") as HTMLInputElement).value).toBe("");
+  });
+
+  it("resets zoom to 100% when switching camera while preserving zoom on snapshot reload", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await screen.findByRole("button", { name: /A-01/ });
+    const zoomInBtn = screen.getByRole("button", { name: "Phóng to ảnh" });
+    fireEvent.click(zoomInBtn);
+    expect(screen.getByText("150%")).toBeInTheDocument();
+
+    const reloadBtn = screen.getByRole("button", { name: "Tải lại ảnh" });
+    fireEvent.click(reloadBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Tải lại ảnh" })).toBeEnabled();
+    });
+    expect(screen.getByText("150%")).toBeInTheDocument();
+
+    const cameraSelect = screen.getByLabelText("Camera đang chọn") as HTMLSelectElement;
+    fireEvent.change(cameraSelect, { target: { value: "cam-2" } });
+
+    await waitFor(() => {
+      expect(cameraSelect.value).toBe("cam-2");
+      expect(screen.getByText("100%")).toBeInTheDocument();
+    });
+  });
 });

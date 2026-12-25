@@ -441,6 +441,75 @@ describe("LiveMonitorPage", () => {
     expect(await within(dialog).findByText("Đã xác nhận")).toBeInTheDocument();
   });
 
+  it("live-updates open ViolationDetailModal on SSE violation_updated and violation_ended", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    const openViolation: ViolationResponse = {
+      violation_id: "vio-1",
+      camera_id: "cam-1",
+      zone_id: "np-1",
+      camera_name_snapshot: "Camera Cổng A",
+      zone_label_snapshot: "NP-01",
+      started_at: "2026-12-24T10:01:00Z",
+      detected_at: "2026-12-24T10:01:15Z",
+      ended_at: null,
+      termination_reason: null,
+      duration_sec: 25,
+      status: "OPEN",
+      acknowledged_at: null,
+      resolved_at: null,
+      snapshot: null,
+    };
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: openViolation,
+      });
+    });
+
+    const alertItem = await screen.findByTestId("open-violation-vio-1");
+    await user.click(
+      within(alertItem).getByRole("button", { name: "Xem chi tiết" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("25s")).toBeInTheDocument();
+    expect(within(dialog).getByText("Đang diễn ra")).toBeInTheDocument();
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_updated", {
+        violation_id: "vio-1",
+        camera_id: "cam-1",
+        zone_id: "np-1",
+        duration_sec: 40,
+        updated_at: "2026-12-24T10:01:40Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("40s")).toBeInTheDocument();
+    });
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_ended", {
+        violation_id: "vio-1",
+        camera_id: "cam-1",
+        zone_id: "np-1",
+        ended_at: "2026-12-24T10:01:45Z",
+        termination_reason: "VEHICLE_LEFT",
+        duration_sec: 45,
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("45s")).toBeInTheDocument();
+      expect(within(dialog).getByText("Xe rời vùng")).toBeInTheDocument();
+    });
+  });
+
   it("closes EventSource once and clears MJPEG img src on unmount", async () => {
     const { unmount } = render(<LiveMonitorPage onNavigate={vi.fn()} />);
 

@@ -462,3 +462,28 @@ def test_build_anonymized_snapshot_payload_with_violation_overlay() -> None:
 
     inset_plate = img_annotated[py1 + 25 : py2 - 25, px1 + 25 : px2 - 25]
     assert _laplacian_variance(inset_plate) < plate_var_raw * 0.1
+
+
+def test_annotate_violation_regions_anchors_badge_near_top_vertices_on_slanted_polygon() -> None:
+    frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    slanted_polygon = ((0.15, 0.85), (0.25, 0.85), (0.86, 0.20), (0.80, 0.20))
+
+    annotated = annotate_violation_regions(
+        frame,
+        slanted_polygon,
+        [],
+        label_text="A-01",
+    )
+
+    dark_bgr = np.array([42, 23, 15], dtype=np.uint8)
+    top_y = int(round(0.20 * 720))
+    band_top = max(0, top_y - 60)
+    band_bottom = max(band_top + 1, top_y - 2)
+
+    near_top_vertices = annotated[band_top:band_bottom, 900:1220]
+    near_bbox_center = annotated[band_top:band_bottom, 550:740]
+
+    assert bool(np.any(np.all(np.abs(near_top_vertices.astype(np.int16) - dark_bgr) <= 5, axis=2)))
+    assert not bool(
+        np.any(np.all(np.abs(near_bbox_center.astype(np.int16) - dark_bgr) <= 5, axis=2))
+    )

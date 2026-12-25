@@ -134,8 +134,14 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
       ) : null}
 
       {state.kind === "loading" ? (
-        <div className="evidence-box__notice" role="status" aria-live="polite">
-          <p className="evidence-box__notice-text">Đang tải ảnh bằng chứng…</p>
+        <div
+          className="evidence-box__frame evidence-box__frame--loading skeleton-block"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="evidence-box__loading-text">
+            Đang tải ảnh bằng chứng…
+          </span>
         </div>
       ) : null}
 

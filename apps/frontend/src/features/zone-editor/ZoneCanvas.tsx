@@ -23,6 +23,7 @@ import {
 export type ZoneEditorMode = "draw" | "edit";
 
 export interface ZoneCanvasProps {
+  cameraId?: string | null;
   blobUrl: string | null;
   snapshotLoading: boolean;
   snapshotError: string | null;
@@ -70,6 +71,7 @@ function estimatePillWidth(text: string): number {
 }
 
 export function ZoneCanvas({
+  cameraId,
   blobUrl,
   snapshotLoading,
   snapshotError,
@@ -168,6 +170,10 @@ export function ZoneCanvas({
       }
     }
   }, []);
+
+  useEffect(() => {
+    applyZoom(MIN_ZOOM);
+  }, [cameraId, applyZoom]);
 
   useEffect(() => {
     const viewportEl = viewportRef.current;

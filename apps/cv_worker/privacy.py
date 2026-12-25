@@ -220,10 +220,10 @@ def annotate_violation_regions(
     pill_w = text_w + 2 * pad_x
     pill_h = text_h + baseline + 2 * pad_y
 
-    poly_min_x = int(pts[:, 0].min())
-    poly_max_x = int(pts[:, 0].max())
     poly_min_y = int(pts[:, 1].min())
-    anchor_cx = (poly_min_x + poly_max_x) // 2
+    top_band_y = poly_min_y + max(4, thickness * 2)
+    top_xs = pts[pts[:, 1] <= top_band_y, 0]
+    anchor_cx = int(round(float(top_xs.mean())))
     gap = max(4, thickness * 2)
 
     px1 = max(0, min(max(0, width - 1 - pill_w), anchor_cx - pill_w // 2))

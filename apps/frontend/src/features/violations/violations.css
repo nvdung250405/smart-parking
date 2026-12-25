@@ -104,6 +104,23 @@
   overflow: hidden;
 }
 
+.evidence-box__frame--loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface-muted);
+}
+
+.evidence-box__loading-text {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
 .evidence-box__img {
   display: block;
   width: 100%;

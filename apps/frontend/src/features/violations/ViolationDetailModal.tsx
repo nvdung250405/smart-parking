@@ -130,6 +130,7 @@ export function ViolationDetailModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
       >
         <div className="violation-modal__header">
           <div>

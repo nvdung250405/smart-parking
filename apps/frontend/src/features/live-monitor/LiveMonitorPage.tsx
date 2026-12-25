@@ -98,6 +98,12 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
     [applyViolationUpdate],
   );
 
+  const activeSelectedViolation = selectedViolation
+    ? (openViolations.find(
+        (v) => v.violation_id === selectedViolation.violation_id,
+      ) ?? selectedViolation)
+    : null;
+
   const totalSlots = summary?.total_slots ?? 0;
   const emptySlots = summary?.empty_slots ?? 0;
   const occupiedSlots = summary?.occupied_slots ?? 0;
@@ -356,9 +362,9 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
           </div>
         </>
       )}
-      {selectedViolation ? (
+      {activeSelectedViolation ? (
         <ViolationDetailModal
-          violation={selectedViolation}
+          violation={activeSelectedViolation}
           onClose={handleCloseViolationModal}
           onUpdated={handleViolationUpdated}
         />

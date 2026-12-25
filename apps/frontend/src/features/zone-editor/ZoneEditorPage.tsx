@@ -653,6 +653,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
           <div className="zone-editor__layout">
             <div className="zone-editor__canvas-col">
               <ZoneCanvas
+                cameraId={selectedCameraId}
                 blobUrl={blobUrl}
                 snapshotLoading={snapshotLoading}
                 snapshotError={snapshotError}
@@ -697,10 +698,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                 onRemoveVertex={handleRemoveVertex}
                 onAddVertex={handleAddVertexManual}
                 onDuplicateZone={handleDuplicateZone}
-                onResetSelection={() => {
-                  setNotice(null);
-                  resetForm();
-                }}
+                onResetSelection={handleRequestNewZone}
                 onCreate={handleCreate}
                 onUpdate={handleUpdate}
                 onDelete={handleDelete}
