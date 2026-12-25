@@ -677,16 +677,25 @@ class CVWorkerApp:
                 total = len(events_to_send)
                 cleared_all = True
                 while offset < total:
-                    chunk = events_to_send[offset : offset + MAX_BATCH_EVENTS]
-                    chunk_ids = tuple(str(event.get("event_id", "")) for event in chunk)
+                    retry_len = len(pipeline.retry_event_ids)
                     if (
                         pipeline.retry_batch_id is not None
                         and pipeline.retry_sequence_no is not None
-                        and chunk_ids == pipeline.retry_event_ids
+                        and retry_len > 0
+                        and (total - offset) >= retry_len
+                        and tuple(
+                            str(event.get("event_id", ""))
+                            for event in events_to_send[offset : offset + retry_len]
+                        )
+                        == pipeline.retry_event_ids
                     ):
+                        chunk = events_to_send[offset : offset + retry_len]
+                        chunk_ids = pipeline.retry_event_ids
                         batch_id = pipeline.retry_batch_id
                         seq_no = pipeline.retry_sequence_no
                     else:
+                        chunk = events_to_send[offset : offset + MAX_BATCH_EVENTS]
+                        chunk_ids = tuple(str(event.get("event_id", "")) for event in chunk)
                         batch_id = f"bat-{uuid4().hex[:12]}"
                         pipeline.sequence_no += 1
                         seq_no = pipeline.sequence_no

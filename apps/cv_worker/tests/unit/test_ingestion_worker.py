@@ -424,17 +424,35 @@ def test_worker_reuses_batch_id_and_sequence_no_on_transient_retry_with_backoff(
     assert first_batch["sequence_no"] == 1
     assert pipeline.retry_after_mono == pytest.approx(10.5)
 
-    # During backoff window (t=10.2 < 10.5), worker must NOT resend.
+    # During backoff window (t=10.2 < 10.5), a new event arrives; worker must NOT resend yet.
+    pipeline.pending_events.append(
+        {
+            "event_id": "evt-002",
+            "event_type": "STREAM_ERROR",
+            "occurred_at": "2026-12-25T00:00:10Z",
+            "error_code": "STREAM_READ_ERROR",
+            "message": "subsequent",
+        }
+    )
     worker.process_once(now_mono=10.2, now_utc="2026-12-25T00:00:10Z")
     assert len(reporter.batches) == 1
 
-    # After backoff window (t=10.6 >= 10.5), worker retries with identical batch_id and sequence_no.
+    # After backoff window (t=10.6 >= 10.5), worker flushes original chunk [evt-001] with
+    # identical batch_id & sequence_no=1, then sends [evt-002] with a new batch_id & sequence_no=2.
     reporter.next_error = None
     worker.process_once(now_mono=10.6, now_utc="2026-12-25T00:00:11Z")
-    assert len(reporter.batches) == 2
-    second_batch = reporter.batches[1]
-    assert second_batch["batch_id"] == first_batch["batch_id"]
-    assert second_batch["sequence_no"] == first_batch["sequence_no"]
+    assert len(reporter.batches) == 3
+
+    retry_batch = reporter.batches[1]
+    assert [ev["event_id"] for ev in retry_batch["events"]] == ["evt-001"]
+    assert retry_batch["batch_id"] == first_batch["batch_id"]
+    assert retry_batch["sequence_no"] == 1
+
+    new_batch = reporter.batches[2]
+    assert [ev["event_id"] for ev in new_batch["events"]] == ["evt-002"]
+    assert new_batch["batch_id"] != first_batch["batch_id"]
+    assert new_batch["sequence_no"] == 2
+
     assert pipeline.pending_events == []
     assert pipeline.retry_batch_id is None
     assert pipeline.retry_backoff_idx == 0
