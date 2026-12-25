@@ -177,7 +177,7 @@ jobs:
           /tmp/runtime-sca-venv/bin/python -m pip install --upgrade pip
           /tmp/runtime-sca-venv/bin/python -m pip install -e ".[cv]"
           /tmp/runtime-sca-venv/bin/python -m pip freeze --exclude-editable > /tmp/runtime-requirements.txt
-          pip-audit -r /tmp/runtime-requirements.txt --strict --progress-spinner off
+          pip-audit -r /tmp/runtime-requirements.txt --no-deps --disable-pip --strict --progress-spinner off
 
       - name: Set up Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
