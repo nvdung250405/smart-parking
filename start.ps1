@@ -6,11 +6,21 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = $PSScriptRoot
-$venvPython = Join-Path $repoRoot ".venv\Scripts\python.exe"
+$defaultVenvPython = Join-Path $repoRoot ".venv\Scripts\python.exe"
+$venvPython = $defaultVenvPython
+
+if (-not (Test-Path $venvPython -PathType Leaf)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:VIRTUAL_ENV)) {
+        $activeVenvPython = Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"
+        if (Test-Path $activeVenvPython -PathType Leaf) {
+            $venvPython = $activeVenvPython
+        }
+    }
+}
 
 if (-not (Test-Path $venvPython -PathType Leaf)) {
     Write-Error (@"
-Missing Python virtual environment at '$venvPython'.
+Missing Python virtual environment at '$defaultVenvPython' (and no active VIRTUAL_ENV found).
 Create .venv with Python 3.12 first:
   py -3.12 -m venv .venv
   .\.venv\Scripts\python.exe -m pip install --upgrade pip
@@ -60,37 +70,8 @@ if (-not [string]::IsNullOrWhiteSpace($EnvFile)) {
         exit 1
     }
     $resolvedEnvFile = (Resolve-Path $candidate).Path
-} else {
-    if (-not (Test-Path $defaultEnvPath -PathType Leaf) -and [string]::IsNullOrWhiteSpace($env:APP_ENV_FILE)) {
-        Write-Host "Tip: Copy .env.example to .env to customize local settings."
-    } elseif (-not [string]::IsNullOrWhiteSpace($env:APP_ENV_FILE)) {
-        $resolvedEnvFile = $env:APP_ENV_FILE
-    } elseif (Test-Path $defaultEnvPath -PathType Leaf) {
-        $resolvedEnvFile = $defaultEnvPath
-    }
-}
-
-$hasCustomModelPath = -not [string]::IsNullOrWhiteSpace($env:APP_MODEL_PATH)
-if (-not $hasCustomModelPath -and -not [string]::IsNullOrWhiteSpace($resolvedEnvFile) -and (Test-Path $resolvedEnvFile -PathType Leaf)) {
-    foreach ($line in Get-Content -Path $resolvedEnvFile -Encoding UTF8) {
-        $trimmed = $line.Trim()
-        if ($trimmed -match '^(?:export\s+)?APP_MODEL_PATH\s*=\s*(.*)$') {
-            $rawModel = $Matches[1].Trim()
-            if ($rawModel -match '^["''](.*)["''](?:\s*#.*)?$') {
-                $rawModel = $Matches[1].Trim()
-            } else {
-                $rawModel = ($rawModel -split '\s+#', 2)[0].Trim()
-            }
-            if (-not [string]::IsNullOrWhiteSpace($rawModel)) {
-                $hasCustomModelPath = $true
-            }
-        }
-    }
-}
-
-$defaultModelPath = Join-Path $repoRoot "models\yolo.onnx"
-if (-not $hasCustomModelPath -and -not (Test-Path $defaultModelPath -PathType Leaf)) {
-    Write-Warning "models/yolo.onnx not found and APP_MODEL_PATH is unset; cv_worker will fall back to NullDetector (no vehicle detections)."
+} elseif (-not (Test-Path $defaultEnvPath -PathType Leaf) -and [string]::IsNullOrWhiteSpace($env:APP_ENV_FILE)) {
+    Write-Host "Tip: Copy .env.example to .env to customize local settings."
 }
 
 $hadPrevAppEnvFile = Test-Path Env:APP_ENV_FILE
