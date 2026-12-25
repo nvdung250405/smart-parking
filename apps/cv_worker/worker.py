@@ -98,6 +98,8 @@ def utc_now_iso() -> str:
 
 
 def _get_win32_kernel32() -> Any:
+    if sys.platform != "win32":
+        raise RuntimeError("_get_win32_kernel32 is only supported on Windows.")
     global _WIN32_KERNEL32
     if _WIN32_KERNEL32 is not None:
         return _WIN32_KERNEL32
@@ -119,6 +121,8 @@ def _get_win32_kernel32() -> Any:
 
 
 def _get_win32_psapi() -> Any:
+    if sys.platform != "win32":
+        raise RuntimeError("_get_win32_psapi is only supported on Windows.")
     global _WIN32_PSAPI
     if _WIN32_PSAPI is not None:
         return _WIN32_PSAPI
