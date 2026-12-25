@@ -24,6 +24,7 @@ _SIGNAL_QUEUE_MAXLEN = 64
 _STOP_POLL_SLICE_SEC = 0.05
 _RTSP_OPEN_TIMEOUT_MS = 5000
 _RTSP_READ_TIMEOUT_MS = 5000
+_MAX_CATCHUP_SKIP_FRAMES = 8
 
 
 def mask_rtsp_uri(text: str) -> str:
@@ -152,6 +153,11 @@ class CameraStreamReader:
         self._loop_count = 0
         self._last_error: str | None = None
         self._thread: threading.Thread | None = None
+        if self.source_type == "RTSP":
+            os.environ.setdefault(
+                "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+                "rtsp_transport;tcp|timeout;5000000|rw_timeout;5000000",
+            )
 
     def start(self) -> None:
         if self.is_alive():
@@ -206,10 +212,6 @@ class CameraStreamReader:
         if self._capture_factory is not None:
             return self._capture_factory(self._source_uri)
         if self.source_type == "RTSP":
-            os.environ.setdefault(
-                "OPENCV_FFMPEG_CAPTURE_OPTIONS",
-                "rtsp_transport;tcp|timeout;5000000|rw_timeout;5000000",
-            )
             params: list[int] = []
             if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC") and hasattr(
                 cv2, "CAP_PROP_READ_TIMEOUT_MSEC"
@@ -283,6 +285,41 @@ class CameraStreamReader:
         except Exception:
             return False
 
+    def _pace_video_frame(
+        self,
+        cap: Any,
+        frame_interval: float,
+        next_frame_mono: float,
+        can_grab: bool,
+    ) -> tuple[float, bool, bool]:
+        """Pace VIDEO_FILE playback using monotonic deadlines with cap.grab() catch-up."""
+        if frame_interval <= 0.0:
+            return (next_frame_mono, False, False)
+
+        next_frame_mono += frame_interval
+        remaining = next_frame_mono - time.monotonic()
+        if remaining > 0.0:
+            if self._wait_with_stop(remaining):
+                return (next_frame_mono, True, False)
+            return (next_frame_mono, False, False)
+
+        if -remaining >= frame_interval and can_grab:
+            behind_frames = int((-remaining) // frame_interval)
+            skip_frames = min(_MAX_CATCHUP_SKIP_FRAMES, behind_frames)
+            for _ in range(skip_frames):
+                if self._should_stop():
+                    return (next_frame_mono, True, False)
+                if not cap.grab():
+                    return (next_frame_mono, False, True)
+                next_frame_mono += frame_interval
+            if behind_frames > _MAX_CATCHUP_SKIP_FRAMES or (
+                time.monotonic() - next_frame_mono >= frame_interval
+            ):
+                next_frame_mono = time.monotonic()
+        elif -remaining >= frame_interval:
+            next_frame_mono = time.monotonic()
+        return (next_frame_mono, False, False)
+
     def _run(self) -> None:
         backoff_idx = 0
         frame_seq = 0
@@ -308,15 +345,27 @@ class CameraStreamReader:
                         if self.source_type == "VIDEO_FILE"
                         else 0.0
                     )
+                    can_grab = hasattr(cap, "grab") and hasattr(cap, "retrieve")
+                    next_frame_mono = time.monotonic()
+                    eof_during_catchup = False
                     while not self._should_stop():
-                        ok, frame = cap.read()
+                        if eof_during_catchup:
+                            ok, frame = False, None
+                            eof_during_catchup = False
+                        else:
+                            ok, frame = cap.read()
                         if ok and frame is not None:
                             backoff_idx = 0
                             frame_seq += 1
                             frames_read_in_cycle += 1
                             self._push_frame(frame, frame_seq)
-                            if frame_interval > 0.0 and self._wait_with_stop(frame_interval):
-                                stop_loop = True
+                            next_frame_mono, stop_loop, eof_during_catchup = self._pace_video_frame(
+                                cap,
+                                frame_interval,
+                                next_frame_mono,
+                                can_grab,
+                            )
+                            if stop_loop:
                                 break
                             continue
 
@@ -328,16 +377,24 @@ class CameraStreamReader:
                                 self._emit_loop_reset()
                                 frames_read_in_cycle = 0
                                 if self._try_seek_start(cap):
+                                    next_frame_mono = time.monotonic()
                                     next_ok, next_frame = cap.read()
                                     if next_ok and next_frame is not None:
                                         backoff_idx = 0
                                         frame_seq += 1
                                         frames_read_in_cycle += 1
                                         self._push_frame(next_frame, frame_seq)
-                                        if frame_interval > 0.0 and self._wait_with_stop(
-                                            frame_interval
-                                        ):
-                                            stop_loop = True
+                                        (
+                                            next_frame_mono,
+                                            stop_loop,
+                                            eof_during_catchup,
+                                        ) = self._pace_video_frame(
+                                            cap,
+                                            frame_interval,
+                                            next_frame_mono,
+                                            can_grab,
+                                        )
+                                        if stop_loop:
                                             break
                                         continue
                                 break

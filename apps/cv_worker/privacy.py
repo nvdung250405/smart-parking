@@ -20,6 +20,7 @@ _PLATE_TOP_RATIO = 0.55
 _PLATE_HORIZONTAL_INSET_RATIO = 0.08
 _FACE_BOTTOM_RATIO = 0.45
 _MIN_BLUR_KERNEL = 25
+_MAX_BLUR_KERNEL = 61
 _PIXELATE_FACTOR = 8
 _QUALITY_STEPS = (70, 55, 40)
 _DOWNSCALE_FACTOR = 0.85
@@ -31,6 +32,26 @@ _WHITE_BGR = (248, 250, 252)
 _POLYGON_FILL_ALPHA = 0.14
 _MAX_LABEL_LEN = 24
 _DEFAULT_VIOLATION_LABEL = "NO_PARKING"
+
+
+def _ensure_bgr(frame: np.ndarray) -> np.ndarray:
+    """Validate frame dimensions and convert 2D grayscale or 4-channel BGRA to 3-channel BGR."""
+    if frame.ndim == 2:
+        height, width = frame.shape
+        if height <= 0 or width <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+        return cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    if frame.ndim == 3 and frame.shape[2] == 4:
+        height, width = frame.shape[:2]
+        if height <= 0 or width <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+        return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    if frame.ndim == 3 and frame.shape[2] == 3:
+        height, width = frame.shape[:2]
+        if height <= 0 or width <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+        return frame
+    raise ValueError(f"Expected HxW, HxWx3, or HxWx4 image frame, got shape {frame.shape}.")
 
 
 def _to_ascii_label(label: str | None) -> str:
@@ -168,11 +189,9 @@ def annotate_violation_regions(
     label_text: str = "NO_PARKING",
 ) -> np.ndarray:
     """Render violation zone polygon, offending vehicle boxes, and label pill on a frame copy."""
-    out = frame_bgr.copy()
-    if out.ndim < 2:
-        return out
+    out = _ensure_bgr(frame_bgr).copy()
     height, width = out.shape[:2]
-    if height <= 0 or width <= 0 or len(zone_polygon) < 3:
+    if len(zone_polygon) < 3:
         return out
 
     thickness = max(2, round(height / 360))
@@ -332,8 +351,8 @@ def _blur_roi(roi: np.ndarray) -> np.ndarray:
     else:
         pixelated = roi.copy()
 
-    kernel_w = max(_MIN_BLUR_KERNEL, (width // 4) | 1)
-    kernel_h = max(_MIN_BLUR_KERNEL, (height // 4) | 1)
+    kernel_w = min(_MAX_BLUR_KERNEL, max(_MIN_BLUR_KERNEL, (width // 4) | 1))
+    kernel_h = min(_MAX_BLUR_KERNEL, max(_MIN_BLUR_KERNEL, (height // 4) | 1))
     return cv2.GaussianBlur(
         pixelated,
         (kernel_w, kernel_h),
@@ -348,7 +367,7 @@ def anonymize_frame_in_memory(
     persons: Sequence[NormalizedBBox],
 ) -> np.ndarray:
     """Return a copy of frame_bgr with vehicle plate and person face regions blurred."""
-    out = frame_bgr.copy()
+    out = _ensure_bgr(frame_bgr).copy()
     frame_height, frame_width = out.shape[:2]
     regions = compute_plate_regions(vehicles, frame_width, frame_height)
     regions.extend(compute_face_regions(persons, frame_width, frame_height))
@@ -371,7 +390,7 @@ def encode_jpeg_bounded(
     if not (1 <= initial_quality <= 100):
         raise ValueError(f"initial_quality must be in [1, 100], got {initial_quality}.")
 
-    working = frame_bgr
+    working = _ensure_bgr(frame_bgr)
     height, width = working.shape[:2]
     if height > max_height:
         scale = max_height / height
