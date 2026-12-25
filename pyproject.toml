@@ -28,6 +28,9 @@ cv = [
     "onnxruntime>=1.19,<2.0",
 ]
 
+[project.scripts]
+smart-parking = "apps.desktop.launcher:main"
+
 [tool.setuptools.packages.find]
 include = ["apps*"]
 
