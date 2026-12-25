@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Path, Request, Response
@@ -34,7 +35,7 @@ def _service(request: Request) -> WorkerBridgeService:
     operation_id="ingest_worker_events",
     response_model=WorkerEventBatchResponse,
 )
-async def ingest_worker_events(
+def ingest_worker_events(
     request: Request,
     payload: WorkerEventBatchRequest,
     x_worker_token: str | None = Header(default=None, alias=WORKER_TOKEN_HEADER),
@@ -48,7 +49,7 @@ async def ingest_worker_events(
     operation_id="get_worker_config",
     response_model=WorkerConfigResponse,
 )
-async def get_worker_config(
+def get_worker_config(
     request: Request,
     x_worker_token: str | None = Header(default=None, alias=WORKER_TOKEN_HEADER),
 ) -> dict[str, Any]:
@@ -76,13 +77,29 @@ async def upload_worker_camera_frame(
             message="Content-Type must be image/jpeg.",
         )
 
-    body = await request.body()
-    if len(body) > MAX_JPEG_BYTES:
-        raise AppError(
-            status_code=413,
-            error_code="PAYLOAD_TOO_LARGE",
-            message="Frame payload exceeds 512 KB limit.",
-        )
+    raw_content_length = request.headers.get("content-length")
+    if raw_content_length is not None:
+        try:
+            declared_length = int(raw_content_length)
+        except ValueError:
+            declared_length = -1
+        if declared_length > MAX_JPEG_BYTES:
+            raise AppError(
+                status_code=413,
+                error_code="PAYLOAD_TOO_LARGE",
+                message="Frame payload exceeds 512 KB limit.",
+            )
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > MAX_JPEG_BYTES:
+            raise AppError(
+                status_code=413,
+                error_code="PAYLOAD_TOO_LARGE",
+                message="Frame payload exceeds 512 KB limit.",
+            )
+    body = bytes(buf)
     if not body or not body.startswith(_JPEG_MAGIC):
         raise AppError(
             status_code=400,
@@ -90,5 +107,5 @@ async def upload_worker_camera_frame(
             message="Frame body must be valid JPEG bytes.",
         )
 
-    _service(request).upload_camera_frame(camera_id.strip(), body)
+    await asyncio.to_thread(_service(request).upload_camera_frame, camera_id.strip(), body)
     return Response(status_code=204)

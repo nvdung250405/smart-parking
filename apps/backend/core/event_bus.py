@@ -9,7 +9,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from .errors import AppError
+
 DEFAULT_QUEUE_MAXSIZE = 64
+DEFAULT_MAX_SUBSCRIBERS = 32
 SseMessage = tuple[str, dict[str, Any]]
 
 
@@ -39,14 +42,44 @@ def _enqueue_drop_oldest(
 class EventBus:
     """Thread-safe bounded SSE broadcaster with lot_id and camera_id filters."""
 
-    def __init__(self, maxsize: int = DEFAULT_QUEUE_MAXSIZE) -> None:
+    def __init__(
+        self,
+        maxsize: int = DEFAULT_QUEUE_MAXSIZE,
+        max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS,
+    ) -> None:
         self._maxsize = maxsize
+        self._max_subscribers = max(1, max_subscribers)
         self._lock = threading.Lock()
         self._subscribers: set[_Subscriber] = set()
 
     def subscriber_count(self) -> int:
         with self._lock:
             return len(self._subscribers)
+
+    def open_subscription(
+        self,
+        *,
+        lot_id: str | None = None,
+        camera_id: str | None = None,
+    ) -> _Subscriber:
+        """Register a bounded subscriber queue or raise 503 if the limit is reached."""
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[SseMessage | None] = asyncio.Queue(maxsize=self._maxsize)
+        sub = _Subscriber(loop=loop, queue=queue, lot_id=lot_id, camera_id=camera_id)
+        with self._lock:
+            if len(self._subscribers) >= self._max_subscribers:
+                raise AppError(
+                    status_code=503,
+                    error_code="SERVICE_UNAVAILABLE",
+                    message="Too many concurrent event stream subscribers.",
+                )
+            self._subscribers.add(sub)
+        return sub
+
+    def close_subscription(self, sub: _Subscriber) -> None:
+        """Unregister a previously opened subscriber."""
+        with self._lock:
+            self._subscribers.discard(sub)
 
     @asynccontextmanager
     async def subscribe(
@@ -56,16 +89,11 @@ class EventBus:
         camera_id: str | None = None,
     ) -> AsyncIterator[asyncio.Queue[SseMessage | None]]:
         """Register a bounded queue for the caller's event loop and clean up on exit."""
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[SseMessage | None] = asyncio.Queue(maxsize=self._maxsize)
-        sub = _Subscriber(loop=loop, queue=queue, lot_id=lot_id, camera_id=camera_id)
-        with self._lock:
-            self._subscribers.add(sub)
+        sub = self.open_subscription(lot_id=lot_id, camera_id=camera_id)
         try:
-            yield queue
+            yield sub.queue
         finally:
-            with self._lock:
-                self._subscribers.discard(sub)
+            self.close_subscription(sub)
 
     def publish(
         self,

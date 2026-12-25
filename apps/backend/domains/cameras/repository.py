@@ -21,6 +21,7 @@ class CameraMutationEvents:
     connectivity_change: dict[str, Any] | None = None
     closed_violations: list[dict[str, Any]] = field(default_factory=list)
     reset_slots_event: dict[str, Any] | None = None
+    clear_frame_buffer: bool = False
 
 
 def _close_open_violations_in_tx(
@@ -303,39 +304,70 @@ class CameraRepository:
                 else int(current["loop_enabled"])
             )
             new_enabled = (1 if payload.enabled else 0) if "enabled" in fields else prev_enabled
-            new_connectivity = "OFFLINE" if new_enabled == 0 else prev_connectivity
+            source_changed = new_source_type != str(
+                current["source_type"]
+            ) or new_source_uri != str(current["source_uri"])
+            needs_offline_reset = new_enabled == 0 or source_changed
+            new_connectivity = "OFFLINE" if needs_offline_reset else prev_connectivity
 
             try:
-                conn.execute(
-                    """
-                    UPDATE cameras
-                    SET name = ?,
-                        source_type = ?,
-                        source_uri = ?,
-                        loop_enabled = ?,
-                        enabled = ?,
-                        connectivity = ?,
-                        updated_at = ?
-                    WHERE camera_id = ? AND deleted_at IS NULL
-                    """,
-                    (
-                        new_name,
-                        new_source_type,
-                        new_source_uri,
-                        new_loop_enabled,
-                        new_enabled,
-                        new_connectivity,
-                        now,
-                        camera_id,
-                    ),
-                )
+                if source_changed:
+                    conn.execute(
+                        """
+                        UPDATE cameras
+                        SET name = ?,
+                            source_type = ?,
+                            source_uri = ?,
+                            loop_enabled = ?,
+                            enabled = ?,
+                            connectivity = ?,
+                            last_frame_at = NULL,
+                            last_error_message = NULL,
+                            updated_at = ?
+                        WHERE camera_id = ? AND deleted_at IS NULL
+                        """,
+                        (
+                            new_name,
+                            new_source_type,
+                            new_source_uri,
+                            new_loop_enabled,
+                            new_enabled,
+                            new_connectivity,
+                            now,
+                            camera_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE cameras
+                        SET name = ?,
+                            source_type = ?,
+                            source_uri = ?,
+                            loop_enabled = ?,
+                            enabled = ?,
+                            connectivity = ?,
+                            updated_at = ?
+                        WHERE camera_id = ? AND deleted_at IS NULL
+                        """,
+                        (
+                            new_name,
+                            new_source_type,
+                            new_source_uri,
+                            new_loop_enabled,
+                            new_enabled,
+                            new_connectivity,
+                            now,
+                            camera_id,
+                        ),
+                    )
             except sqlite3.IntegrityError as exc:
                 raise _duplicate_camera_error(new_name) from exc
 
             closed_violations: list[dict[str, Any]] = []
             reset_slots_event: dict[str, Any] | None = None
             connectivity_change: dict[str, Any] | None = None
-            if new_enabled == 0:
+            if needs_offline_reset:
                 closed_violations = _close_open_violations_in_tx(
                     conn,
                     camera_id=camera_id,
@@ -343,7 +375,7 @@ class CameraRepository:
                     now=now,
                 )
                 reset_slots = _reset_camera_slots_in_tx(conn, camera_id=camera_id, now=now)
-                if prev_enabled == 1:
+                if prev_enabled == 1 or source_changed:
                     reset_slots_event = reset_slots
                 if prev_connectivity == "ONLINE":
                     connectivity_change = {
@@ -374,6 +406,7 @@ class CameraRepository:
                     connectivity_change=connectivity_change,
                     closed_violations=closed_violations,
                     reset_slots_event=reset_slots_event,
+                    clear_frame_buffer=needs_offline_reset,
                 ),
             )
 

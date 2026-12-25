@@ -81,7 +81,7 @@ def row_to_violation(row: sqlite3.Row) -> dict[str, Any]:
         snapshot = {
             "snapshot_id": snapshot_id,
             "captured_at": str(row["captured_at"]),
-            "anonymized": True,
+            "anonymized": bool(row["anonymized"]),
             "expires_at": str(row["expires_at"]),
             "storage_status": storage_status,
             "image_url": (

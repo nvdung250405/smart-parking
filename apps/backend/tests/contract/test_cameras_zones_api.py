@@ -471,3 +471,192 @@ def test_camera_disable_closes_open_violations_and_allows_reenable(tmp_path: Pat
                 """,
                 (cam_id, np_id, now, now, now, now),
             )
+
+
+def test_read_your_writes_on_source_change_polygon_edit_and_quota_reduction(
+    tmp_path: Path,
+) -> None:
+    app, raw_client = _authenticated_client(tmp_path)
+    fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    with raw_client as client:
+        _login(client, app)
+        cam_id = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "name": "RYW Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "old_source.mp4",
+            },
+        ).json()["camera_id"]
+        slot_id = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "S-RYW",
+                "zone_type": "PARKING_SLOT",
+                "polygon": [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]],
+                "violation_threshold_sec": None,
+            },
+        ).json()["zone_id"]
+        np_id = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "NP-RYW",
+                "zone_type": "NO_PARKING",
+                "polygon": [[0.5, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]],
+                "violation_threshold_sec": 60,
+            },
+        ).json()["zone_id"]
+
+        now = utc_now_iso()
+        app.state.frame_buffer.put_frame(cam_id, fake_jpeg)
+        with app.state.db.write_transaction() as conn:
+            conn.execute(
+                """
+                UPDATE cameras
+                SET connectivity = 'ONLINE',
+                    last_frame_at = ?,
+                    last_error_message = 'old error'
+                WHERE camera_id = ?
+                """,
+                (now, cam_id),
+            )
+            conn.execute(
+                "UPDATE slot_states SET status = 'OCCUPIED', confidence = 0.91 WHERE zone_id = ?",
+                (slot_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO violations (
+                    violation_id, camera_id, zone_id, camera_name_snapshot,
+                    zone_label_snapshot, started_at, detected_at, duration_sec,
+                    status, created_at, updated_at
+                ) VALUES ('vio-src-1', ?, ?, 'RYW Cam', 'NP-RYW', ?, ?, 60, 'OPEN', ?, ?)
+                """,
+                (cam_id, np_id, now, now, now, now),
+            )
+
+        # 1) Changing source_uri clears frame_buffer, resets ONLINE -> OFFLINE,
+        # resets slot -> UNKNOWN, and closes open violation as CAMERA_OFFLINE.
+        src_patch = client.patch(
+            f"/api/v1/cameras/{cam_id}",
+            headers=ORIGIN_HEADER,
+            json={"source_uri": "new_source.mp4"},
+        )
+        assert src_patch.status_code == 200
+        patched_cam = src_patch.json()
+        assert patched_cam["connectivity"] == "OFFLINE"
+        assert patched_cam["last_frame_at"] is None
+        assert patched_cam["last_error_message"] is None
+        assert app.state.frame_buffer.get_latest_frame(cam_id) is None
+
+        with app.state.db.connection() as conn:
+            assert (
+                conn.execute(
+                    "SELECT status FROM slot_states WHERE zone_id = ?", (slot_id,)
+                ).fetchone()[0]
+                == "UNKNOWN"
+            )
+            vio1 = conn.execute(
+                "SELECT ended_at, termination_reason FROM violations "
+                "WHERE violation_id = 'vio-src-1'"
+            ).fetchone()
+            assert vio1["ended_at"] is not None
+            assert vio1["termination_reason"] == "CAMERA_OFFLINE"
+
+        # 2) Changing polygon resets PARKING_SLOT to UNKNOWN and closes NO_PARKING violation.
+        with app.state.db.write_transaction() as conn:
+            conn.execute(
+                "UPDATE slot_states SET status = 'OCCUPIED', confidence = 0.85 WHERE zone_id = ?",
+                (slot_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO violations (
+                    violation_id, camera_id, zone_id, camera_name_snapshot,
+                    zone_label_snapshot, started_at, detected_at, duration_sec,
+                    status, created_at, updated_at
+                ) VALUES ('vio-poly-1', ?, ?, 'RYW Cam', 'NP-RYW', ?, ?, 65, 'OPEN', ?, ?)
+                """,
+                (cam_id, np_id, now, now, now, now),
+            )
+
+        published: list[tuple[str, dict[str, Any]]] = []
+        orig_pub = app.state.event_bus.publish
+
+        def _rec_pub(
+            name: str,
+            data: dict[str, Any],
+            *,
+            lot_id: str | None = None,
+            camera_id: str | None = None,
+        ) -> None:
+            published.append((name, data))
+            orig_pub(name, data, lot_id=lot_id, camera_id=camera_id)
+
+        app.state.event_bus.publish = _rec_pub
+
+        assert (
+            client.patch(
+                f"/api/v1/zones/{slot_id}",
+                headers=ORIGIN_HEADER,
+                json={"polygon": [[0.12, 0.12], [0.32, 0.12], [0.32, 0.32], [0.12, 0.32]]},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.patch(
+                f"/api/v1/zones/{np_id}",
+                headers=ORIGIN_HEADER,
+                json={"polygon": [[0.52, 0.52], [0.82, 0.52], [0.82, 0.82], [0.52, 0.82]]},
+            ).status_code
+            == 200
+        )
+
+        with app.state.db.connection() as conn:
+            assert (
+                conn.execute(
+                    "SELECT status FROM slot_states WHERE zone_id = ?", (slot_id,)
+                ).fetchone()[0]
+                == "UNKNOWN"
+            )
+            vio2 = conn.execute(
+                "SELECT ended_at, termination_reason FROM violations "
+                "WHERE violation_id = 'vio-poly-1'"
+            ).fetchone()
+            assert vio2["ended_at"] is not None
+            assert vio2["termination_reason"] == "VEHICLE_LEFT"
+        event_names = [name for name, _ in published]
+        assert "slot_states_updated" in event_names
+        assert "violation_ended" in event_names
+
+        # 3) Lowering snapshot_quota_mb immediately schedules FIFO eviction via BackgroundTasks.
+        p1, _ = app.state.snapshot_storage.save_anonymized_snapshot("snap-q-1", fake_jpeg)
+        p2, _ = app.state.snapshot_storage.save_anonymized_snapshot("snap-q-2", fake_jpeg)
+        with app.state.db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO snapshots (
+                    snapshot_id, violation_id, captured_at, anonymized,
+                    expires_at, storage_status, file_path, file_size_bytes, deleted_at
+                ) VALUES
+                    ('snap-q-1', 'vio-src-1', '2026-12-01T00:00:00Z', 1,
+                     '2027-01-01T00:00:00Z', 'ACTIVE', ?, ?, NULL),
+                    ('snap-q-2', 'vio-poly-1', '2026-12-02T00:00:00Z', 1,
+                     '2027-01-01T00:00:00Z', 'ACTIVE', ?, ?, NULL)
+                """,
+                (p1, 80 * 1024 * 1024, p2, 80 * 1024 * 1024),
+            )
+
+        quota_patch = client.patch(
+            "/api/v1/system/settings",
+            headers=ORIGIN_HEADER,
+            json={"snapshot_quota_mb": 100},
+        )
+        assert quota_patch.status_code == 200
+        assert not Path(p1).exists()
+        assert Path(p2).exists()
+        assert client.get("/api/v1/snapshots/snap-q-1/image").status_code == 410
+        assert client.get("/api/v1/snapshots/snap-q-2/image").status_code == 200

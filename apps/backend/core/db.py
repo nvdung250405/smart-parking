@@ -18,16 +18,16 @@ class DatabaseManager:
         self.db_path = Path(db_path)
         self.schema_path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
         self._write_lock = threading.RLock()
+        self._lan_readonly_cache: bool | None = None
 
     def connect(self) -> sqlite3.Connection:
-        """Open a new SQLite connection enforcing WAL, FK constraints, and busy_timeout."""
+        """Open a new SQLite connection enforcing FK constraints, busy_timeout, and sync."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.execute("PRAGMA busy_timeout = 5000;")
-            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA synchronous = NORMAL;")
         except Exception:
             conn.close()
@@ -64,8 +64,10 @@ class DatabaseManager:
         schema_sql = self.schema_path.read_text(encoding="utf-8")
         with self._write_lock:
             with self.connection() as conn:
+                conn.execute("PRAGMA journal_mode = WAL;")
                 conn.executescript(schema_sql)
                 # Re-assert per-connection PRAGMAs after executescript.
+                conn.execute("PRAGMA journal_mode = WAL;")
                 conn.execute("PRAGMA foreign_keys = ON;")
                 conn.execute("PRAGMA busy_timeout = 5000;")
                 lot_row = conn.execute(
@@ -73,10 +75,11 @@ class DatabaseManager:
                     ("default-lot",),
                 ).fetchone()
                 settings_row = conn.execute(
-                    "SELECT 1 FROM system_settings WHERE id = 1",
+                    "SELECT lan_readonly_enabled FROM system_settings WHERE id = 1",
                 ).fetchone()
                 if lot_row is None or settings_row is None:
                     raise RuntimeError("Required SQLite seed rows are missing after initialize()")
+                self._lan_readonly_cache = bool(settings_row["lan_readonly_enabled"])
 
     def check_ready(self) -> tuple[bool, int, int]:
         """Verify database reachability and return (ready, active_cameras, online_cameras)."""
@@ -120,8 +123,16 @@ class DatabaseManager:
             raise RuntimeError("Required system_settings row (id=1) is missing")
         return int(row["config_version"])
 
+    def set_lan_readonly_cache(self, enabled: bool) -> None:
+        """Update in-memory cache of lan_readonly_enabled after settings mutation."""
+        with self._write_lock:
+            self._lan_readonly_cache = bool(enabled)
+
     def is_lan_readonly_enabled(self) -> bool:
         """Return whether LAN read-only mode (FR-05) is currently enabled."""
+        with self._write_lock:
+            if self._lan_readonly_cache is not None:
+                return self._lan_readonly_cache
         if not self.db_path.is_file():
             return False
         try:
@@ -129,7 +140,10 @@ class DatabaseManager:
                 row = conn.execute(
                     "SELECT lan_readonly_enabled FROM system_settings WHERE id = 1"
                 ).fetchone()
-                return bool(row["lan_readonly_enabled"]) if row is not None else False
+                enabled = bool(row["lan_readonly_enabled"]) if row is not None else False
+            with self._write_lock:
+                self._lan_readonly_cache = enabled
+            return enabled
         except (sqlite3.Error, OSError):
             return False
 

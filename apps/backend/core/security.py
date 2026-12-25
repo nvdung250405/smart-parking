@@ -83,21 +83,23 @@ class LocalSessionManager:
         return hmac.compare_digest(token, self._worker_token)
 
 
-def _get_header(raw_headers: list[tuple[bytes, bytes]], name: str) -> str | None:
+def _get_headers(raw_headers: list[tuple[bytes, bytes]], name: str) -> list[str]:
     target = name.lower().encode("latin-1")
-    for key, value in raw_headers:
-        if key.lower() == target:
-            return value.decode("latin-1")
-    return None
+    return [value.decode("latin-1") for key, value in raw_headers if key.lower() == target]
+
+
+def _get_header(raw_headers: list[tuple[bytes, bytes]], name: str) -> str | None:
+    values = _get_headers(raw_headers, name)
+    return values[0] if values else None
 
 
 def _get_cookie(raw_headers: list[tuple[bytes, bytes]], cookie_name: str) -> str | None:
-    cookie_header = _get_header(raw_headers, "cookie")
-    if not cookie_header:
+    cookie_headers = [header for header in _get_headers(raw_headers, "cookie") if header]
+    if not cookie_headers:
         return None
     jar = SimpleCookie()
     try:
-        jar.load(cookie_header)
+        jar.load("; ".join(cookie_headers))
     except Exception:
         return None
     morsel = jar.get(cookie_name)
@@ -153,36 +155,43 @@ class LocalSecurityMiddleware:
             )
             await response(scope, receive, send)
 
-        host_header = (_get_header(raw_headers, "host") or "").strip().lower()
+        host_headers = _get_headers(raw_headers, "host")
+        if len(host_headers) != 1:
+            await reject(403, "FORBIDDEN_ORIGIN", "Invalid or disallowed Host header.")
+            return
+        host_header = host_headers[0].strip().lower()
         if not host_header or host_header not in self.settings.allowed_hosts:
             await reject(403, "FORBIDDEN_ORIGIN", "Invalid or disallowed Host header.")
             return
 
         client = scope.get("client")
-        if client is not None:
-            client_host = str(client[0]).strip().lower().strip("[]")
-            if client_host not in LOOPBACK_CLIENTS:
-                if (
-                    not self._is_lan_readonly_enabled()
-                    or method != "GET"
-                    or not _is_lan_readonly_path(path)
-                ):
-                    await reject(403, "FORBIDDEN_ORIGIN", "Client address is not allowed.")
-                    return
+        client_host = (
+            str(client[0]).strip().lower().strip("[]")
+            if client is not None and len(client) > 0 and client[0]
+            else ""
+        )
+        if not client_host or client_host not in LOOPBACK_CLIENTS:
+            if (
+                not self._is_lan_readonly_enabled()
+                or method != "GET"
+                or not _is_lan_readonly_path(path)
+            ):
+                await reject(403, "FORBIDDEN_ORIGIN", "Client address is not allowed.")
+                return
 
-                expected_key = self.settings.external_api_key
-                api_key = _get_header(raw_headers, EXTERNAL_API_KEY_HEADER)
-                if (
-                    not expected_key
-                    or not api_key
-                    or not hmac.compare_digest(api_key, expected_key)
-                ):
-                    await reject(
-                        401,
-                        "UNAUTHORIZED",
-                        "Valid X-API-Key header required for LAN access.",
-                    )
-                    return
+            expected_key = self.settings.external_api_key
+            api_key = _get_header(raw_headers, EXTERNAL_API_KEY_HEADER)
+            if (
+                not expected_key
+                or not api_key
+                or not hmac.compare_digest(api_key, expected_key)
+            ):
+                await reject(
+                    401,
+                    "UNAUTHORIZED",
+                    "Valid X-API-Key header required for LAN access.",
+                )
+                return
 
         if _is_internal_worker_path(path):
             worker_token = _get_header(raw_headers, WORKER_TOKEN_HEADER)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
@@ -45,7 +46,7 @@ def _publish_camera_events(request: Request, events: CameraMutationEvents) -> No
 
 
 @router.get("", operation_id="list_cameras", response_model=CameraListResponse)
-async def list_cameras(
+def list_cameras(
     request: Request,
     lot_id: Annotated[str, Query(min_length=1, pattern=r"\S")] = "default-lot",
     enabled: bool | None = None,
@@ -55,7 +56,7 @@ async def list_cameras(
 
 
 @router.post("", operation_id="create_camera", response_model=CameraResponse, status_code=201)
-async def create_camera(request: Request, payload: CameraCreateRequest) -> JSONResponse:
+def create_camera(request: Request, payload: CameraCreateRequest) -> JSONResponse:
     created = _repo(request).create_camera(payload)
     request.app.state.supervisor.ensure_worker_state()
     return JSONResponse(
@@ -66,7 +67,7 @@ async def create_camera(request: Request, payload: CameraCreateRequest) -> JSONR
 
 
 @router.get("/{camera_id}", operation_id="get_camera", response_model=CameraResponse)
-async def get_camera(
+def get_camera(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> dict[str, Any]:
@@ -74,14 +75,14 @@ async def get_camera(
 
 
 @router.patch("/{camera_id}", operation_id="update_camera", response_model=CameraResponse)
-async def update_camera(
+def update_camera(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
     payload: CameraUpdateRequest,
 ) -> dict[str, Any]:
     cam_id = camera_id.strip()
     updated, events = _repo(request).update_camera(cam_id, payload)
-    if updated["enabled"] is False:
+    if events.clear_frame_buffer:
         request.app.state.frame_buffer.clear_camera(cam_id)
     _publish_camera_events(request, events)
     request.app.state.supervisor.ensure_worker_state()
@@ -89,7 +90,7 @@ async def update_camera(
 
 
 @router.delete("/{camera_id}", operation_id="delete_camera", status_code=204)
-async def delete_camera(
+def delete_camera(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> Response:
@@ -102,7 +103,7 @@ async def delete_camera(
 
 
 @router.get("/{camera_id}/snapshot", operation_id="get_camera_snapshot")
-async def get_camera_snapshot(
+def get_camera_snapshot(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> Response:
@@ -137,7 +138,7 @@ async def stream_camera_mjpeg(
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> StreamingResponse:
     cam_id = camera_id.strip()
-    camera = _repo(request).get_camera(cam_id)
+    camera = await asyncio.to_thread(_repo(request).get_camera, cam_id)
     if not camera["enabled"]:
         raise AppError(
             status_code=503,
@@ -147,6 +148,7 @@ async def stream_camera_mjpeg(
     db = request.app.state.db
     frame_buffer = request.app.state.frame_buffer
     shutdown_event = request.app.state.shutdown_event
+    frame_buffer.acquire_viewer_slot(cam_id)
 
     def _is_camera_active() -> bool:
         with db.connection() as conn:
@@ -161,7 +163,7 @@ async def stream_camera_mjpeg(
 
     async def _generator() -> AsyncIterator[bytes]:
         last_seq = 0
-        with frame_buffer.acquire_viewer(cam_id):
+        try:
             initial = frame_buffer.get_latest_entry(cam_id)
             if initial is not None:
                 last_seq, frame = initial
@@ -176,11 +178,13 @@ async def stream_camera_mjpeg(
                     timeout_sec=1.0,
                 )
                 if next_entry is None:
-                    if shutdown_event.is_set() or not _is_camera_active():
+                    if shutdown_event.is_set() or not await asyncio.to_thread(_is_camera_active):
                         break
                     continue
                 last_seq, frame = next_entry
                 yield _format_mjpeg_part(frame)
+        finally:
+            frame_buffer.release_viewer_slot(cam_id)
 
     return StreamingResponse(
         _generator(),

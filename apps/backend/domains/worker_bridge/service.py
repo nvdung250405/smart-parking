@@ -57,10 +57,7 @@ class WorkerBridgeService:
         self._seen_lock = threading.Lock()
         self._seen_batches: set[str] = set()
         self._seen_order: deque[str] = deque()
-
-    def _is_batch_seen(self, batch_id: str) -> bool:
-        with self._seen_lock:
-            return batch_id in self._seen_batches
+        self._in_flight: dict[str, threading.Event] = {}
 
     def _mark_batch_seen(self, batch_id: str) -> None:
         with self._seen_lock:
@@ -78,16 +75,41 @@ class WorkerBridgeService:
         return int(row["config_version"]) if row is not None else 1
 
     def ingest_batch(self, batch: WorkerEventBatchRequest) -> dict[str, Any]:
-        if self._is_batch_seen(batch.batch_id):
-            return {
-                "schema_version": 1,
-                "message_type": "WORKER_EVENT_BATCH_RESPONSE",
-                "batch_id": batch.batch_id,
-                "accepted": True,
-                "config_version": self._get_config_version(),
-                "stream_needed": self._frame_buffer.is_stream_needed(batch.camera_id),
-                "server_time": utc_now_iso(),
-            }
+        done_event: threading.Event | None = None
+        while True:
+            already_seen = False
+            wait_event: threading.Event | None = None
+            with self._seen_lock:
+                if batch.batch_id in self._seen_batches:
+                    already_seen = True
+                else:
+                    wait_event = self._in_flight.get(batch.batch_id)
+                    if wait_event is None:
+                        done_event = threading.Event()
+                        self._in_flight[batch.batch_id] = done_event
+                        break
+            if already_seen:
+                return {
+                    "schema_version": 1,
+                    "message_type": "WORKER_EVENT_BATCH_RESPONSE",
+                    "batch_id": batch.batch_id,
+                    "accepted": True,
+                    "config_version": self._get_config_version(),
+                    "stream_needed": self._frame_buffer.is_stream_needed(batch.camera_id),
+                    "server_time": utc_now_iso(),
+                }
+            if wait_event is not None:
+                wait_event.wait(timeout=10.0)
+
+        try:
+            return self._process_new_batch(batch)
+        finally:
+            with self._seen_lock:
+                self._in_flight.pop(batch.batch_id, None)
+                if done_event is not None:
+                    done_event.set()
+
+    def _process_new_batch(self, batch: WorkerEventBatchRequest) -> dict[str, Any]:
 
         saved_files: list[str] = []
         pending_sse: list[tuple[str, dict[str, Any]]] = []
@@ -310,12 +332,13 @@ class WorkerBridgeService:
                                 )
 
                         elif isinstance(event, ViolationUpdatedEvent):
-                            cur = conn.execute(
+                            updated_row = conn.execute(
                                 """
                                 UPDATE violations
-                                SET duration_sec = ?,
+                                SET duration_sec = MAX(duration_sec, ?),
                                     updated_at = ?
                                 WHERE violation_id = ? AND camera_id = ? AND ended_at IS NULL
+                                RETURNING duration_sec
                                 """,
                                 (
                                     event.duration_sec,
@@ -323,8 +346,8 @@ class WorkerBridgeService:
                                     event.violation_id,
                                     batch.camera_id,
                                 ),
-                            )
-                            if cur.rowcount > 0:
+                            ).fetchone()
+                            if updated_row is not None:
                                 pending_sse.append(
                                     (
                                         "violation_updated",
@@ -332,21 +355,22 @@ class WorkerBridgeService:
                                             "violation_id": event.violation_id,
                                             "camera_id": batch.camera_id,
                                             "zone_id": event.zone_id,
-                                            "duration_sec": event.duration_sec,
+                                            "duration_sec": int(updated_row["duration_sec"]),
                                             "updated_at": event.occurred_at,
                                         },
                                     )
                                 )
 
                         elif isinstance(event, ViolationEndedEvent):
-                            cur = conn.execute(
+                            ended_row = conn.execute(
                                 """
                                 UPDATE violations
-                                SET ended_at = ?,
+                                SET ended_at = MAX(started_at, ?),
                                     termination_reason = ?,
-                                    duration_sec = ?,
+                                    duration_sec = MAX(duration_sec, ?),
                                     updated_at = ?
                                 WHERE violation_id = ? AND camera_id = ? AND ended_at IS NULL
+                                RETURNING ended_at, duration_sec
                                 """,
                                 (
                                     event.ended_at,
@@ -356,8 +380,8 @@ class WorkerBridgeService:
                                     event.violation_id,
                                     batch.camera_id,
                                 ),
-                            )
-                            if cur.rowcount > 0:
+                            ).fetchone()
+                            if ended_row is not None:
                                 pending_sse.append(
                                     (
                                         "violation_ended",
@@ -365,9 +389,9 @@ class WorkerBridgeService:
                                             "violation_id": event.violation_id,
                                             "camera_id": batch.camera_id,
                                             "zone_id": event.zone_id,
-                                            "ended_at": event.ended_at,
+                                            "ended_at": str(ended_row["ended_at"]),
                                             "termination_reason": event.termination_reason,
-                                            "duration_sec": event.duration_sec,
+                                            "duration_sec": int(ended_row["duration_sec"]),
                                         },
                                     )
                                 )

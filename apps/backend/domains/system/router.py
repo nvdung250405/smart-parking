@@ -21,12 +21,12 @@ def _repo(request: Request) -> SystemRepository:
 
 
 @router.get("/health", operation_id="get_system_health", response_model=SystemHealthResponse)
-async def get_system_health(request: Request) -> dict[str, Any]:
+def get_system_health(request: Request) -> dict[str, Any]:
     return _repo(request).get_system_health()
 
 
 @router.get("/logs", operation_id="list_system_logs", response_model=CameraStatusLogListResponse)
-async def list_system_logs(
+def list_system_logs(
     request: Request,
     camera_id: Annotated[str | None, Query(min_length=1, pattern=r"\S")] = None,
     event_type: CameraLogEventType | None = None,

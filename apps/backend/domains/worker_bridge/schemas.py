@@ -5,11 +5,17 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+from ...core.time_utils import validate_utc_timestamp
 
 UTC_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 NonEmptyStr = Annotated[str, Field(min_length=1, pattern=r"\S")]
-UtcTimestamp = Annotated[str, Field(pattern=UTC_PATTERN)]
+UtcTimestamp = Annotated[
+    str,
+    Field(pattern=UTC_PATTERN),
+    AfterValidator(validate_utc_timestamp),
+]
 
 
 def _finite_number(value: Any) -> float:
