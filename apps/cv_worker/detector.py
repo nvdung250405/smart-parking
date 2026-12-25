@@ -93,7 +93,10 @@ def letterbox_bgr(
     new_h = max(1, int(round(orig_h * scale)))
 
     if new_w != orig_w or new_h != orig_h:
-        resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+        interpolation = (
+            cv2.INTER_AREA if (new_w < orig_w or new_h < orig_h) else cv2.INTER_LINEAR
+        )
+        resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=interpolation)
     else:
         resized = frame_bgr
 
@@ -283,17 +286,36 @@ def decode_yolo_output(
     return (tuple(vehicles), tuple(persons))
 
 
+def _infer_static_square_input_size(
+    shape: Sequence[object] | None,
+    default: int = 640,
+) -> int:
+    if shape is None or len(shape) != 4:
+        return default
+    height, width = shape[2], shape[3]
+    if (
+        isinstance(height, int)
+        and not isinstance(height, bool)
+        and isinstance(width, int)
+        and not isinstance(width, bool)
+        and height > 0
+        and height == width
+    ):
+        return height
+    return default
+
+
 class OnnxYoloDetector:
     """Thread-safe YOLOv8/v11 detector backed by a single ONNX Runtime session."""
 
     def __init__(
         self,
         model_path: Path,
-        input_size: int = 640,
+        input_size: int | None = None,
         conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
     ) -> None:
-        if input_size <= 0:
+        if input_size is not None and input_size <= 0:
             raise ValueError(f"input_size must be positive, got {input_size}.")
         if not (0.0 <= conf_threshold <= 1.0):
             raise ValueError(f"conf_threshold must be in [0.0, 1.0], got {conf_threshold}.")
@@ -301,7 +323,6 @@ class OnnxYoloDetector:
             raise ValueError(f"iou_threshold must be in [0.0, 1.0], got {iou_threshold}.")
 
         self._model_path = Path(model_path)
-        self._input_size = int(input_size)
         self._conf_threshold = float(conf_threshold)
         self._iou_threshold = float(iou_threshold)
         self._lock = threading.Lock()
@@ -332,8 +353,14 @@ class OnnxYoloDetector:
         if active_providers:
             selected_provider = _PROVIDER_NAME_MAP.get(active_providers[0], "CPU")
 
+        input_meta = session.get_inputs()[0]
         self._session: ort.InferenceSession | None = session
-        self._input_name: str = session.get_inputs()[0].name
+        self._input_name: str = input_meta.name
+        self._input_size: int = (
+            int(input_size)
+            if input_size is not None
+            else _infer_static_square_input_size(input_meta.shape)
+        )
         self._provider: ExecutionProviderName = selected_provider
 
     @property

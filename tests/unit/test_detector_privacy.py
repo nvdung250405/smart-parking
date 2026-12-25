@@ -13,6 +13,7 @@ import pytest
 from apps.cv_worker.detector import (
     FrameDetections,
     NullDetector,
+    _infer_static_square_input_size,
     decode_yolo_output,
     letterbox_bgr,
     nms_xyxy,
@@ -88,6 +89,50 @@ def test_letterbox_bgr_shape_dtype_range_and_padding() -> None:
     assert (pad_x, pad_y) == pytest.approx((0.0, 140.0))
     assert float(blob[0, 0, 0, 0]) == pytest.approx(114.0 / 255.0, abs=1e-4)
     assert float(blob[0, 0, 320, 320]) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_letterbox_bgr_uses_inter_area_when_downscaling() -> None:
+    frame = _make_checkerboard(1080, 1920, cell=1)
+    blob, scale, (pad_x, pad_y) = letterbox_bgr(frame, input_size=640)
+
+    assert scale == pytest.approx(640 / 1920)
+    assert (pad_x, pad_y) == pytest.approx((0.0, 140.0))
+
+    active = blob[0, :, 140:500, :]
+    expected_area = (
+        np.transpose(
+            cv2.cvtColor(
+                cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA),
+                cv2.COLOR_BGR2RGB,
+            ),
+            (2, 0, 1),
+        ).astype(np.float32)
+        / 255.0
+    )
+    expected_linear = (
+        np.transpose(
+            cv2.cvtColor(
+                cv2.resize(frame, (640, 360), interpolation=cv2.INTER_LINEAR),
+                cv2.COLOR_BGR2RGB,
+            ),
+            (2, 0, 1),
+        ).astype(np.float32)
+        / 255.0
+    )
+
+    assert np.allclose(active, expected_area, atol=1e-6)
+    assert not np.allclose(active, expected_linear, atol=1e-3)
+
+
+def test_infer_static_square_input_size() -> None:
+    assert _infer_static_square_input_size([1, 3, 960, 960]) == 960
+    assert _infer_static_square_input_size([1, 3, 640, 640]) == 640
+    assert _infer_static_square_input_size([1, 3, "h", "w"]) == 640
+    assert _infer_static_square_input_size([1, 3, 480, 640]) == 640
+    assert _infer_static_square_input_size([1, 960, 960]) == 640
+    assert _infer_static_square_input_size([1, 3, 0, 0]) == 640
+    assert _infer_static_square_input_size([1, 3, True, True]) == 640
+    assert _infer_static_square_input_size(None) == 640
 
 
 def test_nms_xyxy_empty_and_suppression() -> None:
