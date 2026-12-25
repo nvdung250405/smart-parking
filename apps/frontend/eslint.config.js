@@ -3,6 +3,11 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
+const NO_TESTS_IMPORT_PATTERN = {
+  group: ["**/tests/**", "../tests/**", "../../tests/**", "../../../tests/**"],
+  message: "Production source files in src/ must not import from tests/.",
+};
+
 export default tseslint.config(
   { ignores: ["dist", "node_modules", "playwright-report", "test-results", "coverage"] },
   {
@@ -29,12 +34,24 @@ export default tseslint.config(
     },
   },
   {
+    files: ["src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [NO_TESTS_IMPORT_PATTERN],
+        },
+      ],
+    },
+  },
+  {
     files: ["src/features/zone-editor/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": [
         "error",
         {
           patterns: [
+            NO_TESTS_IMPORT_PATTERN,
             {
               group: ["../live-monitor*", "../violations*", "../system-health*"],
               message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
@@ -51,6 +68,7 @@ export default tseslint.config(
         "error",
         {
           patterns: [
+            NO_TESTS_IMPORT_PATTERN,
             {
               group: ["../live-monitor*", "../zone-editor*", "../system-health*"],
               message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
@@ -67,6 +85,7 @@ export default tseslint.config(
         "error",
         {
           patterns: [
+            NO_TESTS_IMPORT_PATTERN,
             {
               group: ["../live-monitor*", "../zone-editor*", "../violations*"],
               message: "Cross-feature imports are forbidden; share via src/components, src/hooks, or src/lib.",
@@ -83,6 +102,7 @@ export default tseslint.config(
         "error",
         {
           patterns: [
+            NO_TESTS_IMPORT_PATTERN,
             {
               group: [
                 "../zone-editor*",

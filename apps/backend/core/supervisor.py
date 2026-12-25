@@ -115,7 +115,8 @@ class WorkerSupervisor:
     def _build_worker_env(self, worker_id: str) -> dict[str, str]:
         env = dict(os.environ)
         raw_host = self._settings.host.strip()
-        if raw_host.lower() in ("0.0.0.0", "::", "[::]", "*", ""):
+        # Map wildcard bind host to loopback URL for worker callbacks (not a socket bind).
+        if raw_host.lower() in ("0.0.0.0", "::", "[::]", "*", ""):  # nosec B104
             worker_backend_host = "127.0.0.1"
         elif ":" in raw_host and not (raw_host.startswith("[") and raw_host.endswith("]")):
             worker_backend_host = f"[{raw_host}]"

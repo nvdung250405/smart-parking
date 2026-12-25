@@ -24,10 +24,10 @@ Bộ kiểm thử tự động tách bạch hoàn toàn mã nguồn sản phẩm
 | **Module (Construction)** | **CV Worker** | `apps/cv_worker/tests/` | Unit test thuần xác định cho hình học chuẩn hóa (`spatial.py`), máy trạng thái vùng (`state_engine.py`), tiền/hậu xử lý ONNX & che mờ RAM (`detector.py`, `privacy.py`) | `.\.venv\Scripts\python.exe -m pytest -q apps/cv_worker/tests` |
 | **Module (Construction)** | **Backend** | `apps/backend/tests/` | Contract test SQLite WAL `schema.sql` (`BR-05`, soft/hard delete), OpenAPI `3.1.0` & JSON Schema cho 31 endpoints, phục vụ SPA tĩnh (`contract/`); bảo mật cục bộ & chế độ LAN `FR-05` (`security/`) | `.\.venv\Scripts\python.exe -m pytest -q apps/backend/tests` |
 | **Module (Construction)** | **Desktop** | `apps/desktop/tests/` | Unit test vòng đời `apps/desktop/launcher.py` (nạp `.env`, chặn token nhạy cảm, cấp port, health poll, tắt mềm, phát hiện thoát sớm `< 2s`) | `.\.venv\Scripts\python.exe -m pytest -q apps/desktop/tests` |
-| **Module (Construction)** | **Training** | `training/tests/` | Hàm đánh giá `NFR-01`/`NFR-02`, sinh video giả lập, đo RSS & cú pháp YAML harness | `.\.venv\Scripts\python.exe -m pytest -q training/tests` |
+| **Module (Construction)** | **Training** | `training/tests/` | Hàm đánh giá `NFR-01`/`NFR-02`, export ONNX lazy-import và sinh video giả lập | `.\.venv\Scripts\python.exe -m pytest -q training/tests` |
 | **Module (Construction)** | **Frontend (UI)** | `apps/frontend/tests/{unit,integration}/` | `Vitest` + Testing Library (tách hẳn khỏi `apps/frontend/src/`) cho 4 màn hình SPA, hình học chuẩn hóa ↔ pixel, primitives WCAG, tách biệt `UNKNOWN`/`EMPTY`, `410 Gone`, cleanup `EventSource`/MJPEG | `cd apps/frontend; npm run typecheck; npm run lint; npm run test; npm run build` |
-| **System (Cross-Module)** | **System & Soak** | `tests/{smoke,integration,soak}/` | Smoke scaffold (`smoke/`); tích hợp liên-module thật `desktop ↔ backend`, `cv_worker ↔ backend ↔ SQLite`, Heartbeat Watchdog & Worker-Kill (`integration/`); smoke test `soak_test.py` (`soak/`) | `.\.venv\Scripts\python.exe -m pytest -q tests` |
-| **System (Cross-Module)** | **Full-Stack E2E** | `apps/frontend/tests/e2e/` | Playwright Chromium chạy trên FastAPI `uvicorn` + SQLite WAL + `apps/frontend/dist/` thật (cookie `/__launch`, CRUD, vẽ vùng, MJPEG, SSE, vi phạm, tắt mềm) | `cd apps/frontend; npm run test:e2e` |
+| **System (Cross-Module)** | **System & Soak** | `tests/{smoke,integration,soak}/` | Smoke scaffold (`smoke/`); tích hợp liên-module thật `desktop ↔ backend`, `cv_worker ↔ backend ↔ SQLite`, Heartbeat Watchdog & Worker-Kill (`integration/`); helper/ngưỡng `soak_test.py`, YAML RTSP harness và smoke test soak (`soak/`) | `.\.venv\Scripts\python.exe -m pytest -q tests` |
+| **System (Cross-Module)** | **Full-Stack E2E** | `apps/frontend/tests/e2e/` | Playwright Chromium chạy với `APP_WORKER_SPAWN_ENABLED=false` trên FastAPI `uvicorn` + SQLite WAL + `apps/frontend/dist/` thật (xác minh full-stack SPA ↔ FastAPI ↔ SQLite ↔ Worker Bridge API; suy luận ONNX thật được nghiệm thu ở Stage `ST-03`/`ST-04`/`ST-10`–`ST-12`) | `cd apps/frontend; npm run test:e2e` |
 
 ---
 
@@ -52,7 +52,7 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 
 - **Entry Criteria (Điều kiện vào Stage):**
   - Khóa bản dựng theo 1 commit SHA cụ thể trên `main` (*code freeze* cho mỗi chu kỳ test).
-  - `run_all.py --strict-tools` (`110 passed, 0 skipped`) và Frontend CI (`typecheck`, `lint`, `test` 23 passed, `build` tạo `apps/frontend/dist/`) đều đạt exit code `0`.
+  - `run_all.py --strict-tools --with-frontend` (`0 skipped`, gồm `docs`, `contracts`, `architecture`, `ruff`, `mypy`, `pytest` và `frontend.{typecheck,lint,test,build}` tạo `apps/frontend/dist/`) và `npm run test:e2e` đều đạt exit code `0`.
   - Ghi biên bản cấu hình máy thử cố định (CPU, RAM, GPU, phiên bản Windows, cắm sạc nguồn điện, tắt tác vụ nặng nền trước khi đo `ST-10`).
 - **Phân loại mức độ lỗi (Defect Severity):**
   - **`Sev-1 (Blocker)`:** crash tiến trình, lộ mật khẩu RTSP/token, camera `OFFLINE` báo `EMPTY`, ảnh vi phạm chưa che mờ, mất dữ liệu `violations` khi xóa mềm camera/vùng.

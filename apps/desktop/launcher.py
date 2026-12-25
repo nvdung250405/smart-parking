@@ -186,8 +186,9 @@ def resolve_host_and_local_host(effective_env: Mapping[str, str]) -> tuple[str, 
     """Resolve bind host for uvicorn/APP_HOST and local URL host for loopback probes."""
     raw_host = _get_env_ci(effective_env, ENV_APP_HOST).strip()
     bind_host = raw_host or "127.0.0.1"
-    if bind_host in ("0.0.0.0", "*"):
-        return ("0.0.0.0", "127.0.0.1")
+    # Normalize explicit opt-in LAN bind host; default bind_host above remains 127.0.0.1.
+    if bind_host in ("0.0.0.0", "*"):  # nosec B104
+        return ("0.0.0.0", "127.0.0.1")  # nosec B104
     if bind_host in ("::", "[::]"):
         return ("::", "[::1]")
     if ":" in bind_host and not (bind_host.startswith("[") and bind_host.endswith("]")):
