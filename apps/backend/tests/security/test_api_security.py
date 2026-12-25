@@ -20,6 +20,7 @@ UTC_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 REQUIRED_SECURITY_HEADERS = (
     "content-security-policy",
+    "cross-origin-resource-policy",
     "x-content-type-options",
     "referrer-policy",
     "x-frame-options",
@@ -40,6 +41,7 @@ def _validate_openapi_schema(schema_name: str, payload: dict[str, Any]) -> None:
 def _assert_security_headers(headers: Any) -> None:
     for header_name in REQUIRED_SECURITY_HEADERS:
         assert header_name in headers, f"Missing security header: {header_name}"
+    assert headers["cross-origin-resource-policy"] == "same-origin"
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["referrer-policy"] == "no-referrer"
     assert headers["x-frame-options"] == "DENY"
@@ -331,3 +333,154 @@ def test_backend_logger_formats_utc_and_closes_handlers_on_shutdown(tmp_path: Pa
     assert UTC_REGEX.match(first_ts)
     logged_dt = datetime.strptime(first_ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     assert before_utc <= logged_dt <= after_utc
+
+
+def test_middleware_rejects_duplicate_host_handles_multi_cookie_and_fail_closes_missing_client(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import json
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    @app.post("/api/v1/_test_multi_cookie")
+    def test_multi_cookie() -> dict[str, bool]:
+        return {"ok": True}
+
+    async def _raw_asgi_call(
+        *,
+        method: str,
+        path: str,
+        headers: list[tuple[bytes, bytes]],
+        client: tuple[str, int] | None,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        status_code = 0
+        resp_headers: dict[str, str] = {}
+        body_chunks: list[bytes] = []
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                resp_headers.update(
+                    {
+                        k.decode("latin-1").lower(): v.decode("latin-1")
+                        for k, v in message["headers"]
+                    }
+                )
+            elif message["type"] == "http.response.body":
+                body_chunks.append(message.get("body", b""))
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii"),
+            "query_string": b"",
+            "headers": headers,
+            "client": client,
+            "server": ("127.0.0.1", 8000),
+        }
+        await app(scope, receive, send)
+        payload = json.loads(b"".join(body_chunks).decode("utf-8"))
+        return status_code, resp_headers, payload
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        launch = client.get(
+            "/__launch",
+            params={"t": settings.launch_token},
+            follow_redirects=False,
+        )
+        assert launch.status_code == 302
+        session_cookie = client.cookies.get("sp_session")
+        assert session_cookie
+
+        async def _checks() -> None:
+            # Duplicate Host headers must be rejected (403 FORBIDDEN_ORIGIN).
+            dup_status, dup_headers, dup_body = await _raw_asgi_call(
+                method="GET",
+                path="/api/health/live",
+                headers=[
+                    (b"host", b"127.0.0.1:8000"),
+                    (b"host", b"evil.example.com"),
+                ],
+                client=("127.0.0.1", 50000),
+            )
+            assert dup_status == 403
+            assert dup_headers["cross-origin-resource-policy"] == "same-origin"
+            assert dup_body["error_code"] == "FORBIDDEN_ORIGIN"
+
+            # Missing scope["client"] must fail-closed (403 FORBIDDEN_ORIGIN).
+            no_client_status, _, no_client_body = await _raw_asgi_call(
+                method="GET",
+                path="/api/health/live",
+                headers=[(b"host", b"127.0.0.1:8000")],
+                client=None,
+            )
+            assert no_client_status == 403
+            assert no_client_body["error_code"] == "FORBIDDEN_ORIGIN"
+
+            # Multiple Cookie headers (HTTP/2 style) must be concatenated and accepted.
+            multi_status, _, multi_body = await _raw_asgi_call(
+                method="POST",
+                path="/api/v1/_test_multi_cookie",
+                headers=[
+                    (b"host", b"127.0.0.1:8000"),
+                    (b"origin", b"http://127.0.0.1:8000"),
+                    (b"cookie", b"other=1"),
+                    (b"cookie", f"sp_session={session_cookie}".encode("latin-1")),
+                ],
+                client=("127.0.0.1", 50000),
+            )
+            assert multi_status == 200
+            assert multi_body == {"ok": True}
+
+        asyncio.run(_checks())
+
+
+def test_app_error_masks_session_secrets_and_api_key(tmp_path: Path) -> None:
+    from apps.backend.core.errors import AppError
+
+    settings = AppSettings(
+        host="127.0.0.1",
+        port=8000,
+        launch_token="launch-secret-xyz",
+        shutdown_token="shutdown-secret-xyz",
+        worker_token="worker-secret-xyz",
+        external_api_key="external-api-key-secret-xyz",
+        db_path=tmp_path / "secret_mask.db",
+    )
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    @app.get("/_test_secret_err")
+    def secret_err() -> None:
+        raise AppError(
+            status_code=400,
+            error_code="BAD_REQUEST",
+            message=(
+                f"leaked {settings.launch_token} {settings.shutdown_token} "
+                f"{settings.worker_token} {settings.external_api_key}"
+            ),
+            details=[{"field": "token", "reason": f"bad {settings.worker_token}"}],
+        )
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        resp = client.get("/_test_secret_err")
+        assert resp.status_code == 400
+        _assert_security_headers(resp.headers)
+        body = resp.json()
+        _validate_openapi_schema("ErrorResponse", body)
+        for secret in (
+            settings.launch_token,
+            settings.shutdown_token,
+            settings.worker_token,
+            settings.external_api_key,
+        ):
+            assert secret not in resp.text

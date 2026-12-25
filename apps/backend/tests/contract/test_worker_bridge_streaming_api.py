@@ -649,3 +649,250 @@ def test_disabled_camera_ignores_late_worker_events_and_frames(tmp_path: Path) -
         )
         assert late_frame.status_code == 204
         assert app.state.frame_buffer.get_latest_frame(cam_id) is None
+
+
+def test_worker_bridge_rejects_invalid_calendar_timestamps_and_clamps_out_of_order_events(
+    tmp_path: Path,
+) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        cam_id, _, np_id = _login_and_seed(client, app)
+
+        # Invalid calendar timestamp in worker batch must return 422, not 500.
+        bad_cal = _batch_payload(
+            cam_id,
+            "batch-bad-cal",
+            1,
+            [
+                {
+                    "event_id": "e-bad-cal",
+                    "event_type": "VIOLATION_OPENED",
+                    "occurred_at": "2026-02-31T10:00:00Z",
+                    "violation_id": "vio-bad-cal",
+                    "zone_id": np_id,
+                    "started_at": "2026-02-31T10:00:00Z",
+                    "detected_at": "2026-02-31T10:00:00Z",
+                    "duration_sec": 60,
+                    "snapshot": {
+                        "snapshot_id": "snap-bad-cal",
+                        "captured_at": "2026-02-31T10:00:00Z",
+                        "anonymized": True,
+                        "mime_type": "image/jpeg",
+                        "image_base64": FAKE_JPEG_B64,
+                    },
+                }
+            ],
+        )
+        bad_cal_resp = client.post(
+            "/__internal/worker/events",
+            headers=_worker_headers(),
+            json=bad_cal,
+        )
+        assert bad_cal_resp.status_code == 422
+        _validate_openapi("ErrorResponse", bad_cal_resp.json())
+
+        # Invalid calendar timestamp on violations list query must return 422.
+        bad_query = client.get(
+            "/api/v1/violations",
+            params={"from": "2026-02-31T10:00:00Z"},
+        )
+        assert bad_query.status_code == 422
+        _validate_openapi("ErrorResponse", bad_query.json())
+
+        # Open violation at 10:05:00Z with duration_sec=80, then send regressive update
+        # and out-of-order end with ended_at < started_at and smaller duration_sec.
+        started_at = "2026-12-25T10:05:00Z"
+        detected_at = "2026-12-25T10:06:00Z"
+        assert (
+            client.post(
+                "/__internal/worker/events",
+                headers=_worker_headers(),
+                json=_batch_payload(
+                    cam_id,
+                    "batch-clamp-open",
+                    2,
+                    [
+                        {
+                            "event_id": "e-open",
+                            "event_type": "VIOLATION_OPENED",
+                            "occurred_at": detected_at,
+                            "violation_id": "vio-clamp-1",
+                            "zone_id": np_id,
+                            "started_at": started_at,
+                            "detected_at": detected_at,
+                            "duration_sec": 80,
+                            "snapshot": {
+                                "snapshot_id": "snap-clamp-1",
+                                "captured_at": detected_at,
+                                "anonymized": True,
+                                "mime_type": "image/jpeg",
+                                "image_base64": FAKE_JPEG_B64,
+                            },
+                        }
+                    ],
+                ),
+            ).status_code
+            == 200
+        )
+
+        # Late ViolationUpdatedEvent with smaller duration must not regress duration_sec.
+        assert (
+            client.post(
+                "/__internal/worker/events",
+                headers=_worker_headers(),
+                json=_batch_payload(
+                    cam_id,
+                    "batch-clamp-upd",
+                    3,
+                    [
+                        {
+                            "event_id": "e-upd",
+                            "event_type": "VIOLATION_UPDATED",
+                            "occurred_at": "2026-12-25T10:06:10Z",
+                            "violation_id": "vio-clamp-1",
+                            "zone_id": np_id,
+                            "duration_sec": 65,
+                        }
+                    ],
+                ),
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/violations/vio-clamp-1").json()["duration_sec"] == 80
+
+        # Out-of-order ViolationEndedEvent with ended_at < started_at must clamp without 500.
+        end_resp = client.post(
+            "/__internal/worker/events",
+            headers=_worker_headers(),
+            json=_batch_payload(
+                cam_id,
+                "batch-clamp-end",
+                4,
+                [
+                    {
+                        "event_id": "e-end",
+                        "event_type": "VIOLATION_ENDED",
+                        "occurred_at": "2026-12-25T10:06:20Z",
+                        "violation_id": "vio-clamp-1",
+                        "zone_id": np_id,
+                        "ended_at": "2026-12-25T10:04:00Z",
+                        "termination_reason": "VEHICLE_LEFT",
+                        "duration_sec": 50,
+                    }
+                ],
+            ),
+        )
+        assert end_resp.status_code == 200
+        ended_vio = client.get("/api/v1/violations/vio-clamp-1").json()
+        assert ended_vio["ended_at"] == started_at
+        assert ended_vio["duration_sec"] == 80
+        assert ended_vio["termination_reason"] == "VEHICLE_LEFT"
+
+
+def test_concurrent_same_batch_id_ingests_once_and_streaming_caps_return_503(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    from apps.backend.domains.worker_bridge.schemas import WorkerEventBatchRequest
+
+    app = _make_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        cam_id, _, _ = _login_and_seed(client, app)
+        now = utc_now_iso()
+        batch_model = WorkerEventBatchRequest.model_validate(
+            _batch_payload(
+                cam_id,
+                "batch-concurrent-1",
+                1,
+                [
+                    {
+                        "event_id": "e-conc-1",
+                        "event_type": "EOF_LOOP_RESET",
+                        "occurred_at": now,
+                        "loop_count": 1,
+                        "message": "concurrent loop reset",
+                    }
+                ],
+            )
+        )
+
+        # Force two threads to call ingest_batch simultaneously with identical batch_id.
+        entered = threading.Event()
+        release = threading.Event()
+        original_process = app.state.worker_bridge._process_new_batch
+        process_calls = 0
+
+        def _slow_process(b: WorkerEventBatchRequest) -> dict[str, Any]:
+            nonlocal process_calls
+            process_calls += 1
+            entered.set()
+            release.wait(timeout=3.0)
+            return original_process(b)
+
+        app.state.worker_bridge._process_new_batch = _slow_process
+        results: list[dict[str, Any]] = []
+        errors: list[Exception] = []
+
+        def _worker_call() -> None:
+            try:
+                results.append(app.state.worker_bridge.ingest_batch(batch_model))
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_worker_call)
+        t2 = threading.Thread(target=_worker_call)
+        t1.start()
+        assert entered.wait(timeout=2.0)
+        t2.start()
+        release.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        assert not errors
+        assert len(results) == 2
+        assert process_calls == 1
+        with app.state.db.connection() as conn:
+            log_cnt = conn.execute(
+                "SELECT COUNT(*) FROM camera_status_logs WHERE event_type = 'EOF_LOOP_RESET'"
+            ).fetchone()[0]
+        assert log_cnt == 1
+
+        # Streaming body > MAX_JPEG_BYTES without Content-Length returns 413 early.
+        def _oversized_chunks() -> Any:
+            yield FAKE_JPEG
+            for _ in range(10):
+                yield b"\x00" * (64 * 1024)
+
+        chunked_413 = client.put(
+            f"/__internal/worker/cameras/{cam_id}/frame",
+            content=_oversized_chunks(),
+            headers={**_worker_headers(), "Content-Type": "image/jpeg"},
+        )
+        assert chunked_413.status_code == 413
+        _validate_openapi("ErrorResponse", chunked_413.json())
+
+        # Exhaust EventBus and FrameBuffer caps and verify endpoints return HTTP 503 JSON.
+        app.state.event_bus._max_subscribers = 1
+        app.state.frame_buffer._max_viewers_per_camera = 1
+        with app.state.frame_buffer.acquire_viewer(cam_id):
+            mjpeg_503 = client.get(f"/api/v1/cameras/{cam_id}/stream")
+            assert mjpeg_503.status_code == 503
+            _validate_openapi("ErrorResponse", mjpeg_503.json())
+            assert mjpeg_503.json()["error_code"] == "SERVICE_UNAVAILABLE"
+
+        async def _verify_sse_503() -> None:
+            import httpx
+
+            async with app.state.event_bus.subscribe(lot_id="default-lot"):
+                transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+                async with httpx.AsyncClient(
+                    transport=transport,
+                    base_url="http://127.0.0.1:8000",
+                ) as ac:
+                    sse_503 = await ac.get("/api/v1/events/stream")
+                    assert sse_503.status_code == 503
+                    _validate_openapi("ErrorResponse", sse_503.json())
+                    assert sse_503.json()["error_code"] == "SERVICE_UNAVAILABLE"
+
+        asyncio.run(_verify_sse_503())
