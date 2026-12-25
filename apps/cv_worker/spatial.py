@@ -10,7 +10,8 @@ NormalizedPoint = tuple[float, float]
 NormalizedPolygon = tuple[NormalizedPoint, ...]
 
 ALLOWED_VEHICLE_LABELS = frozenset({"car", "truck", "bus"})
-DEFAULT_STRIP_HEIGHT_RATIO = 0.10
+# Bottom 35% covers near and far tires under elevated perspective without roof bleed (ADR-0001).
+DEFAULT_STRIP_HEIGHT_RATIO = 0.35
 
 _EPS = 1e-12
 _AREA_EPS = 1e-9

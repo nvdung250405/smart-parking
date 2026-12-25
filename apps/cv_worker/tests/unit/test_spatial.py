@@ -128,7 +128,7 @@ def test_resolution_invariance_with_normalized_coordinates() -> None:
 
 
 def test_find_occupying_vehicle_bboxes_uses_default_strip_ratio_and_filters_persons() -> None:
-    assert DEFAULT_STRIP_HEIGHT_RATIO == pytest.approx(0.10)
+    assert DEFAULT_STRIP_HEIGHT_RATIO == pytest.approx(0.35)
     slot_b_poly = ((0.5, 0.5), (1.0, 0.5), (1.0, 0.9), (0.5, 0.9))
 
     car_249 = VehicleDetection("car", 0.85, NormalizedBBox(0.1996, 0.4, 0.5996, 0.8))
@@ -150,3 +150,37 @@ def test_find_occupying_vehicle_bboxes_uses_default_strip_ratio_and_filters_pers
         min_confidence=0.25,
     )
     assert at_threshold == (car_250.bbox,)
+
+
+def test_straddling_two_vertically_stacked_slots_marks_both_occupied() -> None:
+    top_slot = ZoneGeometry("v-top", ((0.15, 0.40), (0.65, 0.40), (0.65, 0.70), (0.15, 0.70)))
+    bot_slot = ZoneGeometry("v-bot", ((0.15, 0.70), (0.65, 0.70), (0.65, 0.95), (0.15, 0.95)))
+
+    # Bottom 35% of y=[0.45, 0.77] spans [0.658, 0.77]: 37.5% in v-top and 62.5% in v-bot.
+    straddling_car = VehicleDetection("car", 0.90, NormalizedBBox(0.20, 0.45, 0.60, 0.77))
+    obs = evaluate_zones_occupancy([top_slot, bot_slot], [straddling_car], bottom_band_ratio=0.25)
+
+    assert obs["v-top"].occupied is True
+    assert obs["v-top"].coverage_ratio == pytest.approx(0.375, abs=1e-6)
+    assert obs["v-bot"].occupied is True
+    assert obs["v-bot"].coverage_ratio == pytest.approx(0.625, abs=1e-6)
+
+
+def test_slanted_horizontal_slots_straddle_and_clean_empty_neighbor() -> None:
+    left_slot = ZoneGeometry("h-left", ((0.18, 0.50), (0.48, 0.50), (0.52, 0.85), (0.22, 0.85)))
+    right_slot = ZoneGeometry("h-right", ((0.48, 0.50), (0.78, 0.50), (0.82, 0.85), (0.52, 0.85)))
+
+    straddling = VehicleDetection("car", 0.89, NormalizedBBox(0.35, 0.52, 0.65, 0.82))
+    obs_straddle = evaluate_zones_occupancy(
+        [left_slot, right_slot], [straddling], bottom_band_ratio=0.25
+    )
+    assert obs_straddle["h-left"].occupied is True
+    assert obs_straddle["h-right"].occupied is True
+
+    neat_left = VehicleDetection("car", 0.92, NormalizedBBox(0.22, 0.52, 0.49, 0.82))
+    obs_neat = evaluate_zones_occupancy(
+        [left_slot, right_slot], [neat_left], bottom_band_ratio=0.25
+    )
+    assert obs_neat["h-left"].occupied is True
+    assert obs_neat["h-right"].occupied is False
+    assert obs_neat["h-right"].coverage_ratio == pytest.approx(0.0, abs=1e-6)
