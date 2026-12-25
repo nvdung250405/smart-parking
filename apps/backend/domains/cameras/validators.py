@@ -34,11 +34,24 @@ def validate_source_uri(source_type: str, source_uri: str) -> str:
         raise _reject_uri("source_uri must not contain control characters.")
 
     if source_type == "RTSP":
-        parsed = urlsplit(cleaned)
+        if any(ch.isspace() for ch in cleaned):
+            raise _reject_uri("RTSP source_uri must not contain whitespace.")
+        try:
+            parsed = urlsplit(cleaned)
+        except ValueError as exc:
+            raise _reject_uri("RTSP source_uri is malformed.") from exc
         if parsed.scheme.lower() not in ALLOWED_RTSP_SCHEMES:
             raise _reject_uri("RTSP source_uri must use rtsp:// or rtsps:// scheme.")
+        if parsed.fragment or "#" in cleaned:
+            raise _reject_uri("RTSP source_uri must not contain unescaped '#' fragments.")
         if not parsed.hostname:
             raise _reject_uri("RTSP source_uri must include a valid hostname.")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise _reject_uri("RTSP source_uri contains an invalid port.") from exc
+        if port is not None and not (1 <= port <= 65535):
+            raise _reject_uri("RTSP source_uri port must be between 1 and 65535.")
         return cleaned
 
     if source_type == "VIDEO_FILE":

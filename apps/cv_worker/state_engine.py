@@ -215,10 +215,15 @@ class CameraStateEngine:
         if state.active_violation_id is None or state.presence_started_mono is None:
             state.reset()
             return None
+        clamped_ended_utc = (
+            max(state.presence_started_utc, ended_utc)
+            if state.presence_started_utc is not None
+            else ended_utc
+        )
         action = ViolationEndedAction(
             violation_id=state.active_violation_id,
             zone_id=zone_id,
-            ended_at=ended_utc,
+            ended_at=clamped_ended_utc,
             termination_reason=reason,
             duration_sec=_floor_duration(state.presence_started_mono, ended_mono),
             occurred_at=occurred_at,
@@ -287,9 +292,7 @@ class CameraStateEngine:
             state.candidate_status = target
             state.candidate_since_mono = now_mono
 
-        since = (
-            state.candidate_since_mono if state.candidate_since_mono is not None else now_mono
-        )
+        since = state.candidate_since_mono if state.candidate_since_mono is not None else now_mono
         elapsed = now_mono - since
         debounce = (
             self._settings.debounce_occupied_sec
@@ -342,12 +345,13 @@ class CameraStateEngine:
                 state.active_violation_id = violation_id
                 state.last_reported_duration_sec = duration_sec
                 started_at = state.presence_started_utc or now_utc
+                detected_at = max(started_at, now_utc)
                 return (
                     ViolationOpenedAction(
                         violation_id=violation_id,
                         zone_id=zone.zone_id,
                         started_at=started_at,
-                        detected_at=now_utc,
+                        detected_at=detected_at,
                         duration_sec=duration_sec,
                     ),
                     None,
@@ -500,8 +504,8 @@ class CameraStateEngine:
             if action is not None:
                 violations_ended.append(action)
 
-        self._last_frame_mono = None
-        self._last_frame_utc = None
+        self._last_frame_mono = now_mono
+        self._last_frame_utc = now_utc
         return EngineStepResult(
             slot_transitions=tuple(slot_transitions),
             violations_ended=tuple(violations_ended),

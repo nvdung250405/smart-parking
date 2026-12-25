@@ -214,12 +214,16 @@ def test_snapshot_image_ttl_expiration_and_fifo_quota(tmp_path: Path) -> None:
         assert active.headers["cache-control"] == "private, max-age=3600"
         assert active.content == FAKE_JPEG
 
+        leftover_tmp = app.state.settings.snapshot_dir / "orphan.jpg.tmp"
+        leftover_tmp.write_bytes(b"partial")
+
         removed_ttl = app.state.snapshot_storage.enforce_ttl(
             app.state.db,
             _utc(base + timedelta(days=8)),
         )
         assert removed_ttl == 1
         assert not (app.state.settings.snapshot_dir / "snap-ttl.jpg").exists()
+        assert not leftover_tmp.exists()
 
         ttl_gone = client.get("/api/v1/snapshots/snap-ttl/image")
         assert ttl_gone.status_code == 410

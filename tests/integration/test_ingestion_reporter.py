@@ -22,6 +22,7 @@ from apps.cv_worker.ingestion import (
     CameraStreamReader,
     CapturedFrame,
     LatestFrameBuffer,
+    ReaderSignal,
     mask_rtsp_uri,
 )
 from apps.cv_worker.reporter import WorkerReporter
@@ -330,3 +331,42 @@ def test_camera_stream_reader_rtsp_unreachable_fails_fast_without_30s_hang() -> 
     finally:
         reader.stop(timeout_sec=6.0)
     assert not reader.is_alive()
+
+
+def test_eof_loop_reset_clears_unread_pre_eof_frame_atomically() -> None:
+    buf = LatestFrameBuffer()
+    buf.put(
+        CapturedFrame(
+            camera_id="cam-1",
+            frame_bgr=np.full((8, 8, 3), fill_value=99, dtype=np.uint8),
+            captured_mono=10.0,
+            captured_utc="2026-12-24T00:00:10Z",
+            frame_seq=1,
+        )
+    )
+    buf.push_signal_and_clear_frame(
+        ReaderSignal(
+            kind="EOF_LOOP_RESET",
+            occurred_at="2026-12-24T00:00:11Z",
+            message="Reached EOF",
+            loop_count=1,
+        )
+    )
+
+    assert buf.pop_latest() is None
+    signals = buf.drain_signals()
+    assert len(signals) == 1
+    assert signals[0].kind == "EOF_LOOP_RESET"
+    assert signals[0].loop_count == 1
+
+
+def test_worker_reporter_disables_system_proxy_trust_env() -> None:
+    reporter = WorkerReporter(
+        backend_url="http://127.0.0.1:8000",
+        worker_token=WORKER_TOKEN,
+        worker_id="wrk-no-proxy",
+    )
+    try:
+        assert reporter._client._trust_env is False
+    finally:
+        reporter.close()

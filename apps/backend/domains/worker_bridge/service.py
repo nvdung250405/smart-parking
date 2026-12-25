@@ -16,7 +16,7 @@ from ...core.frame_buffer import FrameBuffer
 from ...core.logging import mask_sensitive_text
 from ...core.snapshot_storage import SnapshotStorage, validate_and_decode_jpeg
 from ...core.supervisor import WorkerSupervisor
-from ...core.time_utils import utc_now_iso
+from ...core.time_utils import compute_duration_sec, utc_now_iso
 from ..violations.repository import row_to_violation
 from .schemas import (
     ConnectivityChangeEvent,
@@ -93,6 +93,8 @@ class WorkerBridgeService:
         pending_sse: list[tuple[str, dict[str, Any]]] = []
         quota_mb = 500
         need_quota_check = False
+        clear_frame_buffer = False
+        camera_disabled = False
         lot_id = "default-lot"
         config_version = 1
 
@@ -100,7 +102,7 @@ class WorkerBridgeService:
             with self._db.write_transaction() as conn:
                 cam = conn.execute(
                     """
-                    SELECT camera_id, lot_id, name, connectivity
+                    SELECT camera_id, lot_id, name, connectivity, enabled, last_frame_at
                     FROM cameras
                     WHERE camera_id = ? AND deleted_at IS NULL
                     """,
@@ -128,279 +130,431 @@ class WorkerBridgeService:
                 ttl_days = int(settings_row["ttl_days"])
                 quota_mb = int(settings_row["snapshot_quota_mb"])
 
-                if batch.metrics.last_frame_at is not None:
-                    conn.execute(
-                        """
-                        UPDATE cameras
-                        SET last_heartbeat_at = ?,
-                            last_frame_at = ?,
-                            updated_at = ?
-                        WHERE camera_id = ?
-                        """,
-                        (
-                            batch.sent_at,
-                            batch.metrics.last_frame_at,
-                            batch.sent_at,
-                            batch.camera_id,
-                        ),
-                    )
+                if int(cam["enabled"]) == 0:
+                    camera_disabled = True
                 else:
-                    conn.execute(
-                        """
-                        UPDATE cameras
-                        SET last_heartbeat_at = ?,
-                            updated_at = ?
-                        WHERE camera_id = ?
-                        """,
-                        (batch.sent_at, batch.sent_at, batch.camera_id),
+                    effective_last_frame_at = (
+                        batch.metrics.last_frame_at
+                        if batch.metrics.last_frame_at is not None
+                        else cam["last_frame_at"]
                     )
+                    if batch.metrics.last_frame_at is not None:
+                        conn.execute(
+                            """
+                            UPDATE cameras
+                            SET last_heartbeat_at = ?,
+                                last_frame_at = ?,
+                                updated_at = ?
+                            WHERE camera_id = ?
+                            """,
+                            (
+                                batch.sent_at,
+                                batch.metrics.last_frame_at,
+                                batch.sent_at,
+                                batch.camera_id,
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE cameras
+                            SET last_heartbeat_at = ?,
+                                updated_at = ?
+                            WHERE camera_id = ?
+                            """,
+                            (batch.sent_at, batch.sent_at, batch.camera_id),
+                        )
 
-                for event in batch.events:
-                    if isinstance(event, SlotStatesSyncEvent):
-                        slots_payload = []
-                        for slot in event.slots:
-                            zone_exists = conn.execute(
+                    for event in batch.events:
+                        if isinstance(event, SlotStatesSyncEvent):
+                            slots_payload = []
+                            for slot in event.slots:
+                                zone_exists = conn.execute(
+                                    """
+                                    SELECT 1 FROM zones
+                                    WHERE zone_id = ?
+                                      AND camera_id = ?
+                                      AND zone_type = 'PARKING_SLOT'
+                                      AND deleted_at IS NULL
+                                    """,
+                                    (slot.zone_id, batch.camera_id),
+                                ).fetchone()
+                                if zone_exists is None:
+                                    continue
+                                conn.execute(
+                                    """
+                                    INSERT INTO slot_states (
+                                        zone_id, status, confidence, updated_at
+                                    )
+                                    VALUES (?, ?, ?, ?)
+                                    ON CONFLICT(zone_id) DO UPDATE SET
+                                        status = excluded.status,
+                                        confidence = excluded.confidence,
+                                        updated_at = excluded.updated_at
+                                    """,
+                                    (slot.zone_id, slot.status, slot.confidence, slot.updated_at),
+                                )
+                                slots_payload.append(slot.model_dump())
+                            if slots_payload:
+                                pending_sse.append(
+                                    (
+                                        "slot_states_updated",
+                                        {
+                                            "camera_id": batch.camera_id,
+                                            "updated_at": event.occurred_at,
+                                            "slots": slots_payload,
+                                        },
+                                    )
+                                )
+
+                        elif isinstance(event, ViolationOpenedEvent):
+                            zone_row = conn.execute(
                                 """
-                                SELECT 1 FROM zones
-                                WHERE zone_id = ? AND camera_id = ? AND deleted_at IS NULL
+                                SELECT label FROM zones
+                                WHERE zone_id = ?
+                                  AND camera_id = ?
+                                  AND zone_type = 'NO_PARKING'
+                                  AND deleted_at IS NULL
                                 """,
-                                (slot.zone_id, batch.camera_id),
+                                (event.zone_id, batch.camera_id),
                             ).fetchone()
-                            if zone_exists is None:
+                            if zone_row is None:
                                 continue
+
+                            existing_dup = conn.execute(
+                                """
+                                SELECT 1 FROM violations WHERE violation_id = ?
+                                UNION ALL
+                                SELECT 1 FROM snapshots WHERE snapshot_id = ?
+                                UNION ALL
+                                SELECT 1 FROM violations WHERE zone_id = ? AND ended_at IS NULL
+                                LIMIT 1
+                                """,
+                                (
+                                    event.violation_id,
+                                    event.snapshot.snapshot_id,
+                                    event.zone_id,
+                                ),
+                            ).fetchone()
+                            if existing_dup is not None:
+                                continue
+
+                            zone_label = str(zone_row["label"])
+                            jpeg_bytes = validate_and_decode_jpeg(event.snapshot.image_base64)
+                            file_path, file_size = self._snapshot_storage.save_anonymized_snapshot(
+                                event.snapshot.snapshot_id,
+                                jpeg_bytes,
+                            )
+                            saved_files.append(file_path)
+                            expires_at = _add_days_utc(event.snapshot.captured_at, ttl_days)
+
                             conn.execute(
                                 """
-                                INSERT INTO slot_states (zone_id, status, confidence, updated_at)
-                                VALUES (?, ?, ?, ?)
-                                ON CONFLICT(zone_id) DO UPDATE SET
-                                    status = excluded.status,
-                                    confidence = excluded.confidence,
-                                    updated_at = excluded.updated_at
+                                INSERT INTO violations (
+                                    violation_id, camera_id, zone_id, camera_name_snapshot,
+                                    zone_label_snapshot, started_at, detected_at, duration_sec,
+                                    status, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
                                 """,
-                                (slot.zone_id, slot.status, slot.confidence, slot.updated_at),
+                                (
+                                    event.violation_id,
+                                    batch.camera_id,
+                                    event.zone_id,
+                                    camera_name,
+                                    zone_label,
+                                    event.started_at,
+                                    event.detected_at,
+                                    event.duration_sec,
+                                    event.occurred_at,
+                                    event.occurred_at,
+                                ),
                             )
-                            slots_payload.append(slot.model_dump())
-                        if slots_payload:
+                            conn.execute(
+                                """
+                                INSERT INTO snapshots (
+                                    snapshot_id, violation_id, captured_at, anonymized,
+                                    expires_at, storage_status, file_path,
+                                    file_size_bytes, deleted_at
+                                ) VALUES (?, ?, ?, 1, ?, 'ACTIVE', ?, ?, NULL)
+                                """,
+                                (
+                                    event.snapshot.snapshot_id,
+                                    event.violation_id,
+                                    event.snapshot.captured_at,
+                                    expires_at,
+                                    file_path,
+                                    file_size,
+                                ),
+                            )
+                            need_quota_check = True
+                            vio_row = conn.execute(
+                                """
+                                SELECT
+                                    v.violation_id, v.camera_id, v.zone_id,
+                                    v.camera_name_snapshot, v.zone_label_snapshot,
+                                    v.started_at, v.detected_at, v.ended_at,
+                                    v.termination_reason, v.duration_sec, v.status,
+                                    v.acknowledged_at, v.resolved_at,
+                                    s.snapshot_id, s.captured_at, s.anonymized,
+                                    s.expires_at, s.storage_status,
+                                    s.deleted_at AS snapshot_deleted_at
+                                FROM violations AS v
+                                LEFT JOIN snapshots AS s ON s.violation_id = v.violation_id
+                                WHERE v.violation_id = ?
+                                """,
+                                (event.violation_id,),
+                            ).fetchone()
+                            if vio_row is not None:
+                                pending_sse.append(
+                                    ("violation_opened", {"violation": row_to_violation(vio_row)})
+                                )
+
+                        elif isinstance(event, ViolationUpdatedEvent):
+                            cur = conn.execute(
+                                """
+                                UPDATE violations
+                                SET duration_sec = ?,
+                                    updated_at = ?
+                                WHERE violation_id = ? AND camera_id = ? AND ended_at IS NULL
+                                """,
+                                (
+                                    event.duration_sec,
+                                    event.occurred_at,
+                                    event.violation_id,
+                                    batch.camera_id,
+                                ),
+                            )
+                            if cur.rowcount > 0:
+                                pending_sse.append(
+                                    (
+                                        "violation_updated",
+                                        {
+                                            "violation_id": event.violation_id,
+                                            "camera_id": batch.camera_id,
+                                            "zone_id": event.zone_id,
+                                            "duration_sec": event.duration_sec,
+                                            "updated_at": event.occurred_at,
+                                        },
+                                    )
+                                )
+
+                        elif isinstance(event, ViolationEndedEvent):
+                            cur = conn.execute(
+                                """
+                                UPDATE violations
+                                SET ended_at = ?,
+                                    termination_reason = ?,
+                                    duration_sec = ?,
+                                    updated_at = ?
+                                WHERE violation_id = ? AND camera_id = ? AND ended_at IS NULL
+                                """,
+                                (
+                                    event.ended_at,
+                                    event.termination_reason,
+                                    event.duration_sec,
+                                    event.occurred_at,
+                                    event.violation_id,
+                                    batch.camera_id,
+                                ),
+                            )
+                            if cur.rowcount > 0:
+                                pending_sse.append(
+                                    (
+                                        "violation_ended",
+                                        {
+                                            "violation_id": event.violation_id,
+                                            "camera_id": batch.camera_id,
+                                            "zone_id": event.zone_id,
+                                            "ended_at": event.ended_at,
+                                            "termination_reason": event.termination_reason,
+                                            "duration_sec": event.duration_sec,
+                                        },
+                                    )
+                                )
+
+                        elif isinstance(event, ConnectivityChangeEvent):
+                            safe_message = mask_sensitive_text(event.message)
+                            conn.execute(
+                                """
+                                UPDATE cameras
+                                SET connectivity = ?,
+                                    updated_at = ?
+                                WHERE camera_id = ?
+                                """,
+                                (event.new_connectivity, event.occurred_at, batch.camera_id),
+                            )
+                            conn.execute(
+                                """
+                                INSERT INTO camera_status_logs (
+                                    camera_id, event_type, previous_connectivity,
+                                    new_connectivity, message, occurred_at
+                                ) VALUES (?, 'CONNECTIVITY_CHANGE', ?, ?, ?, ?)
+                                """,
+                                (
+                                    batch.camera_id,
+                                    event.previous_connectivity,
+                                    event.new_connectivity,
+                                    safe_message,
+                                    event.occurred_at,
+                                ),
+                            )
+                            if event.new_connectivity == "OFFLINE":
+                                clear_frame_buffer = True
+                                slot_rows = conn.execute(
+                                    """
+                                    SELECT zone_id
+                                    FROM zones
+                                    WHERE camera_id = ?
+                                      AND deleted_at IS NULL
+                                      AND zone_type = 'PARKING_SLOT'
+                                    """,
+                                    (batch.camera_id,),
+                                ).fetchall()
+                                if slot_rows:
+                                    conn.execute(
+                                        """
+                                        UPDATE slot_states
+                                        SET status = 'UNKNOWN',
+                                            confidence = NULL,
+                                            updated_at = ?
+                                        WHERE zone_id IN (
+                                            SELECT zone_id FROM zones
+                                            WHERE camera_id = ?
+                                              AND deleted_at IS NULL
+                                              AND zone_type = 'PARKING_SLOT'
+                                        )
+                                        """,
+                                        (event.occurred_at, batch.camera_id),
+                                    )
+                                    pending_sse.append(
+                                        (
+                                            "slot_states_updated",
+                                            {
+                                                "camera_id": batch.camera_id,
+                                                "updated_at": event.occurred_at,
+                                                "slots": [
+                                                    {
+                                                        "zone_id": str(s["zone_id"]),
+                                                        "status": "UNKNOWN",
+                                                        "confidence": None,
+                                                        "updated_at": event.occurred_at,
+                                                    }
+                                                    for s in slot_rows
+                                                ],
+                                            },
+                                        )
+                                    )
+                                open_violations = conn.execute(
+                                    """
+                                    SELECT violation_id, zone_id, started_at, duration_sec
+                                    FROM violations
+                                    WHERE camera_id = ? AND ended_at IS NULL
+                                    """,
+                                    (batch.camera_id,),
+                                ).fetchall()
+                                base_ended_at = (
+                                    effective_last_frame_at
+                                    if effective_last_frame_at is not None
+                                    else event.occurred_at
+                                )
+                                for vio in open_violations:
+                                    ended_at = max(str(vio["started_at"]), str(base_ended_at))
+                                    new_duration = compute_duration_sec(
+                                        str(vio["started_at"]),
+                                        ended_at,
+                                        int(vio["duration_sec"]),
+                                    )
+                                    conn.execute(
+                                        """
+                                        UPDATE violations
+                                        SET ended_at = ?,
+                                            termination_reason = 'CAMERA_OFFLINE',
+                                            duration_sec = ?,
+                                            updated_at = ?
+                                        WHERE violation_id = ? AND ended_at IS NULL
+                                        """,
+                                        (
+                                            ended_at,
+                                            new_duration,
+                                            event.occurred_at,
+                                            vio["violation_id"],
+                                        ),
+                                    )
+                                    pending_sse.append(
+                                        (
+                                            "violation_ended",
+                                            {
+                                                "violation_id": str(vio["violation_id"]),
+                                                "camera_id": batch.camera_id,
+                                                "zone_id": vio["zone_id"],
+                                                "ended_at": str(ended_at),
+                                                "termination_reason": "CAMERA_OFFLINE",
+                                                "duration_sec": new_duration,
+                                            },
+                                        )
+                                    )
                             pending_sse.append(
                                 (
-                                    "slot_states_updated",
+                                    "camera_connectivity_changed",
                                     {
                                         "camera_id": batch.camera_id,
-                                        "updated_at": event.occurred_at,
-                                        "slots": slots_payload,
+                                        "previous_connectivity": event.previous_connectivity,
+                                        "new_connectivity": event.new_connectivity,
+                                        "occurred_at": event.occurred_at,
                                     },
                                 )
                             )
 
-                    elif isinstance(event, ViolationOpenedEvent):
-                        zone_row = conn.execute(
-                            """
-                            SELECT label FROM zones
-                            WHERE zone_id = ? AND camera_id = ? AND deleted_at IS NULL
-                            """,
-                            (event.zone_id, batch.camera_id),
-                        ).fetchone()
-                        zone_label = (
-                            str(zone_row["label"]) if zone_row is not None else event.zone_id
-                        )
-                        jpeg_bytes = validate_and_decode_jpeg(event.snapshot.image_base64)
-                        file_path, file_size = self._snapshot_storage.save_anonymized_snapshot(
-                            event.snapshot.snapshot_id,
-                            jpeg_bytes,
-                        )
-                        saved_files.append(file_path)
-                        expires_at = _add_days_utc(event.snapshot.captured_at, ttl_days)
-
-                        conn.execute(
-                            """
-                            INSERT INTO violations (
-                                violation_id, camera_id, zone_id, camera_name_snapshot,
-                                zone_label_snapshot, started_at, detected_at, duration_sec,
-                                status, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
-                            """,
-                            (
-                                event.violation_id,
-                                batch.camera_id,
-                                event.zone_id,
-                                camera_name,
-                                zone_label,
-                                event.started_at,
-                                event.detected_at,
-                                event.duration_sec,
-                                event.occurred_at,
-                                event.occurred_at,
-                            ),
-                        )
-                        conn.execute(
-                            """
-                            INSERT INTO snapshots (
-                                snapshot_id, violation_id, captured_at, anonymized,
-                                expires_at, storage_status, file_path, file_size_bytes, deleted_at
-                            ) VALUES (?, ?, ?, 1, ?, 'ACTIVE', ?, ?, NULL)
-                            """,
-                            (
-                                event.snapshot.snapshot_id,
-                                event.violation_id,
-                                event.snapshot.captured_at,
-                                expires_at,
-                                file_path,
-                                file_size,
-                            ),
-                        )
-                        need_quota_check = True
-                        vio_row = conn.execute(
-                            """
-                            SELECT
-                                v.violation_id, v.camera_id, v.zone_id,
-                                v.camera_name_snapshot, v.zone_label_snapshot,
-                                v.started_at, v.detected_at, v.ended_at,
-                                v.termination_reason, v.duration_sec, v.status,
-                                v.acknowledged_at, v.resolved_at,
-                                s.snapshot_id, s.captured_at, s.anonymized,
-                                s.expires_at, s.storage_status, s.deleted_at AS snapshot_deleted_at
-                            FROM violations AS v
-                            LEFT JOIN snapshots AS s ON s.violation_id = v.violation_id
-                            WHERE v.violation_id = ?
-                            """,
-                            (event.violation_id,),
-                        ).fetchone()
-                        if vio_row is not None:
-                            pending_sse.append(
-                                ("violation_opened", {"violation": row_to_violation(vio_row)})
+                        elif isinstance(event, StreamErrorEvent):
+                            safe_message = mask_sensitive_text(event.message)
+                            conn.execute(
+                                """
+                                UPDATE cameras
+                                SET last_error_message = ?,
+                                    updated_at = ?
+                                WHERE camera_id = ?
+                                """,
+                                (safe_message, event.occurred_at, batch.camera_id),
+                            )
+                            conn.execute(
+                                """
+                                INSERT INTO camera_status_logs (
+                                    camera_id, event_type, previous_connectivity,
+                                    new_connectivity, message, occurred_at
+                                ) VALUES (?, 'STREAM_ERROR', NULL, NULL, ?, ?)
+                                """,
+                                (batch.camera_id, safe_message, event.occurred_at),
                             )
 
-                    elif isinstance(event, ViolationUpdatedEvent):
-                        conn.execute(
-                            """
-                            UPDATE violations
-                            SET duration_sec = ?,
-                                updated_at = ?
-                            WHERE violation_id = ? AND ended_at IS NULL
-                            """,
-                            (event.duration_sec, event.occurred_at, event.violation_id),
-                        )
-                        pending_sse.append(
-                            (
-                                "violation_updated",
-                                {
-                                    "violation_id": event.violation_id,
-                                    "camera_id": batch.camera_id,
-                                    "zone_id": event.zone_id,
-                                    "duration_sec": event.duration_sec,
-                                    "updated_at": event.occurred_at,
-                                },
+                        elif isinstance(event, EofLoopResetEvent):
+                            safe_message = mask_sensitive_text(event.message)
+                            conn.execute(
+                                """
+                                INSERT INTO camera_status_logs (
+                                    camera_id, event_type, previous_connectivity,
+                                    new_connectivity, message, occurred_at
+                                ) VALUES (?, 'EOF_LOOP_RESET', NULL, NULL, ?, ?)
+                                """,
+                                (batch.camera_id, safe_message, event.occurred_at),
                             )
-                        )
-
-                    elif isinstance(event, ViolationEndedEvent):
-                        conn.execute(
-                            """
-                            UPDATE violations
-                            SET ended_at = ?,
-                                termination_reason = ?,
-                                duration_sec = ?,
-                                updated_at = ?
-                            WHERE violation_id = ? AND ended_at IS NULL
-                            """,
-                            (
-                                event.ended_at,
-                                event.termination_reason,
-                                event.duration_sec,
-                                event.occurred_at,
-                                event.violation_id,
-                            ),
-                        )
-                        pending_sse.append(
-                            (
-                                "violation_ended",
-                                {
-                                    "violation_id": event.violation_id,
-                                    "camera_id": batch.camera_id,
-                                    "zone_id": event.zone_id,
-                                    "ended_at": event.ended_at,
-                                    "termination_reason": event.termination_reason,
-                                    "duration_sec": event.duration_sec,
-                                },
-                            )
-                        )
-
-                    elif isinstance(event, ConnectivityChangeEvent):
-                        safe_message = mask_sensitive_text(event.message)
-                        conn.execute(
-                            """
-                            UPDATE cameras
-                            SET connectivity = ?,
-                                updated_at = ?
-                            WHERE camera_id = ?
-                            """,
-                            (event.new_connectivity, event.occurred_at, batch.camera_id),
-                        )
-                        conn.execute(
-                            """
-                            INSERT INTO camera_status_logs (
-                                camera_id, event_type, previous_connectivity,
-                                new_connectivity, message, occurred_at
-                            ) VALUES (?, 'CONNECTIVITY_CHANGE', ?, ?, ?, ?)
-                            """,
-                            (
-                                batch.camera_id,
-                                event.previous_connectivity,
-                                event.new_connectivity,
-                                safe_message,
-                                event.occurred_at,
-                            ),
-                        )
-                        if event.new_connectivity == "OFFLINE":
-                            self._frame_buffer.clear_camera(batch.camera_id)
-                        pending_sse.append(
-                            (
-                                "camera_connectivity_changed",
-                                {
-                                    "camera_id": batch.camera_id,
-                                    "previous_connectivity": event.previous_connectivity,
-                                    "new_connectivity": event.new_connectivity,
-                                    "occurred_at": event.occurred_at,
-                                },
-                            )
-                        )
-
-                    elif isinstance(event, StreamErrorEvent):
-                        safe_message = mask_sensitive_text(event.message)
-                        conn.execute(
-                            """
-                            UPDATE cameras
-                            SET last_error_message = ?,
-                                updated_at = ?
-                            WHERE camera_id = ?
-                            """,
-                            (safe_message, event.occurred_at, batch.camera_id),
-                        )
-                        conn.execute(
-                            """
-                            INSERT INTO camera_status_logs (
-                                camera_id, event_type, previous_connectivity,
-                                new_connectivity, message, occurred_at
-                            ) VALUES (?, 'STREAM_ERROR', NULL, NULL, ?, ?)
-                            """,
-                            (batch.camera_id, safe_message, event.occurred_at),
-                        )
-
-                    elif isinstance(event, EofLoopResetEvent):
-                        safe_message = mask_sensitive_text(event.message)
-                        conn.execute(
-                            """
-                            INSERT INTO camera_status_logs (
-                                camera_id, event_type, previous_connectivity,
-                                new_connectivity, message, occurred_at
-                            ) VALUES (?, 'EOF_LOOP_RESET', NULL, NULL, ?, ?)
-                            """,
-                            (batch.camera_id, safe_message, event.occurred_at),
-                        )
         except Exception:
             for path in saved_files:
                 self._snapshot_storage.delete_file(path)
             raise
+
+        if camera_disabled:
+            return {
+                "schema_version": 1,
+                "message_type": "WORKER_EVENT_BATCH_RESPONSE",
+                "batch_id": batch.batch_id,
+                "accepted": True,
+                "config_version": config_version,
+                "stream_needed": False,
+                "server_time": utc_now_iso(),
+            }
+
+        if clear_frame_buffer:
+            self._frame_buffer.clear_camera(batch.camera_id)
 
         self._supervisor.record_camera_heartbeat(
             batch.camera_id,
@@ -510,7 +664,11 @@ class WorkerBridgeService:
     def upload_camera_frame(self, camera_id: str, jpeg_bytes: bytes) -> None:
         with self._db.connection() as conn:
             cam = conn.execute(
-                "SELECT camera_id FROM cameras WHERE camera_id = ? AND deleted_at IS NULL",
+                """
+                SELECT camera_id, enabled
+                FROM cameras
+                WHERE camera_id = ? AND deleted_at IS NULL
+                """,
                 (camera_id,),
             ).fetchone()
         if cam is None:
@@ -519,4 +677,6 @@ class WorkerBridgeService:
                 error_code="NOT_FOUND",
                 message="Camera not found.",
             )
+        if int(cam["enabled"]) == 0:
+            return
         self._frame_buffer.put_frame(camera_id, jpeg_bytes)

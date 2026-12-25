@@ -203,6 +203,9 @@ def test_camera_crud_masking_duplicates_and_violation_preservation(tmp_path: Pat
         ("RTSP", "http://10.0.0.5/live"),
         ("RTSP", "file:///etc/passwd"),
         ("RTSP", "rtsp://"),
+        ("RTSP", "rtsp://10.0.0.5:99999/live"),
+        ("RTSP", "rtsp://10.0.0.5:0/live"),
+        ("RTSP", "rtsp://10.0.0.5/live#frag"),
         ("VIDEO_FILE", "file:///tmp/video.mp4"),
         ("VIDEO_FILE", "C:/tools/app.exe"),
         ("VIDEO_FILE", "data/parking.db"),
@@ -364,7 +367,107 @@ def test_zone_crud_geometry_thresholds_and_violation_preservation(tmp_path: Path
 
         with app.state.db.connection() as conn:
             vio = conn.execute(
-                "SELECT zone_label_snapshot FROM violations WHERE violation_id = 'vio-z'"
+                "SELECT zone_label_snapshot, ended_at, termination_reason "
+                "FROM violations WHERE violation_id = 'vio-z'"
             ).fetchone()
         assert vio is not None
         assert vio["zone_label_snapshot"] == "NP-01"
+        assert vio["ended_at"] is not None
+        assert vio["termination_reason"] == "CAMERA_OFFLINE"
+
+
+def test_camera_disable_closes_open_violations_and_allows_reenable(tmp_path: Path) -> None:
+    app, raw_client = _authenticated_client(tmp_path)
+    with raw_client as client:
+        _login(client, app)
+        cam_id = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "name": "Disable Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "disable.mp4",
+            },
+        ).json()["camera_id"]
+        slot_id = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "S-1",
+                "zone_type": "PARKING_SLOT",
+                "polygon": [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3]],
+                "violation_threshold_sec": None,
+            },
+        ).json()["zone_id"]
+        np_id = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "NP-Disable",
+                "zone_type": "NO_PARKING",
+                "polygon": [[0.5, 0.5], [0.8, 0.5], [0.8, 0.8]],
+                "violation_threshold_sec": 60,
+            },
+        ).json()["zone_id"]
+
+        now = utc_now_iso()
+        with app.state.db.write_transaction() as conn:
+            conn.execute(
+                "UPDATE cameras SET connectivity = 'ONLINE', last_frame_at = ? WHERE camera_id = ?",
+                (now, cam_id),
+            )
+            conn.execute(
+                "UPDATE slot_states SET status = 'OCCUPIED', confidence = 0.9 WHERE zone_id = ?",
+                (slot_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO violations (
+                    violation_id, camera_id, zone_id, camera_name_snapshot,
+                    zone_label_snapshot, started_at, detected_at, duration_sec,
+                    status, created_at, updated_at
+                ) VALUES ('vio-dis-1', ?, ?, 'Disable Cam', 'NP-Disable', ?, ?, 60, 'OPEN', ?, ?)
+                """,
+                (cam_id, np_id, now, now, now, now),
+            )
+
+        disabled = client.patch(
+            f"/api/v1/cameras/{cam_id}",
+            headers=ORIGIN_HEADER,
+            json={"enabled": False},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] is False
+        assert disabled.json()["connectivity"] == "OFFLINE"
+
+        with app.state.db.connection() as conn:
+            slot_status = conn.execute(
+                "SELECT status FROM slot_states WHERE zone_id = ?",
+                (slot_id,),
+            ).fetchone()[0]
+            vio_row = conn.execute(
+                "SELECT ended_at, termination_reason "
+                "FROM violations WHERE violation_id = 'vio-dis-1'"
+            ).fetchone()
+        assert slot_status == "UNKNOWN"
+        assert vio_row["ended_at"] == now
+        assert vio_row["termination_reason"] == "CAMERA_OFFLINE"
+
+        # Re-enabling allows a new open violation without hitting uq_violations_active_zone.
+        reenabled = client.patch(
+            f"/api/v1/cameras/{cam_id}",
+            headers=ORIGIN_HEADER,
+            json={"enabled": True},
+        )
+        assert reenabled.status_code == 200
+        with app.state.db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO violations (
+                    violation_id, camera_id, zone_id, camera_name_snapshot,
+                    zone_label_snapshot, started_at, detected_at, duration_sec,
+                    status, created_at, updated_at
+                ) VALUES ('vio-dis-2', ?, ?, 'Disable Cam', 'NP-Disable', ?, ?, 60, 'OPEN', ?, ?)
+                """,
+                (cam_id, np_id, now, now, now, now),
+            )

@@ -432,3 +432,220 @@ def test_frame_upload_snapshot_mjpeg_and_sse_streaming(tmp_path: Path) -> None:
             assert app.state.event_bus.subscriber_count() == 0
 
         asyncio.run(_verify_bus())
+
+
+def test_duplicate_violation_opened_preserves_active_snapshot_and_validates_timestamps(
+    tmp_path: Path,
+) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        cam_id, _, np_id = _login_and_seed(client, app)
+        started_at = "2026-12-25T10:00:00Z"
+        detected_at = "2026-12-25T10:01:00Z"
+
+        bad_ts = _batch_payload(
+            cam_id,
+            "batch-bad-ts",
+            1,
+            [
+                {
+                    "event_id": "e-bad-ts",
+                    "event_type": "VIOLATION_OPENED",
+                    "occurred_at": detected_at,
+                    "violation_id": "vio-bad-ts",
+                    "zone_id": np_id,
+                    "started_at": detected_at,
+                    "detected_at": started_at,
+                    "duration_sec": 60,
+                    "snapshot": {
+                        "snapshot_id": "snap-bad-ts",
+                        "captured_at": detected_at,
+                        "anonymized": True,
+                        "mime_type": "image/jpeg",
+                        "image_base64": FAKE_JPEG_B64,
+                    },
+                }
+            ],
+        )
+        assert (
+            client.post(
+                "/__internal/worker/events",
+                headers=_worker_headers(),
+                json=bad_ts,
+            ).status_code
+            == 422
+        )
+
+        open_event = {
+            "event_id": "e-open-1",
+            "event_type": "VIOLATION_OPENED",
+            "occurred_at": detected_at,
+            "violation_id": "vio-dup-1",
+            "zone_id": np_id,
+            "started_at": started_at,
+            "detected_at": detected_at,
+            "duration_sec": 60,
+            "snapshot": {
+                "snapshot_id": "snap-dup-1",
+                "captured_at": detected_at,
+                "anonymized": True,
+                "mime_type": "image/jpeg",
+                "image_base64": FAKE_JPEG_B64,
+            },
+        }
+        first = client.post(
+            "/__internal/worker/events",
+            headers=_worker_headers(),
+            json=_batch_payload(cam_id, "batch-open-1", 2, [open_event]),
+        )
+        assert first.status_code == 200
+        snap_file = app.state.settings.snapshot_dir / "snap-dup-1.jpg"
+        assert snap_file.is_file()
+
+        # Re-sending with a new batch_id and same IDs must not delete the disk file.
+        dup = client.post(
+            "/__internal/worker/events",
+            headers=_worker_headers(),
+            json=_batch_payload(cam_id, "batch-open-2", 3, [open_event]),
+        )
+        assert dup.status_code == 200
+        assert snap_file.is_file()
+        assert snap_file.read_bytes() == FAKE_JPEG
+        img = client.get("/api/v1/snapshots/snap-dup-1/image")
+        assert img.status_code == 200
+        assert img.content == FAKE_JPEG
+
+
+def test_disabled_camera_ignores_late_worker_events_and_frames(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        cam_id, slot_id, np_id = _login_and_seed(client, app)
+        now = utc_now_iso()
+
+        # Bring camera ONLINE with occupied slot & open violation, then verify OFFLINE closes them.
+        assert (
+            client.post(
+                "/__internal/worker/events",
+                headers=_worker_headers(),
+                json=_batch_payload(
+                    cam_id,
+                    "batch-up-1",
+                    1,
+                    [
+                        {
+                            "event_id": "e-up",
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": now,
+                            "previous_connectivity": "OFFLINE",
+                            "new_connectivity": "ONLINE",
+                            "message": "connected",
+                        },
+                        {
+                            "event_id": "e-slot",
+                            "event_type": "SLOT_STATES_SYNC",
+                            "occurred_at": now,
+                            "slots": [
+                                {
+                                    "zone_id": slot_id,
+                                    "status": "OCCUPIED",
+                                    "confidence": 0.9,
+                                    "updated_at": now,
+                                }
+                            ],
+                        },
+                        {
+                            "event_id": "e-vio",
+                            "event_type": "VIOLATION_OPENED",
+                            "occurred_at": now,
+                            "violation_id": "vio-off-1",
+                            "zone_id": np_id,
+                            "started_at": now,
+                            "detected_at": now,
+                            "duration_sec": 60,
+                            "snapshot": {
+                                "snapshot_id": "snap-off-1",
+                                "captured_at": now,
+                                "anonymized": True,
+                                "mime_type": "image/jpeg",
+                                "image_base64": FAKE_JPEG_B64,
+                            },
+                        },
+                    ],
+                ),
+            ).status_code
+            == 200
+        )
+
+        assert (
+            client.post(
+                "/__internal/worker/events",
+                headers=_worker_headers(),
+                json=_batch_payload(
+                    cam_id,
+                    "batch-off-1",
+                    2,
+                    [
+                        {
+                            "event_id": "e-off",
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": now,
+                            "previous_connectivity": "ONLINE",
+                            "new_connectivity": "OFFLINE",
+                            "message": "disconnected",
+                        }
+                    ],
+                ),
+            ).status_code
+            == 200
+        )
+        with app.state.db.connection() as conn:
+            slot_status = conn.execute(
+                "SELECT status FROM slot_states WHERE zone_id = ?",
+                (slot_id,),
+            ).fetchone()[0]
+            vio_row = conn.execute(
+                "SELECT ended_at, termination_reason "
+                "FROM violations WHERE violation_id = 'vio-off-1'"
+            ).fetchone()
+        assert slot_status == "UNKNOWN"
+        assert vio_row["ended_at"] is not None
+        assert vio_row["termination_reason"] == "CAMERA_OFFLINE"
+
+        # Disable camera and verify late ONLINE batch and frame upload are ignored.
+        disable_resp = client.patch(
+            f"/api/v1/cameras/{cam_id}",
+            headers=ORIGIN,
+            json={"enabled": False},
+        )
+        assert disable_resp.status_code == 200
+
+        late_batch = client.post(
+            "/__internal/worker/events",
+            headers=_worker_headers(),
+            json=_batch_payload(
+                cam_id,
+                "batch-late-disabled",
+                3,
+                [
+                    {
+                        "event_id": "e-late-online",
+                        "event_type": "CONNECTIVITY_CHANGE",
+                        "occurred_at": now,
+                        "previous_connectivity": "OFFLINE",
+                        "new_connectivity": "ONLINE",
+                        "message": "late online",
+                    }
+                ],
+            ),
+        )
+        assert late_batch.status_code == 200
+        assert late_batch.json()["stream_needed"] is False
+        assert client.get(f"/api/v1/cameras/{cam_id}").json()["connectivity"] == "OFFLINE"
+
+        late_frame = client.put(
+            f"/__internal/worker/cameras/{cam_id}/frame",
+            content=FAKE_JPEG,
+            headers={**_worker_headers(), "Content-Type": "image/jpeg"},
+        )
+        assert late_frame.status_code == 204
+        assert app.state.frame_buffer.get_latest_frame(cam_id) is None

@@ -331,3 +331,145 @@ def test_supervisor_retries_spawn_after_backoff_window_expires(tmp_path: Path) -
             assert supervisor.get_worker_status(1, now_mono=103.5) == "READY"
         finally:
             supervisor.shutdown()
+
+
+def test_watchdog_kills_hung_worker_and_recovers_after_degraded_window(tmp_path: Path) -> None:
+    app = _make_app(tmp_path, spawn_enabled=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000"):
+        cam_id, slot_id, vio_id, last_frame_at = _seed_online_camera_and_open_violation(app)
+        spawn_settings = AppSettings(
+            host="::1",
+            port=8000,
+            launch_token=app.state.settings.launch_token,
+            shutdown_token=app.state.settings.shutdown_token,
+            worker_spawn_enabled=True,
+            db_path=app.state.settings.db_path,
+        )
+        supervisor = WorkerSupervisor(
+            db=app.state.db,
+            settings=spawn_settings,
+            frame_buffer=app.state.frame_buffer,
+            event_bus=app.state.event_bus,
+            logger=app.state.logger,
+            worker_command_factory=lambda _env: [
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+            ],
+            max_restarts_per_minute=1,
+            backoff_schedule_sec=(0.0,),
+        )
+        try:
+            env_v6 = supervisor._build_worker_env("wrk-v6")
+            assert env_v6["APP_BACKEND_URL"] == "http://[::1]:8000"
+
+            supervisor.ensure_worker_state(now_mono=100.0)
+            assert supervisor._proc is not None
+            hung_pid = supervisor._proc.pid
+            supervisor.record_camera_heartbeat(
+                cam_id,
+                fps=5.0,
+                inference_ms=10.0,
+                provider="CPU",
+                worker_rss_mb=128.0,
+                now_mono=101.0,
+            )
+
+            hung_tick = supervisor.run_watchdog_tick(now_mono=115.0, now_utc=utc_now_iso())
+            assert hung_tick["worker_died"] is True
+            assert hung_tick["restarted"] is True
+            assert supervisor._proc is not None
+            assert supervisor._proc.pid != hung_pid
+            assert supervisor.get_runtime_snapshot()["execution_provider"] == "NONE"
+
+            with app.state.db.connection() as conn:
+                cam_conn = conn.execute(
+                    "SELECT connectivity FROM cameras WHERE camera_id = ?",
+                    (cam_id,),
+                ).fetchone()[0]
+                slot_status = conn.execute(
+                    "SELECT status FROM slot_states WHERE zone_id = ?",
+                    (slot_id,),
+                ).fetchone()[0]
+                vio_row = conn.execute(
+                    "SELECT ended_at, termination_reason FROM violations WHERE violation_id = ?",
+                    (vio_id,),
+                ).fetchone()
+                conn_logs_1 = conn.execute(
+                    "SELECT COUNT(*) FROM camera_status_logs "
+                    "WHERE event_type = 'CONNECTIVITY_CHANGE'"
+                ).fetchone()[0]
+            assert cam_conn == "OFFLINE"
+            assert slot_status == "UNKNOWN"
+            assert vio_row["ended_at"] == last_frame_at
+            assert vio_row["termination_reason"] == "CAMERA_OFFLINE"
+            assert conn_logs_1 == 1
+
+            # Second death within 60s hits max_restarts_per_minute=1 -> DEGRADED,
+            # camera is already OFFLINE so no redundant CONNECTIVITY_CHANGE log is added.
+            supervisor._proc.kill()
+            supervisor._proc.wait(timeout=5.0)
+            degraded_tick = supervisor.run_watchdog_tick(now_mono=116.0, now_utc=utc_now_iso())
+            assert degraded_tick["worker_died"] is True
+            assert degraded_tick["restarted"] is False
+            assert supervisor.get_worker_status(1, now_mono=116.0) == "DEGRADED"
+
+            with app.state.db.connection() as conn:
+                conn_logs_2 = conn.execute(
+                    "SELECT COUNT(*) FROM camera_status_logs "
+                    "WHERE event_type = 'CONNECTIVITY_CHANGE'"
+                ).fetchone()[0]
+            assert conn_logs_2 == 1
+
+            # After the 60s window expires, watchdog recovers out of DEGRADED automatically.
+            recovered_tick = supervisor.run_watchdog_tick(now_mono=180.0, now_utc=utc_now_iso())
+            assert recovered_tick["restarted"] is True
+            assert supervisor.get_worker_status(1, now_mono=180.0) == "READY"
+        finally:
+            supervisor.shutdown()
+
+
+def test_supervisor_handles_popen_oserror_gracefully(tmp_path: Path) -> None:
+    app = _make_app(tmp_path, spawn_enabled=False)
+    origin = {"Origin": "http://127.0.0.1:8000"}
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        spawn_settings = AppSettings(
+            host="*",
+            port=8000,
+            launch_token=app.state.settings.launch_token,
+            shutdown_token=app.state.settings.shutdown_token,
+            worker_spawn_enabled=True,
+            db_path=app.state.settings.db_path,
+        )
+        supervisor = WorkerSupervisor(
+            db=app.state.db,
+            settings=spawn_settings,
+            frame_buffer=app.state.frame_buffer,
+            event_bus=app.state.event_bus,
+            logger=app.state.logger,
+            worker_command_factory=lambda _env: ["nonexistent-smart-parking-worker-binary-xyz"],
+        )
+        assert (
+            supervisor._build_worker_env("wrk-wild")["APP_BACKEND_URL"] == "http://127.0.0.1:8000"
+        )
+        prev_supervisor = app.state.supervisor
+        app.state.supervisor = supervisor
+        try:
+            assert (
+                client.get(
+                    "/__launch",
+                    params={"t": app.state.settings.launch_token},
+                    follow_redirects=False,
+                ).status_code
+                == 302
+            )
+            create_resp = client.post(
+                "/api/v1/cameras",
+                headers=origin,
+                json={"name": "OSError Cam", "source_type": "VIDEO_FILE", "source_uri": "o.mp4"},
+            )
+            assert create_resp.status_code == 201
+            assert supervisor.get_worker_status(1) == "DEGRADED"
+        finally:
+            supervisor.shutdown()
+            app.state.supervisor = prev_supervisor

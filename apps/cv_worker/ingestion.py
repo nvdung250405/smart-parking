@@ -103,6 +103,11 @@ class LatestFrameBuffer:
         with self._lock:
             self._signals.append(signal)
 
+    def push_signal_and_clear_frame(self, signal: ReaderSignal) -> None:
+        with self._lock:
+            self._frame = None
+            self._signals.append(signal)
+
     def drain_signals(self) -> list[ReaderSignal]:
         with self._lock:
             items = list(self._signals)
@@ -203,7 +208,7 @@ class CameraStreamReader:
         if self.source_type == "RTSP":
             os.environ.setdefault(
                 "OPENCV_FFMPEG_CAPTURE_OPTIONS",
-                "rtsp_transport;tcp|stimeout;5000000|rw_timeout;5000000",
+                "rtsp_transport;tcp|timeout;5000000|rw_timeout;5000000",
             )
             params: list[int] = []
             if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC") and hasattr(
@@ -251,7 +256,7 @@ class CameraStreamReader:
         with self._state_lock:
             self._loop_count += 1
             current_loop = self._loop_count
-        self.buffer.push_signal(
+        self.buffer.push_signal_and_clear_frame(
             ReaderSignal(
                 kind="EOF_LOOP_RESET",
                 occurred_at=_utc_now_iso(),

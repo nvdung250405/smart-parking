@@ -1,3 +1,4 @@
+import { Pentagon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   createCamera,
@@ -17,7 +18,8 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
-import { formatLocalTime } from "../../lib/geometry";
+import { isAbortError } from "../../lib/errors";
+import { formatLocalTime } from "../../lib/format";
 
 export interface CameraManagerProps {
   cameras: CameraResponse[];
@@ -26,6 +28,8 @@ export interface CameraManagerProps {
   error: string | null;
   onReload: () => void;
   onChanged: () => void;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
+  onEditZones?: ((cameraId: string) => void) | undefined;
 }
 
 interface CameraFormState {
@@ -48,24 +52,25 @@ const EMPTY_FORM: CameraFormState = {
   enabled: true,
 };
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
 function validateCameraForm(
   form: CameraFormState,
-  isEditing: boolean,
+  editingCamera: CameraResponse | null,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const trimmedName = form.name.trim();
   const trimmedUri = form.sourceUri.trim();
+  const isEditing = editingCamera !== null;
+  const sourceTypeChanged =
+    editingCamera !== null && form.sourceType !== editingCamera.source_type;
 
   if (!trimmedName) {
     errors.name = "Tên camera không được để trống.";
   }
 
-  if (!isEditing && !trimmedUri) {
-    errors.source_uri = "Nguồn video / RTSP URI không được để trống.";
+  if ((!isEditing || sourceTypeChanged) && !trimmedUri) {
+    errors.source_uri = sourceTypeChanged
+      ? "Vui lòng nhập nguồn video / RTSP URI mới khi đổi loại nguồn."
+      : "Nguồn video / RTSP URI không được để trống.";
   } else if (trimmedUri) {
     if (form.sourceType === "RTSP") {
       if (!/^rtsps?:\/\//i.test(trimmedUri)) {
@@ -81,6 +86,32 @@ function validateCameraForm(
   return errors;
 }
 
+function isCameraFormDirty(
+  formOpen: boolean,
+  form: CameraFormState,
+  editingCamera: CameraResponse | null,
+): boolean {
+  if (!formOpen) {
+    return false;
+  }
+  if (editingCamera) {
+    return (
+      form.name.trim() !== editingCamera.name.trim() ||
+      form.sourceType !== editingCamera.source_type ||
+      form.sourceUri.trim() !== "" ||
+      form.loopEnabled !== editingCamera.loop_enabled ||
+      form.enabled !== editingCamera.enabled
+    );
+  }
+  return (
+    form.name.trim() !== "" ||
+    form.sourceUri.trim() !== "" ||
+    form.sourceType !== EMPTY_FORM.sourceType ||
+    form.loopEnabled !== EMPTY_FORM.loopEnabled ||
+    form.enabled !== EMPTY_FORM.enabled
+  );
+}
+
 export function CameraManager({
   cameras,
   healthByCameraId,
@@ -88,6 +119,8 @@ export function CameraManager({
   error,
   onReload,
   onChanged,
+  onDirtyChange,
+  onEditZones,
 }: CameraManagerProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCamera, setEditingCamera] = useState<CameraResponse | null>(
@@ -105,14 +138,54 @@ export function CameraManager({
     null,
   );
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [enablingCameraIds, setEnablingCameraIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
 
-  const mutationAbortRef = useRef<AbortController | null>(null);
+  const formAbortRef = useRef<AbortController | null>(null);
+  const confirmAbortRef = useRef<AbortController | null>(null);
+  const enableAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+
+  useEffect(() => {
+    const enableControllers = enableAbortMapRef.current;
+    return () => {
+      formAbortRef.current?.abort();
+      confirmAbortRef.current?.abort();
+      for (const controller of enableControllers.values()) {
+        controller.abort();
+      }
+      enableControllers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      editingCamera &&
+      !cameras.some((cam) => cam.camera_id === editingCamera.camera_id)
+    ) {
+      formAbortRef.current?.abort();
+      formAbortRef.current = null;
+      setSaving(false);
+      setFormOpen(false);
+      setEditingCamera(null);
+      setForm(EMPTY_FORM);
+      setFieldErrors({});
+      setFormError(null);
+    }
+  }, [cameras, editingCamera, loading]);
+
+  const formDirty = isCameraFormDirty(formOpen, form, editingCamera);
+
+  useEffect(() => {
+    onDirtyChange?.(formDirty);
+  }, [formDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => {
-      mutationAbortRef.current?.abort();
+      onDirtyChange?.(false);
     };
-  }, []);
+  }, [onDirtyChange]);
 
   const openCreateForm = (): void => {
     setEditingCamera(null);
@@ -148,21 +221,32 @@ export function CameraManager({
     setFormError(null);
   };
 
+  const clearFieldError = (field: string): void => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const handleSubmit = async (
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
     const isEditing = editingCamera !== null;
-    const validationErrors = validateCameraForm(form, isEditing);
+    const validationErrors = validateCameraForm(form, editingCamera);
     if (Object.keys(validationErrors).length > 0) {
       setFieldErrors(validationErrors);
       setFormError("Vui lòng kiểm tra lại thông tin camera.");
       return;
     }
 
-    mutationAbortRef.current?.abort();
+    formAbortRef.current?.abort();
     const controller = new AbortController();
-    mutationAbortRef.current = controller;
+    formAbortRef.current = controller;
 
     setSaving(true);
     setFieldErrors({});
@@ -229,16 +313,24 @@ export function CameraManager({
         setFormError("Không thể lưu cấu hình camera. Vui lòng thử lại.");
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (formAbortRef.current === controller) {
+        formAbortRef.current = null;
         setSaving(false);
       }
     }
   };
 
   const handleEnableCamera = async (camera: CameraResponse): Promise<void> => {
-    mutationAbortRef.current?.abort();
+    if (enablingCameraIds.has(camera.camera_id)) {
+      return;
+    }
     const controller = new AbortController();
-    mutationAbortRef.current = controller;
+    enableAbortMapRef.current.set(camera.camera_id, controller);
+    setEnablingCameraIds((prev) => {
+      const next = new Set(prev);
+      next.add(camera.camera_id);
+      return next;
+    });
 
     setActionBanner(null);
     try {
@@ -265,6 +357,17 @@ export function CameraManager({
           ? err.message
           : "Không thể kích hoạt camera. Vui lòng thử lại.",
       });
+    } finally {
+      if (enableAbortMapRef.current.get(camera.camera_id) === controller) {
+        enableAbortMapRef.current.delete(camera.camera_id);
+      }
+      if (!controller.signal.aborted) {
+        setEnablingCameraIds((prev) => {
+          const next = new Set(prev);
+          next.delete(camera.camera_id);
+          return next;
+        });
+      }
     }
   };
 
@@ -272,9 +375,9 @@ export function CameraManager({
     if (!confirmAction) {
       return;
     }
-    mutationAbortRef.current?.abort();
+    confirmAbortRef.current?.abort();
     const controller = new AbortController();
-    mutationAbortRef.current = controller;
+    confirmAbortRef.current = controller;
 
     setConfirmBusy(true);
     setActionBanner(null);
@@ -284,6 +387,16 @@ export function CameraManager({
         await deleteCamera(confirmAction.camera.camera_id, controller.signal);
         if (controller.signal.aborted) {
           return;
+        }
+        if (editingCamera?.camera_id === confirmAction.camera.camera_id) {
+          formAbortRef.current?.abort();
+          formAbortRef.current = null;
+          setSaving(false);
+          setFormOpen(false);
+          setEditingCamera(null);
+          setForm(EMPTY_FORM);
+          setFieldErrors({});
+          setFormError(null);
         }
         setActionBanner({
           tone: "success",
@@ -317,7 +430,8 @@ export function CameraManager({
       });
       setConfirmAction(null);
     } finally {
-      if (!controller.signal.aborted) {
+      if (confirmAbortRef.current === controller) {
+        confirmAbortRef.current = null;
         setConfirmBusy(false);
       }
     }
@@ -357,9 +471,8 @@ export function CameraManager({
 
       {actionBanner ? (
         <div
-          className={`alert-banner alert-banner--${actionBanner.tone}`}
+          className={`alert-banner alert-banner--${actionBanner.tone} alert-banner--spaced-bottom`}
           role={actionBanner.tone === "error" ? "alert" : "status"}
-          style={{ marginBottom: "var(--space-4)" }}
         >
           {actionBanner.message}
         </div>
@@ -396,6 +509,7 @@ export function CameraManager({
               aria-describedby={fieldErrors.name ? "camera-name-error" : undefined}
               onChange={(event) => {
                 setForm((prev) => ({ ...prev, name: event.target.value }));
+                clearFieldError("name");
               }}
               placeholder="Ví dụ: Cổng A - Làn vào"
             />
@@ -416,6 +530,8 @@ export function CameraManager({
                   ...prev,
                   sourceType: event.target.value as SourceType,
                 }));
+                clearFieldError("source_type");
+                clearFieldError("source_uri");
               }}
             >
               <option value="RTSP">RTSP</option>
@@ -444,6 +560,7 @@ export function CameraManager({
               }
               onChange={(event) => {
                 setForm((prev) => ({ ...prev, sourceUri: event.target.value }));
+                clearFieldError("source_uri");
               }}
               placeholder={
                 form.sourceType === "RTSP"
@@ -608,6 +725,18 @@ export function CameraManager({
                     <td className="camera-error-cell">{lastError ?? "—"}</td>
                     <td>
                       <div className="camera-actions">
+                        {onEditZones ? (
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            onClick={() => {
+                              onEditZones(cam.camera_id);
+                            }}
+                          >
+                            <Pentagon size={13} aria-hidden="true" />
+                            <span>Thiết kế vùng</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn btn--sm"
@@ -634,11 +763,14 @@ export function CameraManager({
                           <button
                             type="button"
                             className="btn btn--sm"
+                            disabled={enablingCameraIds.has(cam.camera_id)}
                             onClick={() => {
                               void handleEnableCamera(cam);
                             }}
                           >
-                            Bật lại
+                            {enablingCameraIds.has(cam.camera_id)
+                              ? "Đang bật…"
+                              : "Bật lại"}
                           </button>
                         )}
                         <button

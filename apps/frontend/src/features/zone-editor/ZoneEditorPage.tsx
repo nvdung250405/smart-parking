@@ -1,3 +1,4 @@
+import { AlertTriangle, Check, CheckCircle2, Pause } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCameraZone,
@@ -19,10 +20,11 @@ import {
   type ZoneType,
   type ZoneUpdateRequest,
 } from "../../api/types";
-import type { AppRoute } from "../../components/AppShell";
+import type { AppNavigateTarget } from "../../components/AppShell";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
+import { isAbortError } from "../../lib/errors";
 import {
   duplicatePolygonOffset,
   roundNormalized,
@@ -33,7 +35,10 @@ import { ZoneForm } from "./ZoneForm";
 import "./zone-editor.css";
 
 export interface ZoneEditorPageProps {
-  onNavigate: (route: AppRoute) => void;
+  initialCameraId?: string | null | undefined;
+  onCameraChange?: ((cameraId: string | null) => void) | undefined;
+  onNavigate: (target: AppNavigateTarget) => void;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 type PendingDiscardAction =
@@ -43,10 +48,6 @@ type PendingDiscardAction =
 
 const DUPLICATE_SUFFIX = " (bản sao)";
 const MAX_ZONE_LABEL_LENGTH = 64;
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 function polygonsEqual(
   a: readonly NormalizedPoint[],
@@ -80,7 +81,12 @@ function buildDuplicateLabel(base: string): string {
   return `${trimmed.slice(0, sliceLen)}${DUPLICATE_SUFFIX}`;
 }
 
-export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
+export function ZoneEditorPage({
+  initialCameraId = null,
+  onCameraChange,
+  onNavigate,
+  onDirtyChange,
+}: ZoneEditorPageProps) {
   const [loadingCameras, setLoadingCameras] = useState(true);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
@@ -114,6 +120,12 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     useState<PendingDiscardAction | null>(null);
 
   const activeBlobUrlRef = useRef<string | null>(null);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+  const selectedCameraIdRef = useRef<string | null>(selectedCameraId);
+  selectedCameraIdRef.current = selectedCameraId;
+  const initialCameraIdRef = useRef<string | null>(initialCameraId);
+  initialCameraIdRef.current = initialCameraId;
+  const appliedInitialCameraRef = useRef<string | null>(null);
 
   const revokeBlobUrl = useCallback(() => {
     if (activeBlobUrlRef.current) {
@@ -122,6 +134,24 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     }
     setBlobUrl(null);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setSaving(false);
+    setDeleting(false);
+    return () => {
+      mutationAbortRef.current?.abort();
+      mutationAbortRef.current = null;
+    };
+  }, [selectedCameraId]);
 
   const resetForm = useCallback(() => {
     setMode("draw");
@@ -147,6 +177,15 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
         }
         setCameras(res.items);
         setSelectedCameraId((prev) => {
+          const preferredId = initialCameraIdRef.current;
+          if (
+            preferredId &&
+            appliedInitialCameraRef.current !== preferredId &&
+            res.items.some((c) => c.camera_id === preferredId)
+          ) {
+            appliedInitialCameraRef.current = preferredId;
+            return preferredId;
+          }
           if (prev && res.items.some((c) => c.camera_id === prev)) {
             return prev;
           }
@@ -170,6 +209,17 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
       controller.abort();
     };
   }, [cameraReloadToken]);
+
+  useEffect(() => {
+    if (
+      initialCameraId &&
+      appliedInitialCameraRef.current !== initialCameraId &&
+      cameras.some((c) => c.camera_id === initialCameraId)
+    ) {
+      appliedInitialCameraRef.current = initialCameraId;
+      setSelectedCameraId(initialCameraId);
+    }
+  }, [initialCameraId, cameras]);
 
   useEffect(() => {
     if (!selectedCameraId) {
@@ -260,10 +310,6 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
 
     return () => {
       controller.abort();
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current);
-        activeBlobUrlRef.current = null;
-      }
     };
   }, [selectedCameraId, snapshotReloadToken, revokeBlobUrl]);
 
@@ -293,6 +339,16 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
     }
     return polygon.length > 0 || label.trim() !== "";
   }, [mode, selectedZone, label, zoneType, thresholdSec, polygon]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const applySelectZone = useCallback((zone: ZoneResponse) => {
     setNotice(null);
@@ -344,9 +400,11 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
         return;
       }
       setNotice(null);
+      appliedInitialCameraRef.current = nextCameraId;
       setSelectedCameraId(nextCameraId);
+      onCameraChange?.(nextCameraId);
     },
-    [selectedCameraId, isDirty],
+    [selectedCameraId, isDirty, onCameraChange],
   );
 
   const handleConfirmDiscard = useCallback(() => {
@@ -365,12 +423,20 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
       return;
     }
     setNotice(null);
+    appliedInitialCameraRef.current = action.cameraId;
     setSelectedCameraId(action.cameraId);
-  }, [pendingAction, applySelectZone, resetForm]);
+    onCameraChange?.(action.cameraId);
+  }, [pendingAction, applySelectZone, resetForm, onCameraChange]);
 
   const handleAddDraftPoint = useCallback((point: NormalizedPoint) => {
     setNotice(null);
-    setPolygon((prev) => [...prev, point]);
+    setPolygon((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && Math.hypot(point[0] - last[0], point[1] - last[1]) < 1e-4) {
+        return prev;
+      }
+      return [...prev, point];
+    });
   }, []);
 
   const handleUndoDraftPoint = useCallback(() => {
@@ -470,16 +536,38 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
       if (!selectedCameraId) {
         return;
       }
+      const cameraIdAtRequest = selectedCameraId;
+      mutationAbortRef.current?.abort();
+      const controller = new AbortController();
+      mutationAbortRef.current = controller;
+
       setSaving(true);
       setSubmitError(null);
       setFieldErrors({});
       setNotice(null);
       try {
-        const created = await createCameraZone(selectedCameraId, payload);
+        const created = await createCameraZone(
+          cameraIdAtRequest,
+          payload,
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         setZones((prev) => [...prev, created]);
         resetForm();
         setNotice(`Đã tạo vùng "${created.label}".`);
       } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         if (isApiError(err)) {
           setSubmitError(err.message);
           setFieldErrors(mapFieldErrors(err));
@@ -487,7 +575,10 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
           setSubmitError("Không thể tạo vùng mới. Vui lòng thử lại.");
         }
       } finally {
-        setSaving(false);
+        if (mutationAbortRef.current === controller) {
+          mutationAbortRef.current = null;
+          setSaving(false);
+        }
       }
     },
     [selectedCameraId, resetForm],
@@ -495,18 +586,36 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
 
   const handleUpdate = useCallback(
     async (zoneId: string, payload: ZoneUpdateRequest) => {
+      const cameraIdAtRequest = selectedCameraId;
+      mutationAbortRef.current?.abort();
+      const controller = new AbortController();
+      mutationAbortRef.current = controller;
+
       setSaving(true);
       setSubmitError(null);
       setFieldErrors({});
       setNotice(null);
       try {
-        const updated = await updateZone(zoneId, payload);
+        const updated = await updateZone(zoneId, payload, controller.signal);
+        if (
+          controller.signal.aborted ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         setZones((prev) =>
           prev.map((z) => (z.zone_id === updated.zone_id ? updated : z)),
         );
         applySelectZone(updated);
         setNotice(`Đã cập nhật vùng "${updated.label}".`);
       } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         if (isApiError(err)) {
           setSubmitError(err.message);
           setFieldErrors(mapFieldErrors(err));
@@ -514,35 +623,61 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
           setSubmitError("Không thể cập nhật vùng. Vui lòng thử lại.");
         }
       } finally {
-        setSaving(false);
+        if (mutationAbortRef.current === controller) {
+          mutationAbortRef.current = null;
+          setSaving(false);
+        }
       }
     },
-    [applySelectZone],
+    [selectedCameraId, applySelectZone],
   );
 
   const handleDelete = useCallback(
     async (zoneId: string) => {
+      const cameraIdAtRequest = selectedCameraId;
+      mutationAbortRef.current?.abort();
+      const controller = new AbortController();
+      mutationAbortRef.current = controller;
+
       setDeleting(true);
       setSubmitError(null);
       setFieldErrors({});
       setNotice(null);
       try {
-        await deleteZone(zoneId);
+        await deleteZone(zoneId, controller.signal);
+        if (
+          controller.signal.aborted ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         setZones((prev) => prev.filter((z) => z.zone_id !== zoneId));
         resetForm();
         setNotice("Đã xóa vùng thành công. Lịch sử vi phạm vẫn được giữ nguyên.");
       } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          selectedCameraIdRef.current !== cameraIdAtRequest
+        ) {
+          return;
+        }
         setSubmitError(
           isApiError(err)
             ? err.message
             : "Không thể xóa vùng. Vui lòng thử lại.",
         );
       } finally {
-        setDeleting(false);
+        if (mutationAbortRef.current === controller) {
+          mutationAbortRef.current = null;
+          setDeleting(false);
+        }
       }
     },
-    [resetForm],
+    [selectedCameraId, resetForm],
   );
+
+  const isMutating = saving || deleting;
 
   return (
     <div className="zone-editor">
@@ -609,6 +744,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                   id="zone-camera-select"
                   className="field-select"
                   value={selectedCameraId ?? ""}
+                  disabled={isMutating}
                   onChange={(event) => {
                     handleRequestSelectCamera(event.target.value || null);
                   }}
@@ -624,7 +760,11 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                 selectedCamera.enabled ? (
                   <ConnectivityBadge connectivity={selectedCamera.connectivity} />
                 ) : (
-                  <StatusBadge tone="unknown" symbol="❚❚" label="Tạm tắt" />
+                  <StatusBadge
+                    tone="unknown"
+                    icon={<Pause size={14} aria-hidden="true" />}
+                    label="Tạm tắt"
+                  />
                 )
               ) : null}
             </div>
@@ -632,6 +772,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
             <button
               type="button"
               className="btn btn--sm"
+              disabled={isMutating}
               onClick={handleRequestNewZone}
             >
               Vùng mới
@@ -640,13 +781,15 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
 
           {notice ? (
             <div className="alert-banner alert-banner--success" role="status">
-              ✓ {notice}
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>{notice}</span>
             </div>
           ) : null}
 
           {zonesError ? (
             <div className="alert-banner alert-banner--error" role="alert">
-              ! {zonesError}
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>{zonesError}</span>
             </div>
           ) : null}
 
@@ -688,6 +831,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                 saving={saving}
                 deleting={deleting}
                 createDisabled={mode === "draw" && snapshotOffline}
+                duplicateDisabled={snapshotOffline}
                 submitError={submitError}
                 fieldErrors={fieldErrors}
                 onLabelChange={setLabel}
@@ -726,6 +870,7 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                           <button
                             type="button"
                             className={`zone-list__button${isSelected ? " zone-list__button--selected" : ""}`}
+                            disabled={isMutating}
                             onClick={() => {
                               handleRequestSelectZone(zone);
                             }}
@@ -746,13 +891,13 @@ export function ZoneEditorPage({ onNavigate }: ZoneEditorPageProps) {
                             {zone.zone_type === "NO_PARKING" ? (
                               <StatusBadge
                                 tone="violation"
-                                symbol="!"
+                                icon={<AlertTriangle size={14} aria-hidden="true" />}
                                 label="NO_PARKING"
                               />
                             ) : (
                               <StatusBadge
                                 tone="empty"
-                                symbol="✓"
+                                icon={<Check size={14} aria-hidden="true" />}
                                 label="PARKING_SLOT"
                               />
                             )}

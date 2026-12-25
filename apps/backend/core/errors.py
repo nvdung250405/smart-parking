@@ -117,11 +117,18 @@ def register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
         request_id = get_request_id(request)
+        safe_details = [
+            {
+                "field": item.get("field"),
+                "reason": mask_sensitive_text(str(item.get("reason") or "Invalid value.")),
+            }
+            for item in exc.details
+        ]
         return build_error_response(
             status_code=exc.status_code,
             error_code=exc.error_code,
-            message=exc.message,
-            details=exc.details,
+            message=mask_sensitive_text(exc.message),
+            details=safe_details,
             request_id=request_id,
         )
 

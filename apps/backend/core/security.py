@@ -20,7 +20,7 @@ SESSION_COOKIE_NAME = "sp_session"
 SHUTDOWN_TOKEN_HEADER = "X-Shutdown-Token"
 WORKER_TOKEN_HEADER = "X-Worker-Token"
 EXTERNAL_API_KEY_HEADER = "X-API-Key"
-LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"})
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 _LAN_READONLY_PATH_PATTERNS = (

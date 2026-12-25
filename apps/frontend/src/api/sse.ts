@@ -25,9 +25,12 @@ export type QueuedSseEvent =
 export interface SseSubscriptionOptions {
   lotId?: string;
   cameraId?: string;
+  inactivityTimeoutMs?: number;
   onBatch: (events: readonly QueuedSseEvent[]) => void;
   onConnectionStateChange?: (state: SseConnectionState) => void;
 }
+
+const DEFAULT_INACTIVITY_TIMEOUT_MS = 45_000;
 
 const SSE_EVENT_NAMES: readonly SseEventName[] = [
   "slot_states_updated",
@@ -91,15 +94,27 @@ export function subscribeMonitoringEvents(
     search.set("camera_id", options.cameraId);
   }
 
-  options.onConnectionStateChange?.("connecting");
-  const source = new EventSource(`/api/v1/events/stream?${search.toString()}`, {
-    withCredentials: true,
-  });
+  const url = `/api/v1/events/stream?${search.toString()}`;
+  const inactivityTimeoutMs =
+    options.inactivityTimeoutMs ?? DEFAULT_INACTIVITY_TIMEOUT_MS;
 
   let closed = false;
   let queue: QueuedSseEvent[] = [];
   let rafId: number | null = null;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeSource: EventSource | null = null;
+  let activeListeners: Array<{
+    eventName: SseEventName;
+    handler: (message: Event) => void;
+  }> = [];
+
+  const clearInactivityTimer = (): void => {
+    if (inactivityTimer !== null) {
+      clearTimeout(inactivityTimer);
+      inactivityTimer = null;
+    }
+  };
 
   const flush = (): void => {
     rafId = null;
@@ -117,6 +132,10 @@ export function subscribeMonitoringEvents(
     if (rafId !== null || fallbackTimer !== null) {
       return;
     }
+    if (typeof document !== "undefined" && document.hidden) {
+      fallbackTimer = setTimeout(flush, 50);
+      return;
+    }
     if (typeof window.requestAnimationFrame === "function") {
       rafId = window.requestAnimationFrame(flush);
     } else {
@@ -124,33 +143,12 @@ export function subscribeMonitoringEvents(
     }
   };
 
-  const listeners = SSE_EVENT_NAMES.map((eventName) => {
-    const handler = (message: Event): void => {
-      if (closed) {
-        return;
-      }
-      const dataText =
-        message instanceof MessageEvent && typeof message.data === "string"
-          ? message.data
-          : "";
-      const parsed = parseEventData(eventName, dataText);
-      if (parsed === null) {
-        return;
-      }
-      if (eventName === "heartbeat") {
-        options.onConnectionStateChange?.("connected");
-      }
-      queue.push(parsed);
-      scheduleFlush();
-    };
-    source.addEventListener(eventName, handler);
-    return { eventName, handler };
-  });
-
   const handleOpen = (): void => {
-    if (!closed) {
-      options.onConnectionStateChange?.("connected");
+    if (closed) {
+      return;
     }
+    resetInactivityTimer();
+    options.onConnectionStateChange?.("connected");
   };
 
   const handleError = (): void => {
@@ -159,12 +157,83 @@ export function subscribeMonitoringEvents(
     }
   };
 
-  source.addEventListener("open", handleOpen);
-  source.addEventListener("error", handleError);
+  const closeActiveSource = (): void => {
+    if (activeSource === null) {
+      return;
+    }
+    const source = activeSource;
+    activeSource = null;
+    for (const { eventName, handler } of activeListeners) {
+      source.removeEventListener(eventName, handler);
+    }
+    activeListeners = [];
+    source.removeEventListener("open", handleOpen);
+    source.removeEventListener("error", handleError);
+    source.close();
+  };
+
+  const resetInactivityTimer = (): void => {
+    clearInactivityTimer();
+    if (closed || inactivityTimeoutMs <= 0) {
+      return;
+    }
+    inactivityTimer = setTimeout(() => {
+      inactivityTimer = null;
+      if (closed) {
+        return;
+      }
+      closeActiveSource();
+      options.onConnectionStateChange?.("reconnecting");
+      connect();
+    }, inactivityTimeoutMs);
+  };
+
+  const connect = (): void => {
+    if (closed) {
+      return;
+    }
+    closeActiveSource();
+    const source = new EventSource(url, {
+      withCredentials: true,
+    });
+    activeSource = source;
+
+    activeListeners = SSE_EVENT_NAMES.map((eventName) => {
+      const handler = (message: Event): void => {
+        if (closed || activeSource !== source) {
+          return;
+        }
+        resetInactivityTimer();
+        const dataText =
+          message instanceof MessageEvent && typeof message.data === "string"
+            ? message.data
+            : "";
+        const parsed = parseEventData(eventName, dataText);
+        if (parsed === null) {
+          return;
+        }
+        if (eventName === "heartbeat") {
+          options.onConnectionStateChange?.("connected");
+        }
+        queue.push(parsed);
+        scheduleFlush();
+      };
+      source.addEventListener(eventName, handler);
+      return { eventName, handler };
+    });
+
+    source.addEventListener("open", handleOpen);
+    source.addEventListener("error", handleError);
+    resetInactivityTimer();
+  };
+
+  options.onConnectionStateChange?.("connecting");
+  connect();
 
   return () => {
     closed = true;
     queue = [];
+    clearInactivityTimer();
     if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -173,11 +242,6 @@ export function subscribeMonitoringEvents(
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
     }
-    for (const { eventName, handler } of listeners) {
-      source.removeEventListener(eventName, handler);
-    }
-    source.removeEventListener("open", handleOpen);
-    source.removeEventListener("error", handleError);
-    source.close();
+    closeActiveSource();
   };
 }

@@ -9,7 +9,9 @@ import type {
   ViolationResponse,
   ZoneListResponse,
 } from "../../../api/types";
-import { formatLocalTime } from "../../../lib/geometry";
+import { formatLocalTime } from "../../../lib/format";
+import { subscribeMonitoringEvents } from "../../../api/sse";
+import { CameraFeedCard } from "../CameraFeedCard";
 import { LiveMonitorPage } from "../LiveMonitorPage";
 
 type Listener = (event: Event) => void;
@@ -54,6 +56,17 @@ class FakeEventSource {
 
   public dispatchNamedEvent(type: string, data: unknown): void {
     const event = new MessageEvent(type, { data: JSON.stringify(data) });
+    const set = this.listeners.get(type);
+    if (!set) {
+      return;
+    }
+    for (const fn of set) {
+      fn(event);
+    }
+  }
+
+  public dispatchLifecycleEvent(type: "open" | "error"): void {
+    const event = new Event(type);
     const set = this.listeners.get(type);
     if (!set) {
       return;
@@ -271,28 +284,66 @@ describe("LiveMonitorPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders UNKNOWN KPI strictly separate from EMPTY with symbol and label", async () => {
+  it("renders UNKNOWN KPI strictly separate from EMPTY with icon and label", async () => {
     render(<LiveMonitorPage onNavigate={vi.fn()} />);
 
     const kpiEmpty = await screen.findByTestId("kpi-empty");
     const kpiOccupied = screen.getByTestId("kpi-occupied");
     const kpiUnknown = screen.getByTestId("kpi-unknown");
 
-    expect(within(kpiEmpty).getByText("✓")).toBeInTheDocument();
-    expect(within(kpiEmpty).getByText("Trống")).toBeInTheDocument();
+    expect(kpiEmpty.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiEmpty).getAllByText("Trống")).toHaveLength(1);
     expect(within(kpiEmpty).getByText("1")).toBeInTheDocument();
 
-    expect(within(kpiOccupied).getByText("●")).toBeInTheDocument();
-    expect(within(kpiOccupied).getAllByText("Đã đỗ").length).toBeGreaterThanOrEqual(1);
+    expect(kpiOccupied.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiOccupied).getAllByText("Đã đỗ")).toHaveLength(1);
     expect(within(kpiOccupied).getByText("1")).toBeInTheDocument();
 
-    expect(within(kpiUnknown).getByText("?")).toBeInTheDocument();
-    expect(
-      within(kpiUnknown).getAllByText("Không xác định").length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(kpiUnknown.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(kpiUnknown).getAllByText("Không xác định")).toHaveLength(1);
     expect(within(kpiUnknown).getByText("1")).toBeInTheDocument();
 
     expect(screen.getByTestId("noparking-overlay-np-1")).toBeInTheDocument();
+  });
+
+  it("deep-links to Zone Editor for the clicked camera and marks urgent alerts layout", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const { container } = render(<LiveMonitorPage onNavigate={onNavigate} />);
+
+    const cameraCard = await screen.findByTestId("camera-card-cam-1");
+    await user.click(
+      within(cameraCard).getByRole("button", { name: "Thiết kế vùng" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/zones?camera=cam-1");
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-urgent",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:01:00Z",
+          detected_at: "2026-12-24T10:01:15Z",
+          ended_at: null,
+          termination_reason: null,
+          duration_sec: 20,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(".live-monitor__content--has-alerts"),
+      ).not.toBeNull();
+    });
   });
 
   it("updates KPI, last_frame_at, and forces UNKNOWN on SSE events", async () => {
@@ -525,5 +576,297 @@ describe("LiveMonitorPage", () => {
 
     expect(source?.closeCount).toBe(1);
     expect(img.getAttribute("src")).toBeNull();
+  });
+
+  it("shows Mất tín hiệu badge for CAMERA_OFFLINE violation instead of Đã rời vùng", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-offline",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:01:00Z",
+          detected_at: "2026-12-24T10:01:15Z",
+          ended_at: "2026-12-24T10:02:00Z",
+          termination_reason: "CAMERA_OFFLINE",
+          duration_sec: 60,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    const item = await screen.findByTestId("open-violation-vio-offline");
+    expect(within(item).getByText("Mất tín hiệu")).toBeInTheDocument();
+    expect(within(item).queryByText("Đã rời vùng")).not.toBeInTheDocument();
+  });
+
+  it("re-syncs snapshot data silently when SSE reconnects and supports MJPEG manual retry and label toggle", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const img = (await screen.findByAltText(
+      "Luồng camera trực tiếp Camera Cổng A",
+    )) as HTMLImageElement;
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const initialCalls = fetchMock.mock.calls.length;
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchLifecycleEvent("error");
+      source?.dispatchLifecycleEvent("open");
+    });
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Ẩn nhãn" }));
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).queryByText("✓ A-01"),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hiện nhãn" }));
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).getByText("✓ A-01"),
+    ).toBeInTheDocument();
+
+    act(() => {
+      img.dispatchEvent(new Event("error"));
+    });
+
+    const retryBtn = await screen.findByRole("button", {
+      name: "Thử kết nối lại",
+    });
+    await user.click(retryBtn);
+
+    expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=1");
+  });
+
+  it("auto-retries MJPEG with backoff up to 5 times, shows exhausted state, and keeps overlay non-blocking", () => {
+    vi.useFakeTimers();
+    try {
+      const cam = SAMPLE_CAMERAS.items[0];
+      if (!cam) {
+        throw new Error("Missing sample camera");
+      }
+      const { container } = render(
+        <CameraFeedCard
+          camera={cam}
+          slots={SAMPLE_SLOTS.items}
+          noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+        />,
+      );
+
+      const overlaySvg = container.querySelector("svg.media-frame__overlay");
+      expect(overlaySvg).toHaveClass("polygon-overlay");
+
+      const img = screen.getByAltText(
+        "Luồng camera trực tiếp Camera Cổng A",
+      ) as HTMLImageElement;
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream");
+
+      const expectedDelays = [2000, 4000, 8000, 15000, 15000];
+      for (let i = 0; i < expectedDelays.length; i += 1) {
+        act(() => {
+          img.dispatchEvent(new Event("error"));
+        });
+        const statusBox = screen.getByRole("status");
+        expect(statusBox).toHaveClass("camera-card__placeholder--error");
+        expect(
+          screen.getByText("Đang tự động thử kết nối lại từ bộ xử lý video."),
+        ).toBeInTheDocument();
+
+        act(() => {
+          vi.advanceTimersByTime(expectedDelays[i] ?? 2000);
+        });
+        expect(img.getAttribute("src")).toBe(
+          `/api/v1/cameras/cam-1/stream?r=${i + 1}`,
+        );
+      }
+
+      act(() => {
+        img.dispatchEvent(new Event("error"));
+      });
+      expect(
+        screen.getByText(/Đã dừng tự động thử lại sau 5 lần/),
+      ).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(30000);
+      });
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=5");
+
+      act(() => {
+        screen.getByRole("button", { name: "Thử kết nối lại" }).click();
+      });
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream?r=6");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears initial load error when SSE reconnect re-sync succeeds", async () => {
+    let summaryAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/summary")) {
+          summaryAttempts += 1;
+          if (summaryAttempts === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error_code: "INTERNAL_ERROR",
+                  message: "Backend temporarily unavailable",
+                  details: [],
+                  request_id: "req-err",
+                }),
+                { status: 500, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
+          return Promise.resolve(makeJsonResponse(SAMPLE_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
+        }
+        if (url.includes("/zones")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_NO_PARKING_ZONES));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_VIOLATIONS));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Không thể tải màn hình giám sát"),
+    ).toBeInTheDocument();
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchLifecycleEvent("error");
+      source?.dispatchLifecycleEvent("open");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("kpi-empty")).toBeInTheDocument();
+      expect(
+        screen.queryByText("Không thể tải màn hình giám sát"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("forces SSE reconnect via inactivity watchdog when no events arrive within timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const states: string[] = [];
+      const unsubscribe = subscribeMonitoringEvents({
+        lotId: "default-lot",
+        inactivityTimeoutMs: 45_000,
+        onBatch: vi.fn(),
+        onConnectionStateChange: (state) => {
+          states.push(state);
+        },
+      });
+
+      expect(FakeEventSource.instances).toHaveLength(1);
+      const firstSource = FakeEventSource.instances[0];
+      expect(firstSource).toBeDefined();
+
+      firstSource?.dispatchLifecycleEvent("open");
+      vi.advanceTimersByTime(30_000);
+      firstSource?.dispatchNamedEvent("heartbeat", {
+        server_time: "2026-12-24T10:00:30Z",
+      });
+
+      vi.advanceTimersByTime(30_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(firstSource?.closeCount).toBe(0);
+
+      vi.advanceTimersByTime(15_000);
+      expect(firstSource?.closeCount).toBe(1);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(states[states.length - 1]).toBe("reconnecting");
+
+      unsubscribe();
+      expect(FakeEventSource.instances[1]?.closeCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not overwrite camera last_frame_at on violation_ended with CAMERA_OFFLINE", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    const initialFrameText = `Khung cuối: ${formatLocalTime("2026-12-24T10:00:00Z")}`;
+    expect(screen.getByText(initialFrameText)).toBeInTheDocument();
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-cam-drop",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:00:00Z",
+          detected_at: "2026-12-24T10:00:00Z",
+          ended_at: null,
+          termination_reason: null,
+          duration_sec: 15,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    await screen.findByTestId("open-violation-vio-cam-drop");
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_ended", {
+        violation_id: "vio-cam-drop",
+        camera_id: "cam-1",
+        zone_id: "np-1",
+        ended_at: "2026-12-24T10:05:00Z",
+        termination_reason: "CAMERA_OFFLINE",
+        duration_sec: 300,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId("open-violation-vio-cam-drop")).getByText(
+          "Mất tín hiệu",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(initialFrameText)).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        `Khung cuối: ${formatLocalTime("2026-12-24T10:05:00Z")}`,
+      ),
+    ).not.toBeInTheDocument();
   });
 });

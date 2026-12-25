@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 ENV_APP_HOST = "APP_HOST"
 ENV_APP_PORT = "APP_PORT"
@@ -45,7 +46,28 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 _SHUTDOWN_HEADER = "X-Shutdown-Token"
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PORT_RE = re.compile(r"^\d+$")
-_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
+_SEAM_UPPER_KEYS = frozenset(k.upper() for k in DESKTOP_SEAM_ENV_VARS)
+
+
+def _get_env_ci(env: Mapping[str, str], key: str) -> str:
+    if key in env:
+        return env[key]
+    target = key.upper()
+    for existing_key, value in env.items():
+        if existing_key.upper() == target:
+            return value
+    return ""
+
+
+def _pop_env_ci(env: dict[str, str], key: str) -> None:
+    target = key.upper()
+    for existing_key in [k for k in env if k.upper() == target]:
+        env.pop(existing_key, None)
+
+
+def _urlopen_no_proxy(req: urllib.request.Request, *, timeout: float) -> Any:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(req, timeout=timeout)
 
 
 def _parse_dotenv_value(raw_value: str, *, lineno: int, env_path: Path) -> str:
@@ -69,8 +91,8 @@ def _parse_dotenv_value(raw_value: str, *, lineno: int, env_path: Path) -> str:
         closed = False
         while idx < len(stripped):
             ch = stripped[idx]
-            if ch == "\\" and idx + 1 < len(stripped) and stripped[idx + 1] == '"':
-                chars.append('"')
+            if ch == "\\" and idx + 1 < len(stripped) and stripped[idx + 1] in ('"', "\\"):
+                chars.append(stripped[idx + 1])
                 idx += 2
                 continue
             if ch == '"':
@@ -92,6 +114,7 @@ def _parse_dotenv_value(raw_value: str, *, lineno: int, env_path: Path) -> str:
 def parse_env_file(env_path: Path) -> dict[str, str]:
     """Parse a .env file without mutating os.environ and ignore session token keys."""
     parsed: dict[str, str] = {}
+    seen_upper: dict[str, str] = {}
     text = env_path.read_text(encoding="utf-8-sig")
 
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
@@ -109,13 +132,18 @@ def parse_env_file(env_path: Path) -> dict[str, str]:
             raise ValueError(
                 f"Invalid environment variable key {key!r} on line {lineno} in {env_path}."
             )
-        if key in FORBIDDEN_DOTENV_KEYS:
+        key_upper = key.upper()
+        if key_upper in FORBIDDEN_DOTENV_KEYS:
             print(
                 f"Warning: Ignoring forbidden session token key '{key}' in {env_path.name}.",
                 file=sys.stderr,
             )
             continue
 
+        prev_key = seen_upper.get(key_upper)
+        if prev_key is not None and prev_key != key:
+            parsed.pop(prev_key, None)
+        seen_upper[key_upper] = key
         parsed[key] = _parse_dotenv_value(raw_value, lineno=lineno, env_path=env_path)
 
     return parsed
@@ -127,8 +155,11 @@ def load_launcher_env(
     default_env_path: Path | None = None,
 ) -> dict[str, str]:
     """Merge launcher environment with precedence shell/base_env > .env file."""
-    merged = dict(os.environ if base_env is None else base_env)
-    explicit_raw = merged.get(ENV_APP_ENV_FILE, "").strip()
+    source_env = os.environ if base_env is None else base_env
+    merged = {
+        key: value for key, value in source_env.items() if key.upper() not in FORBIDDEN_DOTENV_KEYS
+    }
+    explicit_raw = _get_env_ci(merged, ENV_APP_ENV_FILE).strip()
 
     if explicit_raw:
         env_path = resolve_repo_path(explicit_raw, REPO_ROOT / ".env")
@@ -139,21 +170,26 @@ def load_launcher_env(
         candidate = (REPO_ROOT / ".env") if default_env_path is None else default_env_path
         dotenv_values = parse_env_file(candidate) if candidate.is_file() else {}
 
+    existing_upper = {key.upper() for key in merged}
     for key, value in dotenv_values.items():
-        if key in FORBIDDEN_DOTENV_KEYS:
+        key_upper = key.upper()
+        if key_upper in FORBIDDEN_DOTENV_KEYS:
             continue
-        if key not in merged:
+        if key_upper not in existing_upper:
             merged[key] = value
+            existing_upper.add(key_upper)
 
     return merged
 
 
 def resolve_host_and_local_host(effective_env: Mapping[str, str]) -> tuple[str, str]:
     """Resolve bind host for uvicorn/APP_HOST and local URL host for loopback probes."""
-    raw_host = effective_env.get(ENV_APP_HOST, "").strip()
+    raw_host = _get_env_ci(effective_env, ENV_APP_HOST).strip()
     bind_host = raw_host or "127.0.0.1"
-    if bind_host.lower() in _WILDCARD_HOSTS:
-        return (bind_host, "127.0.0.1")
+    if bind_host in ("0.0.0.0", "*"):
+        return ("0.0.0.0", "127.0.0.1")
+    if bind_host in ("::", "[::]"):
+        return ("::", "[::1]")
     if ":" in bind_host and not (bind_host.startswith("[") and bind_host.endswith("]")):
         return (bind_host, f"[{bind_host}]")
     return (bind_host, bind_host)
@@ -171,7 +207,7 @@ def find_free_port(host: str = "127.0.0.1") -> int:
 
 def resolve_port(effective_env: Mapping[str, str], local_host: str = "127.0.0.1") -> int:
     """Resolve explicit APP_PORT (1..65535) or allocate a free port on local_host."""
-    raw_port = effective_env.get(ENV_APP_PORT, "").strip()
+    raw_port = _get_env_ci(effective_env, ENV_APP_PORT).strip()
     if not raw_port:
         return find_free_port(local_host)
     if not _PORT_RE.fullmatch(raw_port):
@@ -207,7 +243,8 @@ def build_backend_env(
     base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Build subprocess environment containing all Desktop Shell Seam variables."""
-    env = dict(os.environ if base_env is None else base_env)
+    source_env = os.environ if base_env is None else base_env
+    env = {key: value for key, value in source_env.items() if key.upper() not in _SEAM_UPPER_KEYS}
     env[ENV_APP_HOST] = host
     env[ENV_APP_PORT] = str(port)
     env[ENV_APP_LAUNCH_TOKEN] = launch_token
@@ -232,7 +269,7 @@ def wait_for_ready(
 
         try:
             req = urllib.request.Request(ready_url, method="GET")
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            with _urlopen_no_proxy(req, timeout=2.0) as resp:
                 if resp.status == 200:
                     payload = json.loads(resp.read().decode("utf-8"))
                     if isinstance(payload, dict) and payload.get("db_ready") is True:
@@ -299,7 +336,7 @@ def is_early_browser_exit(elapsed_sec: float, threshold_sec: float = 2.0) -> boo
 def request_backend_shutdown(
     base_url: str,
     shutdown_token: str,
-    timeout_sec: float = 3.0,
+    timeout_sec: float = 8.0,
 ) -> bool:
     """Send authenticated soft-shutdown request without exposing the token."""
     url = f"{base_url.rstrip('/')}/__internal/shutdown"
@@ -313,7 +350,7 @@ def request_backend_shutdown(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        with _urlopen_no_proxy(req, timeout=timeout_sec) as resp:
             return resp.status in (200, 202)
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
@@ -359,14 +396,17 @@ def main() -> int:
     """Launch backend, open Browser App-Mode Shell, and clean up on exit."""
     try:
         effective_env = load_launcher_env()
+        for forbidden_key in FORBIDDEN_DOTENV_KEYS:
+            _pop_env_ci(effective_env, forbidden_key)
         bind_host, url_host = resolve_host_and_local_host(effective_env)
         port = resolve_port(effective_env, url_host)
         db_path = resolve_repo_path(
-            effective_env.get(ENV_APP_DB_PATH, ""),
+            _get_env_ci(effective_env, ENV_APP_DB_PATH),
             REPO_ROOT / "data" / "parking.db",
         )
-        raw_model_path = effective_env.get(ENV_APP_MODEL_PATH, "").strip()
+        raw_model_path = _get_env_ci(effective_env, ENV_APP_MODEL_PATH).strip()
         if raw_model_path:
+            _pop_env_ci(effective_env, ENV_APP_MODEL_PATH)
             effective_env[ENV_APP_MODEL_PATH] = str(
                 resolve_repo_path(raw_model_path, REPO_ROOT / "models" / "yolo.onnx")
             )
@@ -374,18 +414,11 @@ def main() -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
 
-    effective_env.pop(ENV_APP_WORKER_TOKEN, None)
     launch_token = secrets.token_urlsafe(32)
     shutdown_token = secrets.token_urlsafe(32)
     base_url = f"http://{url_host}:{port}"
     uvicorn_host = (
-        "0.0.0.0"
-        if bind_host == "*"
-        else (
-            bind_host[1:-1]
-            if bind_host.startswith("[") and bind_host.endswith("]")
-            else bind_host
-        )
+        bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
     )
 
     env = build_backend_env(
@@ -409,6 +442,7 @@ def main() -> int:
     ]
 
     backend_proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+    browser_proc: subprocess.Popen[bytes] | None = None
     profile_dir: Path | None = None
 
     try:
@@ -454,6 +488,16 @@ def main() -> int:
         return 0
     finally:
         stop_backend_process(backend_proc, base_url, shutdown_token)
+        if browser_proc is not None and browser_proc.poll() is None:
+            browser_proc.terminate()
+            try:
+                browser_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                browser_proc.kill()
+                try:
+                    browser_proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
         if profile_dir is not None:
             shutil.rmtree(profile_dir, ignore_errors=True)
 

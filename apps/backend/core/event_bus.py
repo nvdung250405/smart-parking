@@ -16,12 +16,15 @@ SseMessage = tuple[str, dict[str, Any]]
 @dataclass(frozen=True)
 class _Subscriber:
     loop: asyncio.AbstractEventLoop
-    queue: asyncio.Queue[SseMessage]
+    queue: asyncio.Queue[SseMessage | None]
     lot_id: str | None
     camera_id: str | None
 
 
-def _enqueue_drop_oldest(queue: asyncio.Queue[SseMessage], item: SseMessage) -> None:
+def _enqueue_drop_oldest(
+    queue: asyncio.Queue[SseMessage | None],
+    item: SseMessage | None,
+) -> None:
     if queue.full():
         try:
             queue.get_nowait()
@@ -51,10 +54,10 @@ class EventBus:
         *,
         lot_id: str | None = None,
         camera_id: str | None = None,
-    ) -> AsyncIterator[asyncio.Queue[SseMessage]]:
+    ) -> AsyncIterator[asyncio.Queue[SseMessage | None]]:
         """Register a bounded queue for the caller's event loop and clean up on exit."""
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[SseMessage] = asyncio.Queue(maxsize=self._maxsize)
+        queue: asyncio.Queue[SseMessage | None] = asyncio.Queue(maxsize=self._maxsize)
         sub = _Subscriber(loop=loop, queue=queue, lot_id=lot_id, camera_id=camera_id)
         with self._lock:
             self._subscribers.add(sub)
@@ -86,5 +89,18 @@ class EventBus:
                 continue
             try:
                 sub.loop.call_soon_threadsafe(_enqueue_drop_oldest, sub.queue, item)
+            except RuntimeError:
+                continue
+
+    def close_all(self) -> None:
+        """Signal all active subscribers to terminate cleanly without waiting for heartbeat."""
+        with self._lock:
+            subscribers = tuple(self._subscribers)
+
+        for sub in subscribers:
+            if sub.loop.is_closed():
+                continue
+            try:
+                sub.loop.call_soon_threadsafe(_enqueue_drop_oldest, sub.queue, None)
             except RuntimeError:
                 continue

@@ -1,4 +1,6 @@
 :root {
+  color-scheme: light;
+
   --bg-app: #f4f6f8;
   --bg-surface: #ffffff;
   --bg-surface-muted: #f8fafc;
@@ -43,6 +45,8 @@
 
   --danger: #b91c1c;
   --danger-hover: #991b1b;
+  --danger-solid: #b91c1c;
+  --danger-solid-hover: #991b1b;
   --danger-soft: #fef2f2;
   --danger-border: #fecaca;
 
@@ -65,6 +69,8 @@
   --status-info-fg: #1e3a8a;
   --status-info-bg: #dbeafe;
   --status-info-border: #2563eb;
+
+  --modal-backdrop: rgba(15, 23, 42, 0.55);
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -97,4 +103,67 @@
   --transition-base: 200ms ease;
 
   --sidebar-width: 15.5rem;
+  --sidebar-width-collapsed: 4.25rem;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #0b1120;
+  --bg-surface: #111827;
+  --bg-surface-muted: #1e293b;
+  --bg-sidebar: #020617;
+  --bg-sidebar-active: #1e293b;
+  --sidebar-accent: #60a5fa;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-on-dark: #f8fafc;
+  --text-on-dark-muted: #cbd5e1;
+
+  --media-bg: #020617;
+  --media-placeholder-start: #020617;
+  --media-placeholder-end: #0f172a;
+  --skeleton-base: #1e293b;
+  --skeleton-highlight: #334155;
+
+  --border-subtle: #1e293b;
+  --border-strong: #334155;
+  --focus-ring: #60a5fa;
+
+  --brand-primary: #2563eb;
+  --brand-primary-hover: #1d4ed8;
+  --brand-primary-soft: rgba(59, 130, 246, 0.16);
+
+  --danger: #f87171;
+  --danger-hover: #ef4444;
+  --danger-solid: #b91c1c;
+  --danger-solid-hover: #991b1b;
+  --danger-soft: rgba(239, 68, 68, 0.16);
+  --danger-border: #b91c1c;
+
+  --status-empty-fg: #86efac;
+  --status-empty-bg: rgba(22, 163, 74, 0.2);
+  --status-empty-border: #22c55e;
+
+  --status-occupied-fg: #fca5a5;
+  --status-occupied-bg: rgba(220, 38, 38, 0.22);
+  --status-occupied-border: #ef4444;
+
+  --status-unknown-fg: #cbd5e1;
+  --status-unknown-bg: rgba(100, 116, 139, 0.24);
+  --status-unknown-border: #94a3b8;
+
+  --status-violation-fg: #fde68a;
+  --status-violation-bg: rgba(217, 119, 6, 0.22);
+  --status-violation-border: #f59e0b;
+
+  --status-info-fg: #93c5fd;
+  --status-info-bg: rgba(37, 99, 235, 0.22);
+  --status-info-border: #60a5fa;
+
+  --modal-backdrop: rgba(2, 6, 23, 0.72);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
 }

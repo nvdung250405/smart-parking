@@ -337,4 +337,79 @@ describe("ZoneEditorPage", () => {
       expect(screen.getByText("100%")).toBeInTheDocument();
     });
   });
+
+  it("clears stale local validation errors when switching to a saved zone", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu vùng" }));
+
+    expect(screen.getByText(/Vui lòng nhập tên vùng\./)).toBeInTheDocument();
+    expect(screen.getByText(/Đa giác cần tối thiểu 3 đỉnh\./)).toBeInTheDocument();
+
+    fireEvent.click(zoneABtn);
+
+    expect(
+      screen.queryByText(/Vui lòng nhập tên vùng\./),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Đa giác cần tối thiểu 3 đỉnh\./),
+    ).not.toBeInTheDocument();
+    expect((screen.getByLabelText("Tên vùng") as HTMLInputElement).value).toBe(
+      "A-01",
+    );
+  });
+
+  it("closes draft polygon when clicking vertex 1 with at least 3 vertices", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await screen.findByRole("button", { name: /A-01/ });
+
+    const addVertexBtn = screen.getByRole("button", { name: "Thêm đỉnh" });
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+
+    expect(screen.queryByTestId("active-zone-polygon")).not.toBeInTheDocument();
+    const closePolygonBtn = screen.getByRole("button", {
+      name: "Đóng đa giác",
+    });
+    expect(closePolygonBtn).toBeEnabled();
+
+    const firstVertexHandle = screen.getByTestId("draft-vertex-0");
+    fireEvent.pointerDown(firstVertexHandle);
+
+    expect(screen.getByTestId("active-zone-polygon")).toBeInTheDocument();
+    expect(closePolygonBtn).toBeDisabled();
+  });
+
+  it("collapses coordinate precision table in details by default and auto-opens on polygon validation error", async () => {
+    const { container } = render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await screen.findByRole("button", { name: /A-01/ });
+
+    const details = container.querySelector("details.zone-form__details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+
+    const summary = screen.getByText("Tinh chỉnh tọa độ chính xác (bàn phím)");
+    expect(summary).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Lưu vùng" }));
+
+    const polygonError = await screen.findByText(/Đa giác cần tối thiểu 3 đỉnh\./);
+    expect(polygonError).toBeInTheDocument();
+    expect(details?.contains(polygonError)).toBe(false);
+    expect(details).toHaveAttribute("open");
+  });
+
+  it("preselects camera specified via initialCameraId deep-link prop", async () => {
+    render(<ZoneEditorPage initialCameraId="cam-2" onNavigate={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: /B-01/ })).toBeInTheDocument();
+    const cameraSelect = screen.getByLabelText(
+      "Camera đang chọn",
+    ) as HTMLSelectElement;
+    expect(cameraSelect.value).toBe("cam-2");
+  });
 });

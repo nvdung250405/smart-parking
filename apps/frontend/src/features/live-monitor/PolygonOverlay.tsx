@@ -14,6 +14,7 @@ export interface PolygonOverlayProps {
   slots: readonly SlotStatusDetail[];
   noParkingZones?: readonly ZoneResponse[];
   cameraOffline: boolean;
+  showLabels?: boolean;
   rect: PixelRect;
   containerSize: Size2D;
 }
@@ -59,6 +60,7 @@ export function PolygonOverlay({
   slots,
   noParkingZones = [],
   cameraOffline,
+  showLabels = true,
   rect,
   containerSize,
 }: PolygonOverlayProps) {
@@ -71,7 +73,7 @@ export function PolygonOverlay({
 
   return (
     <svg
-      className="media-frame__overlay"
+      className="media-frame__overlay polygon-overlay"
       viewBox={`0 0 ${viewWidth} ${viewHeight}`}
       preserveAspectRatio="none"
       role="img"
@@ -120,36 +122,38 @@ export function PolygonOverlay({
               strokeWidth={2.5}
               strokeLinejoin="round"
             />
-            <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
-              <rect
-                x={-pillWidth / 2}
-                y={-pillHeight / 2}
-                width={pillWidth}
-                height={pillHeight}
-                rx={5}
-                className="overlay-label-bg"
-                stroke={style.stroke}
-                strokeWidth={1}
-              />
-              <text
-                x={0}
-                y={showSublabel ? -3 : 4}
-                textAnchor="middle"
-                className="overlay-label-text"
-              >
-                {primaryText}
-              </text>
-              {showSublabel ? (
+            {showLabels ? (
+              <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
+                <rect
+                  x={-pillWidth / 2}
+                  y={-pillHeight / 2}
+                  width={pillWidth}
+                  height={pillHeight}
+                  rx={5}
+                  className="overlay-label-bg"
+                  stroke={style.stroke}
+                  strokeWidth={1}
+                />
                 <text
                   x={0}
-                  y={10}
+                  y={showSublabel ? -3 : 4}
                   textAnchor="middle"
-                  className="overlay-sublabel-text"
+                  className="overlay-label-text"
                 >
-                  {style.statusText}
+                  {primaryText}
                 </text>
-              ) : null}
-            </g>
+                {showSublabel ? (
+                  <text
+                    x={0}
+                    y={10}
+                    textAnchor="middle"
+                    className="overlay-sublabel-text"
+                  >
+                    {style.statusText}
+                  </text>
+                ) : null}
+              </g>
+            ) : null}
           </g>
         );
       })}
@@ -189,26 +193,28 @@ export function PolygonOverlay({
               strokeDasharray="8 5"
               strokeLinejoin="round"
             />
-            <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
-              <rect
-                x={-pillWidth / 2}
-                y={-10}
-                width={pillWidth}
-                height={20}
-                rx={5}
-                className="overlay-label-bg"
-                stroke="var(--overlay-noparking-stroke)"
-                strokeWidth={1}
-              />
-              <text
-                x={0}
-                y={4}
-                textAnchor="middle"
-                className="overlay-label-text"
-              >
-                {labelText}
-              </text>
-            </g>
+            {showLabels ? (
+              <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
+                <rect
+                  x={-pillWidth / 2}
+                  y={-10}
+                  width={pillWidth}
+                  height={20}
+                  rx={5}
+                  className="overlay-label-bg"
+                  stroke="var(--overlay-noparking-stroke)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={0}
+                  y={4}
+                  textAnchor="middle"
+                  className="overlay-label-text"
+                >
+                  {labelText}
+                </text>
+              </g>
+            ) : null}
           </g>
         );
       })}

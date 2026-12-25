@@ -109,8 +109,18 @@ class SnapshotStorage:
             return
         candidate.unlink(missing_ok=True)
 
+    def _sweep_temp_files(self) -> None:
+        if not self.snapshots_dir.is_dir():
+            return
+        for tmp_file in self.snapshots_dir.glob("*.jpg.tmp"):
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                continue
+
     def enforce_ttl(self, db: DatabaseManager, now_utc: str) -> int:
         """Delete physical files of expired ACTIVE snapshots while preserving violations."""
+        files_to_delete: list[str | None] = []
         with db.write_transaction() as conn:
             expired_rows = conn.execute(
                 """
@@ -120,11 +130,8 @@ class SnapshotStorage:
                 """,
                 (now_utc,),
             ).fetchall()
-            if not expired_rows:
-                return 0
-
             for row in expired_rows:
-                self.delete_file(row["file_path"])
+                files_to_delete.append(row["file_path"])
                 conn.execute(
                     """
                     UPDATE snapshots
@@ -136,7 +143,11 @@ class SnapshotStorage:
                     """,
                     (now_utc, row["snapshot_id"]),
                 )
-            return len(expired_rows)
+
+        for file_path in files_to_delete:
+            self.delete_file(file_path)
+        self._sweep_temp_files()
+        return len(files_to_delete)
 
     def enforce_quota(
         self,
@@ -147,6 +158,7 @@ class SnapshotStorage:
     ) -> int:
         """Evict oldest ACTIVE snapshots FIFO until total size fits within quota_mb."""
         max_bytes = max(0, quota_mb) * 1024 * 1024
+        files_to_delete: list[str | None] = []
         with db.write_transaction() as conn:
             rows = conn.execute(
                 """
@@ -157,35 +169,39 @@ class SnapshotStorage:
                 """
             ).fetchall()
             total_bytes = sum(int(row["file_size_bytes"]) for row in rows)
-            if total_bytes <= max_bytes:
-                return 0
+            if total_bytes > max_bytes:
+                for row in rows:
+                    if total_bytes <= max_bytes:
+                        break
+                    size = int(row["file_size_bytes"])
+                    files_to_delete.append(row["file_path"])
+                    conn.execute(
+                        """
+                        UPDATE snapshots
+                        SET storage_status = 'DELETED_QUOTA',
+                            file_path = NULL,
+                            file_size_bytes = 0,
+                            deleted_at = ?
+                        WHERE snapshot_id = ?
+                        """,
+                        (now_utc, row["snapshot_id"]),
+                    )
+                    total_bytes -= size
 
-            evicted = 0
-            for row in rows:
-                if total_bytes <= max_bytes:
-                    break
-                size = int(row["file_size_bytes"])
-                self.delete_file(row["file_path"])
-                conn.execute(
-                    """
-                    UPDATE snapshots
-                    SET storage_status = 'DELETED_QUOTA',
-                        file_path = NULL,
-                        file_size_bytes = 0,
-                        deleted_at = ?
-                    WHERE snapshot_id = ?
-                    """,
-                    (now_utc, row["snapshot_id"]),
-                )
-                total_bytes -= size
-                evicted += 1
+        if not files_to_delete:
+            self._sweep_temp_files()
+            return 0
+
+        for file_path in files_to_delete:
+            self.delete_file(file_path)
+        self._sweep_temp_files()
 
         logger.warning(
             "Snapshot quota exceeded (%d MB); evicted %d oldest snapshot(s) via FIFO",
             quota_mb,
-            evicted,
+            len(files_to_delete),
         )
-        return evicted
+        return len(files_to_delete)
 
     @staticmethod
     def get_storage_used_mb(db: DatabaseManager) -> float:

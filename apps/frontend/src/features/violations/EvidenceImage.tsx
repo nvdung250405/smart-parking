@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { fetchProtectedImageBlob, isApiError } from "../../api/client";
 import type { SnapshotMeta } from "../../api/types";
-import { formatLocalTime } from "../../lib/geometry";
+import { isAbortError } from "../../lib/errors";
+import { formatLocalTime } from "../../lib/format";
 
 export interface EvidenceImageProps {
   snapshot: SnapshotMeta | null;
@@ -16,41 +17,43 @@ type EvidenceState =
   | { kind: "ready"; objectUrl: string }
   | { kind: "error"; message: string };
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
 export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
+  const snapshotId = snapshot?.snapshot_id ?? null;
+  const storageStatus = snapshot?.storage_status ?? null;
+  const imageUrl = snapshot?.image_url ?? null;
+  const deletedAt = snapshot?.deleted_at ?? null;
+  const [retryCount, setRetryCount] = useState(0);
+
   const [state, setState] = useState<EvidenceState>(() => {
-    if (snapshot === null) {
+    if (snapshotId === null) {
       return { kind: "empty" };
     }
-    if (snapshot.storage_status === "DELETED_TTL") {
-      return { kind: "deleted_ttl", deletedAt: snapshot.deleted_at };
+    if (storageStatus === "DELETED_TTL") {
+      return { kind: "deleted_ttl", deletedAt };
     }
-    if (snapshot.storage_status === "DELETED_QUOTA") {
-      return { kind: "deleted_quota", deletedAt: snapshot.deleted_at };
+    if (storageStatus === "DELETED_QUOTA") {
+      return { kind: "deleted_quota", deletedAt };
     }
-    if (snapshot.image_url === null) {
+    if (imageUrl === null) {
       return { kind: "empty" };
     }
     return { kind: "loading" };
   });
 
   useEffect(() => {
-    if (snapshot === null) {
+    if (snapshotId === null) {
       setState({ kind: "empty" });
       return;
     }
-    if (snapshot.storage_status === "DELETED_TTL") {
-      setState({ kind: "deleted_ttl", deletedAt: snapshot.deleted_at });
+    if (storageStatus === "DELETED_TTL") {
+      setState({ kind: "deleted_ttl", deletedAt });
       return;
     }
-    if (snapshot.storage_status === "DELETED_QUOTA") {
-      setState({ kind: "deleted_quota", deletedAt: snapshot.deleted_at });
+    if (storageStatus === "DELETED_QUOTA") {
+      setState({ kind: "deleted_quota", deletedAt });
       return;
     }
-    if (snapshot.image_url === null) {
+    if (imageUrl === null) {
       setState({ kind: "empty" });
       return;
     }
@@ -59,7 +62,7 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
     let createdObjectUrl: string | null = null;
     setState({ kind: "loading" });
 
-    void fetchProtectedImageBlob(snapshot.image_url, controller.signal)
+    void fetchProtectedImageBlob(imageUrl, controller.signal)
       .then((blob) => {
         if (controller.signal.aborted) {
           return;
@@ -73,11 +76,11 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
         }
         if (isApiError(error) && error.status === 410) {
           if (error.errorCode === "SNAPSHOT_EXPIRED_TTL") {
-            setState({ kind: "deleted_ttl", deletedAt: snapshot.deleted_at });
+            setState({ kind: "deleted_ttl", deletedAt });
             return;
           }
           if (error.errorCode === "SNAPSHOT_EVICTED_QUOTA") {
-            setState({ kind: "deleted_quota", deletedAt: snapshot.deleted_at });
+            setState({ kind: "deleted_quota", deletedAt });
             return;
           }
         }
@@ -93,7 +96,7 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
         URL.revokeObjectURL(createdObjectUrl);
       }
     };
-  }, [snapshot]);
+  }, [snapshotId, storageStatus, imageUrl, deletedAt, retryCount]);
 
   return (
     <div className="evidence-box">
@@ -146,8 +149,20 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
       ) : null}
 
       {state.kind === "error" ? (
-        <div className="alert-banner alert-banner--error" role="alert">
-          {state.message}
+        <div
+          className="alert-banner alert-banner--error evidence-box__error"
+          role="alert"
+        >
+          <span>{state.message}</span>
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => {
+              setRetryCount((prev) => prev + 1);
+            }}
+          >
+            Thử lại ảnh
+          </button>
         </div>
       ) : null}
 
@@ -158,6 +173,12 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
               className="evidence-box__img"
               src={state.objectUrl}
               alt={alt}
+              onError={() => {
+                setState({
+                  kind: "error",
+                  message: "Không thể hiển thị ảnh bằng chứng. Vui lòng thử lại.",
+                });
+              }}
             />
           </div>
           <p className="evidence-box__legend">

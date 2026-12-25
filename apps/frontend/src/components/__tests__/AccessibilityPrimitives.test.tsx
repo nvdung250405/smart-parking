@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { AppShell } from "../AppShell";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { ErrorBoundary } from "../ErrorBoundary";
 
 class FakeEventSource {
   public readonly url: string;
@@ -106,7 +107,11 @@ function makeJsonResponse(body: unknown): Response {
   });
 }
 
-function ConfirmDialogHarness() {
+function ConfirmDialogHarness({
+  onCancelSpy,
+}: {
+  onCancelSpy?: (() => void) | undefined;
+}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -120,7 +125,10 @@ function ConfirmDialogHarness() {
         message="Bạn có chắc chắn muốn xóa vùng này không?"
         confirmLabel="Xóa vùng"
         onConfirm={() => setOpen(false)}
-        onCancel={() => setOpen(false)}
+        onCancel={() => {
+          onCancelSpy?.();
+          setOpen(false);
+        }}
       />
     </div>
   );
@@ -158,9 +166,10 @@ describe("ConfirmDialog focus trap", () => {
     expect(triggerButton).toHaveFocus();
   });
 
-  it("closes on Escape and restores focus to trigger button", async () => {
+  it("closes on Escape exactly once and restores focus to trigger button", async () => {
     const user = userEvent.setup();
-    render(<ConfirmDialogHarness />);
+    const onCancelSpy = vi.fn();
+    render(<ConfirmDialogHarness onCancelSpy={onCancelSpy} />);
 
     const triggerButton = screen.getByRole("button", {
       name: "Mở hộp thoại xác nhận",
@@ -169,14 +178,25 @@ describe("ConfirmDialog focus trap", () => {
 
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Escape}");
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onCancelSpy).toHaveBeenCalledTimes(1);
     expect(triggerButton).toHaveFocus();
   });
 });
 
-describe("AppShell skip link", () => {
+describe("AppShell skip link, theme, and sidebar collapse", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
+  });
+
   it("renders skip link targeting #main-content before sidebar and main landmark", () => {
     const { container } = render(
       <AppShell currentRoute="/" onNavigate={vi.fn()}>
@@ -195,6 +215,47 @@ describe("AppShell skip link", () => {
 
     const main = screen.getByRole("main");
     expect(main).toHaveAttribute("id", "main-content");
+    expect(main).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("toggles dark mode and collapsible sidebar with localStorage persistence", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <AppShell currentRoute="/" onNavigate={vi.fn()}>
+        <p>Nội dung thử nghiệm</p>
+      </AppShell>,
+    );
+
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    const themeBtn = screen.getByRole("button", {
+      name: "Chuyển sang chế độ tối",
+    });
+    expect(themeBtn).toHaveAttribute("aria-pressed", "false");
+    await user.click(themeBtn);
+
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("smart-parking-theme")).toBe("dark");
+    expect(
+      screen.getByRole("button", { name: "Chuyển sang chế độ sáng" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    const collapseBtn = screen.getByRole("button", {
+      name: "Thu gọn thanh điều hướng",
+    });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(collapseBtn);
+
+    expect(container.querySelector(".app-shell--collapsed")).not.toBeNull();
+    expect(
+      window.localStorage.getItem("smart-parking-sidebar-collapsed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Mở rộng thanh điều hướng" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByRole("link", { name: "Thiết kế vùng" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -273,5 +334,247 @@ describe("App document title", () => {
     await waitFor(() => {
       expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
     });
+  });
+
+  it("guards route navigation with ConfirmDialog when settings form has unsaved edits", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    await user.click(
+      await screen.findByRole("tab", { name: /Cấu hình hệ thống/ }),
+    );
+    const ttlInput = await screen.findByLabelText(/Thời gian lưu ảnh bằng chứng/);
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "14");
+
+    await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Rời khỏi trang hiện tại?"),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(document.title).toBe("Camera & Hệ thống — Smart Parking");
+
+    await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
+    const confirmDialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Rời trang" }),
+    );
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+    });
+  });
+
+  it("guards browser popstate navigation with ConfirmDialog when form has unsaved edits", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    await user.click(
+      await screen.findByRole("tab", { name: /Cấu hình hệ thống/ }),
+    );
+    const ttlInput = await screen.findByLabelText(/Thời gian lưu ảnh bằng chứng/);
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "18");
+
+    window.history.replaceState(null, "", "/");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Rời khỏi trang hiện tại?"),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/health");
+
+    await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/health");
+    expect((ttlInput as HTMLInputElement).value).toBe("18");
+
+    window.history.replaceState(null, "", "/");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    const dialog2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Rời trang" }),
+    );
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+      expect(window.location.pathname).toBe("/");
+    });
+  });
+
+  it("deep-links to /zones?camera=cam-2 and preserves query string on popstate dirty guard", async () => {
+    const user = userEvent.setup();
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-deeplink");
+    URL.revokeObjectURL = vi.fn();
+
+    const twoCameras: CameraListResponse = {
+      items: [
+        {
+          camera_id: "cam-1",
+          lot_id: "default-lot",
+          name: "Camera 1",
+          source_type: "RTSP",
+          source_uri_masked: "rtsp://***@10.0.0.1/s",
+          loop_enabled: false,
+          enabled: true,
+          connectivity: "ONLINE",
+          last_frame_at: "2026-12-25T09:00:00Z",
+          last_heartbeat_at: "2026-12-25T09:00:00Z",
+          last_error_message: null,
+          created_at: "2026-12-25T08:00:00Z",
+          updated_at: "2026-12-25T09:00:00Z",
+        },
+        {
+          camera_id: "cam-2",
+          lot_id: "default-lot",
+          name: "Camera 2",
+          source_type: "RTSP",
+          source_uri_masked: "rtsp://***@10.0.0.2/s",
+          loop_enabled: false,
+          enabled: true,
+          connectivity: "ONLINE",
+          last_frame_at: "2026-12-25T09:00:00Z",
+          last_heartbeat_at: "2026-12-25T09:00:00Z",
+          last_error_message: null,
+          created_at: "2026-12-25T08:00:00Z",
+          updated_at: "2026-12-25T09:00:00Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/snapshot")) {
+          return Promise.resolve(
+            new Response(new Blob(["jpg"], { type: "image/jpeg" }), {
+              status: 200,
+              headers: { "Content-Type": "image/jpeg" },
+            }),
+          );
+        }
+        if (url.includes("/summary")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_SLOTS));
+        }
+        if (url.includes("/zones")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_ZONES));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_VIOLATIONS));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(twoCameras));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+
+    try {
+      render(<App />);
+
+      const cam2Card = await screen.findByTestId("camera-card-cam-2");
+      await user.click(
+        within(cam2Card).getByRole("button", { name: "Thiết kế vùng" }),
+      );
+
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/zones");
+        expect(window.location.search).toBe("?camera=cam-2");
+      });
+
+      const cameraSelect = (await screen.findByLabelText(
+        "Camera đang chọn",
+      )) as HTMLSelectElement;
+      await waitFor(() => {
+        expect(cameraSelect.value).toBe("cam-2");
+      });
+
+      await user.selectOptions(cameraSelect, "cam-1");
+      await waitFor(() => {
+        expect(`${window.location.pathname}${window.location.search}`).toBe(
+          "/zones?camera=cam-1",
+        );
+      });
+
+      const labelInput = screen.getByLabelText("Tên vùng");
+      await user.type(labelInput, "Draft-Cam1");
+
+      window.history.replaceState(null, "", "/");
+      fireEvent(window, new PopStateEvent("popstate"));
+
+      const dialog = await screen.findByRole("alertdialog");
+      expect(
+        within(dialog).getByText("Rời khỏi trang hiện tại?"),
+      ).toBeInTheDocument();
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/zones?camera=cam-1",
+      );
+
+      await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/zones?camera=cam-1",
+      );
+
+      window.history.replaceState(null, "", "/");
+      fireEvent(window, new PopStateEvent("popstate"));
+      const dialog2 = await screen.findByRole("alertdialog");
+      await user.click(
+        within(dialog2).getByRole("button", { name: "Rời trang" }),
+      );
+
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/");
+        expect(window.location.search).toBe("");
+      });
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+});
+
+describe("ErrorBoundary", () => {
+  it("catches render errors and recovers on retry", async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    let shouldThrow = true;
+
+    function FlakyChild() {
+      if (shouldThrow) {
+        throw new Error("Boom render error");
+      }
+      return <p>Khôi phục thành công</p>;
+    }
+
+    try {
+      render(
+        <ErrorBoundary resetKey="k1">
+          <FlakyChild />
+        </ErrorBoundary>,
+      );
+
+      expect(screen.getByText("Đã xảy ra lỗi hiển thị")).toBeInTheDocument();
+      expect(screen.getByText("Boom render error")).toBeInTheDocument();
+
+      shouldThrow = false;
+      await user.click(screen.getByRole("button", { name: "Thử tải lại" }));
+
+      expect(screen.getByText("Khôi phục thành công")).toBeInTheDocument();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

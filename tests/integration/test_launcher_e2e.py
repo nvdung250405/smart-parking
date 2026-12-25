@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -153,7 +155,9 @@ def test_load_launcher_env_precedence_missing_files_and_immutability(tmp_path: P
 def test_resolve_host_port_and_repo_path(tmp_path: Path) -> None:
     assert resolve_host_and_local_host({}) == ("127.0.0.1", "127.0.0.1")
     assert resolve_host_and_local_host({"APP_HOST": "0.0.0.0"}) == ("0.0.0.0", "127.0.0.1")
-    assert resolve_host_and_local_host({"APP_HOST": "::"}) == ("::", "127.0.0.1")
+    assert resolve_host_and_local_host({"APP_HOST": "*"}) == ("0.0.0.0", "127.0.0.1")
+    assert resolve_host_and_local_host({"APP_HOST": "::"}) == ("::", "[::1]")
+    assert resolve_host_and_local_host({"APP_HOST": "[::]"}) == ("::", "[::1]")
     assert resolve_host_and_local_host({"APP_HOST": "::1"}) == ("::1", "[::1]")
     assert resolve_host_and_local_host({"APP_HOST": "192.168.0.107"}) == (
         "192.168.0.107",
@@ -170,9 +174,10 @@ def test_resolve_host_port_and_repo_path(tmp_path: Path) -> None:
 
     default_path = REPO_ROOT / "data" / "parking.db"
     assert resolve_repo_path("", default_path) == default_path
-    assert resolve_repo_path("data/custom.db", default_path) == (
-        REPO_ROOT / "data" / "custom.db"
-    ).resolve()
+    assert (
+        resolve_repo_path("data/custom.db", default_path)
+        == (REPO_ROOT / "data" / "custom.db").resolve()
+    )
     abs_target = (tmp_path / "abs.db").resolve()
     assert resolve_repo_path(str(abs_target), default_path) == abs_target
 
@@ -187,7 +192,7 @@ def test_wait_for_ready_succeeds_with_db_ready_response() -> None:
     mock_resp.__enter__.return_value = mock_resp
     mock_resp.__exit__.return_value = False
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    with patch("urllib.request.OpenerDirector.open", return_value=mock_resp):
         assert wait_for_ready("http://127.0.0.1:8000", proc, timeout_sec=1.0) is True
 
 
@@ -195,7 +200,7 @@ def test_wait_for_ready_returns_false_immediately_when_backend_exits() -> None:
     proc = MagicMock()
     proc.poll.return_value = 1
 
-    with patch("urllib.request.urlopen") as mock_open:
+    with patch("urllib.request.OpenerDirector.open") as mock_open:
         assert wait_for_ready("http://127.0.0.1:8000", proc, timeout_sec=5.0) is False
         mock_open.assert_not_called()
 
@@ -211,7 +216,7 @@ def test_stop_backend_process_requests_shutdown_and_escalates_on_timeout() -> No
 
     seen_headers: dict[str, str] = {}
 
-    def fake_urlopen(req: urllib.request.Request, timeout: float = 3.0) -> MagicMock:
+    def fake_open(_self: Any, req: urllib.request.Request, timeout: float = 8.0) -> MagicMock:
         seen_headers.update({k.lower(): v for k, v in req.header_items()})
         resp = MagicMock()
         resp.status = 202
@@ -219,7 +224,7 @@ def test_stop_backend_process_requests_shutdown_and_escalates_on_timeout() -> No
         resp.__exit__.return_value = False
         return resp
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("urllib.request.OpenerDirector.open", new=fake_open):
         stop_backend_process(
             proc,
             "http://127.0.0.1:8000",
@@ -230,6 +235,77 @@ def test_stop_backend_process_requests_shutdown_and_escalates_on_timeout() -> No
     assert seen_headers["x-shutdown-token"] == "shut-tok-123"
     proc.terminate.assert_called_once()
     proc.kill.assert_called_once()
+
+
+def test_parse_env_file_blocks_lowercase_tokens_and_handles_escaped_backslashes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    env_file = tmp_path / "win.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                r'APP_DATA_DIR="C:\\data\\"',
+                r'APP_TRAILING="abc\\\\"',
+                r'APP_QUOTED="say \"hi\""',
+                "app_launch_token=lower-launch-secret",
+                "app_shutdown_token=lower-shutdown-secret",
+                "app_worker_token=lower-worker-secret",
+                "app_host=0.0.0.0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_env_file(env_file)
+    captured = capsys.readouterr()
+
+    assert parsed["APP_DATA_DIR"] == "C:\\data\\"
+    assert parsed["APP_TRAILING"] == "abc\\\\"
+    assert parsed["APP_QUOTED"] == 'say "hi"'
+    assert "app_launch_token" not in parsed
+    assert "app_shutdown_token" not in parsed
+    assert "app_worker_token" not in parsed
+    assert "lower-launch-secret" not in captured.err
+    assert "lower-shutdown-secret" not in captured.err
+    assert "lower-worker-secret" not in captured.err
+
+    merged = load_launcher_env(
+        base_env={
+            "APP_HOST": "127.0.0.1",
+            "app_worker_token": "env-worker-secret",
+            "app_launch_token": "env-launch-secret",
+        },
+        default_env_path=env_file,
+    )
+    assert merged["APP_HOST"] == "127.0.0.1"
+    assert "app_host" not in merged
+    assert all(k.upper() not in FORBIDDEN_DOTENV_KEYS for k in merged)
+
+
+def test_launcher_loopback_requests_bypass_proxy_and_use_8s_shutdown_timeout() -> None:
+    sig = inspect.signature(request_backend_shutdown)
+    assert sig.parameters["timeout_sec"].default == 8.0
+
+    built_handlers: list[Any] = []
+    real_build_opener = urllib.request.build_opener
+
+    def _spy_build_opener(*handlers: Any) -> urllib.request.OpenerDirector:
+        built_handlers.extend(handlers)
+        opener = real_build_opener(*handlers)
+        mock_resp = MagicMock()
+        mock_resp.status = 202
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+        opener.open = MagicMock(return_value=mock_resp)  # type: ignore[method-assign]
+        return opener
+
+    with patch("urllib.request.build_opener", side_effect=_spy_build_opener):
+        assert request_backend_shutdown("http://127.0.0.1:8000", "tok-1") is True
+
+    proxy_handlers = [h for h in built_handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert len(proxy_handlers) == 1
+    assert proxy_handlers[0].proxies == {}
 
 
 def test_backend_subprocess_e2e_ready_and_clean_shutdown(tmp_path: Path) -> None:

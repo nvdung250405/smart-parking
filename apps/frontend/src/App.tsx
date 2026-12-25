@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
-import { AppShell, type AppRoute } from "./components/AppShell";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AppShell,
+  type AppNavigateTarget,
+  type AppRoute,
+} from "./components/AppShell";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LiveMonitorPage } from "./features/live-monitor/LiveMonitorPage";
 import { SystemHealthPage } from "./features/system-health/SystemHealthPage";
 import { ViolationsPage } from "./features/violations/ViolationsPage";
 import { ZoneEditorPage } from "./features/zone-editor/ZoneEditorPage";
+
+interface AppLocation {
+  route: AppRoute;
+  search: string;
+}
 
 const ROUTE_TITLES: Record<AppRoute, string> = {
   "/": "Giám sát trực tiếp — Smart Parking",
@@ -25,18 +36,59 @@ function normalizeRoute(pathname: string): AppRoute {
   }
 }
 
+function parseLocation(pathname: string, search: string): AppLocation {
+  return {
+    route: normalizeRoute(pathname),
+    search: search.startsWith("?") ? search : search ? `?${search}` : "",
+  };
+}
+
+function parseNavigateTarget(target: AppNavigateTarget): AppLocation {
+  const queryIndex = target.indexOf("?");
+  if (queryIndex === -1) {
+    return { route: normalizeRoute(target), search: "" };
+  }
+  return parseLocation(target.slice(0, queryIndex), target.slice(queryIndex));
+}
+
+function formatLocation(loc: AppLocation): string {
+  return `${loc.route}${loc.search}`;
+}
+
 export function App() {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    normalizeRoute(window.location.pathname),
+  const [location, setLocation] = useState<AppLocation>(() =>
+    parseLocation(window.location.pathname, window.location.search),
   );
+  const [isRouteDirty, setIsRouteDirty] = useState(false);
+  const [pendingLocation, setPendingLocation] = useState<AppLocation | null>(
+    null,
+  );
+  const locationRef = useRef<AppLocation>(location);
+  locationRef.current = location;
+  const isRouteDirtyRef = useRef<boolean>(isRouteDirty);
+  isRouteDirtyRef.current = isRouteDirty;
 
   useEffect(() => {
-    document.title = ROUTE_TITLES[route];
-  }, [route]);
+    document.title = ROUTE_TITLES[location.route];
+  }, [location.route]);
 
   useEffect(() => {
     const handlePopState = (): void => {
-      setRoute(normalizeRoute(window.location.pathname));
+      const targetLoc = parseLocation(
+        window.location.pathname,
+        window.location.search,
+      );
+      if (formatLocation(targetLoc) === formatLocation(locationRef.current)) {
+        return;
+      }
+      if (isRouteDirtyRef.current) {
+        window.history.pushState(null, "", formatLocation(locationRef.current));
+        setPendingLocation(targetLoc);
+        return;
+      }
+      setIsRouteDirty(false);
+      setPendingLocation(null);
+      setLocation(targetLoc);
     };
     window.addEventListener("popstate", handlePopState);
     return () => {
@@ -44,32 +96,131 @@ export function App() {
     };
   }, []);
 
-  const handleNavigate = useCallback((nextRoute: AppRoute) => {
-    if (window.location.pathname !== nextRoute) {
-      window.history.pushState(null, "", nextRoute);
+  useEffect(() => {
+    if (!isRouteDirty) {
+      return;
     }
-    setRoute(nextRoute);
+    const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isRouteDirty]);
+
+  const performNavigate = useCallback((nextLoc: AppLocation) => {
+    setIsRouteDirty(false);
+    setPendingLocation(null);
+    const nextHref = formatLocation(nextLoc);
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (currentHref !== nextHref) {
+      window.history.pushState(null, "", nextHref);
+    }
+    setLocation(nextLoc);
+  }, []);
+
+  const handleNavigate = useCallback(
+    (target: AppNavigateTarget) => {
+      const nextLoc = parseNavigateTarget(target);
+      if (formatLocation(nextLoc) === formatLocation(location)) {
+        return;
+      }
+      if (isRouteDirty) {
+        setPendingLocation(nextLoc);
+        return;
+      }
+      performNavigate(nextLoc);
+    },
+    [location, isRouteDirty, performNavigate],
+  );
+
+  const zoneCameraParam = useMemo(() => {
+    if (location.route !== "/zones" || !location.search) {
+      return null;
+    }
+    const params = new URLSearchParams(location.search);
+    const cam = params.get("camera")?.trim();
+    return cam || null;
+  }, [location.route, location.search]);
+
+  const handleZoneCameraChange = useCallback((cameraId: string | null) => {
+    setLocation((prev) => {
+      if (prev.route !== "/zones") {
+        return prev;
+      }
+      const nextSearch = cameraId
+        ? `?camera=${encodeURIComponent(cameraId)}`
+        : "";
+      if (prev.search === nextSearch) {
+        return prev;
+      }
+      const nextLoc: AppLocation = { route: "/zones", search: nextSearch };
+      window.history.replaceState(null, "", formatLocation(nextLoc));
+      return nextLoc;
+    });
   }, []);
 
   let content = <LiveMonitorPage onNavigate={handleNavigate} />;
-  switch (route) {
+  switch (location.route) {
     case "/":
       content = <LiveMonitorPage onNavigate={handleNavigate} />;
       break;
     case "/zones":
-      content = <ZoneEditorPage onNavigate={handleNavigate} />;
+      content = (
+        <ZoneEditorPage
+          initialCameraId={zoneCameraParam}
+          onCameraChange={handleZoneCameraChange}
+          onNavigate={handleNavigate}
+          onDirtyChange={setIsRouteDirty}
+        />
+      );
       break;
     case "/violations":
       content = <ViolationsPage />;
       break;
     case "/health":
-      content = <SystemHealthPage onNavigate={handleNavigate} />;
+      content = (
+        <SystemHealthPage
+          onNavigate={handleNavigate}
+          onDirtyChange={setIsRouteDirty}
+        />
+      );
       break;
   }
 
   return (
-    <AppShell currentRoute={route} onNavigate={handleNavigate}>
-      {content}
+    <AppShell currentRoute={location.route} onNavigate={handleNavigate}>
+      <ErrorBoundary
+        resetKey={location.route}
+        onNavigateHome={
+          location.route !== "/"
+            ? () => {
+                performNavigate({ route: "/", search: "" });
+              }
+            : undefined
+        }
+      >
+        {content}
+      </ErrorBoundary>
+
+      <ConfirmDialog
+        open={pendingLocation !== null}
+        title="Rời khỏi trang hiện tại?"
+        message="Bạn có thay đổi chưa được lưu. Nếu rời khỏi trang, các thay đổi này sẽ bị hủy bỏ."
+        confirmLabel="Rời trang"
+        cancelLabel="Ở lại"
+        danger
+        onCancel={() => {
+          setPendingLocation(null);
+        }}
+        onConfirm={() => {
+          if (pendingLocation !== null) {
+            performNavigate(pendingLocation);
+          }
+        }}
+      />
     </AppShell>
   );
 }

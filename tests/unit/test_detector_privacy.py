@@ -13,6 +13,7 @@ import pytest
 from apps.cv_worker.detector import (
     FrameDetections,
     NullDetector,
+    OnnxYoloDetector,
     _infer_static_square_input_size,
     decode_yolo_output,
     letterbox_bgr,
@@ -487,3 +488,72 @@ def test_annotate_violation_regions_anchors_badge_near_top_vertices_on_slanted_p
     assert not bool(
         np.any(np.all(np.abs(near_bbox_center.astype(np.int16) - dark_bgr) <= 5, axis=2))
     )
+
+
+def test_letterbox_bgr_handles_grayscale_and_bgra_and_rejects_invalid_shapes() -> None:
+    gray = np.full((240, 320), 200, dtype=np.uint8)
+    blob_gray, scale_gray, (pad_x_g, pad_y_g) = letterbox_bgr(gray, input_size=640)
+    assert blob_gray.shape == (1, 3, 640, 640)
+    assert blob_gray.dtype == np.float32
+    assert scale_gray == pytest.approx(2.0)
+    assert (pad_x_g, pad_y_g) == pytest.approx((0.0, 80.0))
+    assert float(blob_gray[0, 0, 320, 320]) == pytest.approx(200.0 / 255.0, abs=1e-3)
+
+    bgra = np.full((360, 640, 4), 180, dtype=np.uint8)
+    bgra[:, :, 3] = 255
+    blob_bgra, scale_bgra, (pad_x_b, pad_y_b) = letterbox_bgr(bgra, input_size=640)
+    assert blob_bgra.shape == (1, 3, 640, 640)
+    assert blob_bgra.dtype == np.float32
+    assert scale_bgra == pytest.approx(1.0)
+    assert (pad_x_b, pad_y_b) == pytest.approx((0.0, 140.0))
+
+    for bad_frame in (
+        np.empty((0, 0), dtype=np.uint8),
+        np.empty((0, 10, 3), dtype=np.uint8),
+        np.zeros((10, 10, 2), dtype=np.uint8),
+        np.zeros((1, 10, 10, 3), dtype=np.uint8),
+    ):
+        with pytest.raises(ValueError):
+            letterbox_bgr(bad_frame, input_size=640)
+
+
+def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pytest.TempPathFactory,
+) -> None:
+    seen_dtypes: list[np.dtype[np.generic]] = []
+
+    class _FakeInputMeta:
+        name = "images"
+        shape = [1, 3, 640, 640]
+        type = "tensor(float16)"
+
+    class _FakeSession:
+        def __init__(self, _model_path: str, providers: list[str]) -> None:
+            self._providers = providers
+
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+        def get_inputs(self) -> list[_FakeInputMeta]:
+            return [_FakeInputMeta()]
+
+        def run(self, _outputs: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            blob = feed["images"]
+            seen_dtypes.append(blob.dtype)
+            return [np.zeros((1, 84, 5), dtype=np.float16)]
+
+    monkeypatch.setattr("apps.cv_worker.detector.ort.InferenceSession", _FakeSession)
+    monkeypatch.setattr(
+        "apps.cv_worker.detector.select_execution_providers",
+        lambda: (["CPUExecutionProvider"], "CPU"),
+    )
+
+    detector = OnnxYoloDetector(model_path=tmp_path / "fp16.onnx")  # type: ignore[operator]
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    result = detector.detect(frame)
+
+    assert seen_dtypes == [np.dtype(np.float16)]
+    assert result.vehicles == ()
+    assert result.persons == ()
+    detector.close()

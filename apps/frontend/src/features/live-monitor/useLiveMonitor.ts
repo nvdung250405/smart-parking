@@ -23,6 +23,8 @@ import {
   type ZoneResponse,
 } from "../../api/types";
 
+import { isAbortError } from "../../lib/errors";
+
 export interface LiveMonitorState {
   loading: boolean;
   error: string | null;
@@ -39,10 +41,6 @@ export interface LiveMonitorState {
   applyViolationUpdate: (updated: ViolationResponse) => void;
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
 function patchCameraLastFrameAt(
   cameras: CameraResponse[],
   cameraId: string | null,
@@ -56,7 +54,7 @@ function patchCameraLastFrameAt(
     if (cam.camera_id !== cameraId) {
       return cam;
     }
-    if (cam.last_frame_at === timestamp) {
+    if (cam.last_frame_at !== null && timestamp <= cam.last_frame_at) {
       return cam;
     }
     changed = true;
@@ -168,6 +166,8 @@ export function useLiveMonitor(): LiveMonitorState {
   const camerasRef = useRef<CameraResponse[]>([]);
   const slotsRef = useRef<SlotStatusDetail[]>([]);
   const summaryRef = useRef<LotOccupancySummary | null>(null);
+  const snapshotAbortRef = useRef<AbortController | null>(null);
+  const prevSseStateRef = useRef<SseConnectionState>("connecting");
 
   useEffect(() => {
     camerasRef.current = cameras;
@@ -181,29 +181,32 @@ export function useLiveMonitor(): LiveMonitorState {
     summaryRef.current = summary;
   }, [summary]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setActionError(null);
+  const fetchSnapshotData = useCallback(
+    async (signal: AbortSignal, silent: boolean): Promise<void> => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+        setActionError(null);
+      }
 
-    Promise.all([
-      getLotSummary(DEFAULT_LOT_ID, controller.signal),
-      listLotSlots(DEFAULT_LOT_ID, {}, controller.signal),
-      listCameras({ lotId: DEFAULT_LOT_ID }, controller.signal),
-      listViolations({ status: "OPEN", limit: 50 }, controller.signal),
-    ])
-      .then(async ([summaryRes, slotsRes, camerasRes, violationsRes]) => {
-        if (controller.signal.aborted) {
+      try {
+        const [summaryRes, slotsRes, camerasRes, violationsRes] =
+          await Promise.all([
+            getLotSummary(DEFAULT_LOT_ID, signal),
+            listLotSlots(DEFAULT_LOT_ID, {}, signal),
+            listCameras({ lotId: DEFAULT_LOT_ID }, signal),
+            listViolations({ status: "OPEN", limit: 50 }, signal),
+          ]);
+        if (signal.aborted) {
           return;
         }
         const nextCameras = camerasRes.items;
         const zoneResults = await Promise.allSettled(
           nextCameras.map((cam) =>
-            listCameraZones(cam.camera_id, "NO_PARKING", controller.signal),
+            listCameraZones(cam.camera_id, "NO_PARKING", signal),
           ),
         );
-        if (controller.signal.aborted) {
+        if (signal.aborted) {
           return;
         }
         const nextNoParkingZones: ZoneResponse[] = [];
@@ -237,24 +240,41 @@ export function useLiveMonitor(): LiveMonitorState {
         setNoParkingZones(nextNoParkingZones);
         setSummary(summaryRes);
         setOpenViolations(violationsRes.items);
+        setError(null);
         setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
+      } catch (err: unknown) {
+        if (signal.aborted || isAbortError(err)) {
           return;
         }
-        setError(
-          isApiError(err)
-            ? err.message
-            : "Không thể tải dữ liệu giám sát. Vui lòng thử lại.",
-        );
-        setLoading(false);
-      });
+        if (!silent) {
+          setError(
+            isApiError(err)
+              ? err.message
+              : "Không thể tải dữ liệu giám sát. Vui lòng thử lại.",
+          );
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
+  const runSnapshotFetch = useCallback(
+    (silent: boolean) => {
+      snapshotAbortRef.current?.abort();
+      const controller = new AbortController();
+      snapshotAbortRef.current = controller;
+      void fetchSnapshotData(controller.signal, silent);
+    },
+    [fetchSnapshotData],
+  );
+
+  useEffect(() => {
+    runSnapshotFetch(false);
     return () => {
-      controller.abort();
+      snapshotAbortRef.current?.abort();
     };
-  }, [reloadToken]);
+  }, [reloadToken, runSnapshotFetch]);
 
   const applySseBatch = useCallback((events: readonly QueuedSseEvent[]) => {
     let nextCameras = camerasRef.current;
@@ -384,16 +404,18 @@ export function useLiveMonitor(): LiveMonitorState {
           break;
         }
         case "violation_ended": {
-          const { camera_id, ended_at } = item.data;
+          const { camera_id, ended_at, termination_reason } = item.data;
           latestTimestamp = ended_at;
-          const patched = patchCameraLastFrameAt(
-            nextCameras,
-            camera_id,
-            ended_at,
-          );
-          if (patched.changed) {
-            nextCameras = patched.cameras;
-            camerasChanged = true;
+          if (termination_reason !== "CAMERA_OFFLINE") {
+            const patched = patchCameraLastFrameAt(
+              nextCameras,
+              camera_id,
+              ended_at,
+            );
+            if (patched.changed) {
+              nextCameras = patched.cameras;
+              camerasChanged = true;
+            }
           }
           if (violationMutations === null) {
             violationMutations = [];
@@ -471,47 +493,70 @@ export function useLiveMonitor(): LiveMonitorState {
     }
   }, []);
 
+  const handleSseConnectionStateChange = useCallback(
+    (nextState: SseConnectionState) => {
+      const previous = prevSseStateRef.current;
+      prevSseStateRef.current = nextState;
+      setSseState(nextState);
+
+      if (previous === "reconnecting" && nextState === "connected") {
+        runSnapshotFetch(true);
+      }
+    },
+    [runSnapshotFetch],
+  );
+
   useEffect(() => {
     const unsubscribe = subscribeMonitoringEvents({
       lotId: DEFAULT_LOT_ID,
       onBatch: applySseBatch,
-      onConnectionStateChange: setSseState,
+      onConnectionStateChange: handleSseConnectionStateChange,
     });
     return () => {
       unsubscribe();
     };
-  }, [applySseBatch]);
+  }, [applySseBatch, handleSseConnectionStateChange]);
 
   const retry = useCallback(() => {
     setReloadToken((prev) => prev + 1);
   }, []);
 
-  const acknowledgeViolation = useCallback(async (violationId: string) => {
-    setActionError(null);
-    setAcknowledgingIds((prev) => {
-      const next = new Set(prev);
-      next.add(violationId);
-      return next;
-    });
-    try {
-      await updateViolationStatus(violationId, { status: "ACKNOWLEDGED" });
-      setOpenViolations((prev) =>
-        prev.filter((v) => v.violation_id !== violationId),
-      );
-    } catch (err: unknown) {
-      setActionError(
-        isApiError(err)
-          ? err.message
-          : "Không thể xác nhận cảnh báo vi phạm. Vui lòng thử lại.",
-      );
-    } finally {
+  const acknowledgeViolation = useCallback(
+    async (violationId: string) => {
+      setActionError(null);
       setAcknowledgingIds((prev) => {
         const next = new Set(prev);
-        next.delete(violationId);
+        next.add(violationId);
         return next;
       });
-    }
-  }, []);
+      try {
+        await updateViolationStatus(violationId, { status: "ACKNOWLEDGED" });
+        setOpenViolations((prev) =>
+          prev.filter((v) => v.violation_id !== violationId),
+        );
+      } catch (err: unknown) {
+        if (isApiError(err) && err.status === 409) {
+          setOpenViolations((prev) =>
+            prev.filter((v) => v.violation_id !== violationId),
+          );
+          runSnapshotFetch(true);
+        } else {
+          setActionError(
+            isApiError(err)
+              ? err.message
+              : "Không thể xác nhận cảnh báo vi phạm. Vui lòng thử lại.",
+          );
+        }
+      } finally {
+        setAcknowledgingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(violationId);
+          return next;
+        });
+      }
+    },
+    [runSnapshotFetch],
+  );
 
   const applyViolationUpdate = useCallback((updated: ViolationResponse) => {
     setOpenViolations((prev) => {

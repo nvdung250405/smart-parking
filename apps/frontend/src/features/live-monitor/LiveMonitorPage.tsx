@@ -1,3 +1,14 @@
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  CircleDot,
+  HelpCircle,
+  LayoutGrid,
+  Loader2,
+  RefreshCw,
+  Wifi,
+} from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { SseConnectionState } from "../../api/sse";
 import type {
@@ -5,10 +16,10 @@ import type {
   ViolationResponse,
   ZoneResponse,
 } from "../../api/types";
-import type { AppRoute } from "../../components/AppShell";
+import type { AppNavigateTarget } from "../../components/AppShell";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
-import { formatDuration } from "../../lib/geometry";
+import { formatDuration } from "../../lib/format";
 import { ViolationDetailModal } from "../violations/ViolationDetailModal";
 import { CameraFeedCard } from "./CameraFeedCard";
 import { useLiveMonitor } from "./useLiveMonitor";
@@ -18,20 +29,32 @@ const EMPTY_SLOTS: readonly SlotStatusDetail[] = [];
 const EMPTY_ZONES: readonly ZoneResponse[] = [];
 
 export interface LiveMonitorPageProps {
-  onNavigate: (route: AppRoute) => void;
+  onNavigate: (target: AppNavigateTarget) => void;
 }
 
 function SseStatusBadge({ state }: { state: SseConnectionState }) {
   switch (state) {
     case "connected":
-      return <StatusBadge tone="empty" symbol="●" label="Trực tuyến" />;
+      return (
+        <StatusBadge
+          tone="empty"
+          icon={<Wifi size={14} aria-hidden="true" />}
+          label="Trực tuyến"
+        />
+      );
     case "connecting":
-      return <StatusBadge tone="info" symbol="…" label="Đang kết nối" />;
+      return (
+        <StatusBadge
+          tone="info"
+          icon={<Loader2 size={14} className="icon-spin" aria-hidden="true" />}
+          label="Đang kết nối"
+        />
+      );
     case "reconnecting":
       return (
         <StatusBadge
           tone="violation"
-          symbol="!"
+          icon={<AlertTriangle size={14} aria-hidden="true" />}
           label="Mất kết nối — đang thử lại"
         />
       );
@@ -98,6 +121,13 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
     [applyViolationUpdate],
   );
 
+  const handleEditCameraZones = useCallback(
+    (cameraId: string) => {
+      onNavigate(`/zones?camera=${encodeURIComponent(cameraId)}`);
+    },
+    [onNavigate],
+  );
+
   const activeSelectedViolation = selectedViolation
     ? (openViolations.find(
         (v) => v.violation_id === selectedViolation.violation_id,
@@ -127,7 +157,8 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
             onClick={retry}
             disabled={loading}
           >
-            Làm mới
+            <RefreshCw size={15} aria-hidden="true" />
+            <span>Làm mới</span>
           </button>
         </div>
       </header>
@@ -140,10 +171,7 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
             <div className="skeleton-block live-monitor__skeleton-kpi" />
             <div className="skeleton-block live-monitor__skeleton-kpi" />
           </div>
-          <div
-            className="live-monitor__content"
-            style={{ marginTop: "var(--space-5)" }}
-          >
+          <div className="live-monitor__content live-monitor__skeleton-body">
             <div className="skeleton-block live-monitor__skeleton-feed" />
             <div className="skeleton-block live-monitor__skeleton-alerts" />
           </div>
@@ -181,8 +209,11 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
           <section className="kpi-grid" aria-label="Thống kê trạng thái bãi đỗ">
             <article className="kpi-card kpi-card--total" data-testid="kpi-total">
               <div className="kpi-card__label">
-                <span>Tổng ô</span>
-                <StatusBadge tone="info" symbol="▣" label="Tổng" />
+                <StatusBadge
+                  tone="info"
+                  icon={<LayoutGrid size={14} aria-hidden="true" />}
+                  label="Tổng ô"
+                />
               </div>
               <div className="kpi-card__value kpi-card__value--total">
                 {totalSlots}
@@ -191,8 +222,11 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
 
             <article className="kpi-card kpi-card--empty" data-testid="kpi-empty">
               <div className="kpi-card__label">
-                <span>Chỗ trống</span>
-                <StatusBadge tone="empty" symbol="✓" label="Trống" />
+                <StatusBadge
+                  tone="empty"
+                  icon={<Check size={14} aria-hidden="true" />}
+                  label="Trống"
+                />
               </div>
               <div className="kpi-card__value kpi-card__value--empty">
                 {emptySlots}
@@ -204,8 +238,11 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
               data-testid="kpi-occupied"
             >
               <div className="kpi-card__label">
-                <span>Đã đỗ</span>
-                <StatusBadge tone="occupied" symbol="●" label="Đã đỗ" />
+                <StatusBadge
+                  tone="occupied"
+                  icon={<CircleDot size={14} aria-hidden="true" />}
+                  label="Đã đỗ"
+                />
               </div>
               <div className="kpi-card__value kpi-card__value--occupied">
                 {occupiedSlots}
@@ -217,8 +254,11 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
               data-testid="kpi-unknown"
             >
               <div className="kpi-card__label">
-                <span>Không xác định</span>
-                <StatusBadge tone="unknown" symbol="?" label="Không xác định" />
+                <StatusBadge
+                  tone="unknown"
+                  icon={<HelpCircle size={14} aria-hidden="true" />}
+                  label="Không xác định"
+                />
               </div>
               <div className="kpi-card__value kpi-card__value--unknown">
                 {unknownSlots}
@@ -245,7 +285,9 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
             />
           ) : null}
 
-          <div className="live-monitor__content">
+          <div
+            className={`live-monitor__content${openViolations.length > 0 ? " live-monitor__content--has-alerts" : ""}`}
+          >
             <section
               className="live-monitor__cameras"
               aria-label="Danh sách camera giám sát"
@@ -258,6 +300,7 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                   noParkingZones={
                     noParkingZonesByCamera.get(camera.camera_id) ?? EMPTY_ZONES
                   }
+                  onEditZones={handleEditCameraZones}
                 />
               ))}
             </section>
@@ -284,13 +327,15 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
 
               {actionError ? (
                 <div className="alert-banner alert-banner--error" role="alert">
-                  ! {actionError}
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>{actionError}</span>
                 </div>
               ) : null}
 
               {openViolations.length === 0 ? (
                 <p className="live-alerts__empty">
-                  ✓ Hiện không có cảnh báo vi phạm nào chưa xác nhận.
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  <span>Hiện không có cảnh báo vi phạm nào chưa xác nhận.</span>
                 </p>
               ) : (
                 <ul className="live-alerts__list">
@@ -305,7 +350,8 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                         <div className="live-alert-item__top">
                           <div>
                             <p className="live-alert-item__zone">
-                              ! {violation.zone_label_snapshot}
+                              <AlertTriangle size={14} aria-hidden="true" />
+                              <span>{violation.zone_label_snapshot}</span>
                             </p>
                             <p className="live-alert-item__camera">
                               {violation.camera_name_snapshot}
@@ -313,15 +359,22 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                           </div>
                           <StatusBadge
                             tone="violation"
-                            symbol="!"
+                            icon={<AlertTriangle size={14} aria-hidden="true" />}
                             label={
-                              violation.ended_at ? "Đã rời vùng" : "Đang vi phạm"
+                              violation.termination_reason === "CAMERA_OFFLINE"
+                                ? "Mất tín hiệu"
+                                : violation.ended_at
+                                  ? "Đã rời vùng"
+                                  : "Đang vi phạm"
                             }
                           />
                         </div>
                         <div className="live-alert-item__meta">
                           <span>
-                            Thời lượng: <strong>{formatDuration(violation.duration_sec)}</strong>
+                            Thời lượng:{" "}
+                            <strong>
+                              {formatDuration(violation.duration_sec)}
+                            </strong>
                           </span>
                           {violation.termination_reason ? (
                             <span className="field-hint">

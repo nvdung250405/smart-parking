@@ -1,3 +1,4 @@
+import { AlertCircle } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   getSystemSettings,
@@ -12,10 +13,12 @@ import type {
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
-import { formatLocalTime } from "../../lib/geometry";
+import { isAbortError } from "../../lib/errors";
+import { formatLocalTime } from "../../lib/format";
 
 export interface SettingsFormProps {
-  onSaved?: (settings: SystemSettingsResponse) => void;
+  onSaved?: ((settings: SystemSettingsResponse) => void) | undefined;
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 interface SettingsDraft {
@@ -177,11 +180,7 @@ function isDraftDirty(
   );
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-export function SettingsForm({ onSaved }: SettingsFormProps) {
+export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
   const [savedSettings, setSavedSettings] =
     useState<SystemSettingsResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
@@ -292,6 +291,22 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
     }
   };
 
+  const updateDraftField = <K extends keyof SettingsDraft>(
+    field: K,
+    value: SettingsDraft[K],
+  ): void => {
+    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setSuccessMessage(null);
+    setFieldErrors((prev) => {
+      if (!prev[field]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const handleReset = (): void => {
     if (!savedSettings) {
       return;
@@ -303,6 +318,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
   };
 
   const isDirty = isDraftDirty(draft, savedSettings);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   return (
     <section className="card" aria-label="Cấu hình hệ thống">
@@ -351,9 +376,8 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
         >
           {formError ? (
             <div
-              className="alert-banner alert-banner--error"
+              className="alert-banner alert-banner--error alert-banner--spaced-bottom"
               role="alert"
-              style={{ marginBottom: "var(--space-4)" }}
             >
               {formError}
             </div>
@@ -361,9 +385,8 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
 
           {successMessage ? (
             <div
-              className="alert-banner alert-banner--success"
+              className="alert-banner alert-banner--success alert-banner--spaced-bottom"
               role="status"
-              style={{ marginBottom: "var(--space-4)" }}
             >
               {successMessage}
             </div>
@@ -388,9 +411,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                     : "setting-ttl-days-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev ? { ...prev, ttl_days: event.target.value } : prev,
-                  );
+                  updateDraftField("ttl_days", event.target.value);
                 }}
               />
               <span id="setting-ttl-days-hint" className="field-hint">
@@ -420,11 +441,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                     : "setting-snapshot-quota-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, snapshot_quota_mb: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("snapshot_quota_mb", event.target.value);
                 }}
               />
               <span id="setting-snapshot-quota-hint" className="field-hint">
@@ -453,18 +470,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.debounce_occupied_sec)}
                 aria-describedby={
                   fieldErrors.debounce_occupied_sec
-                    ? "setting-debounce-occupied-error"
-                    : undefined
+                    ? "setting-debounce-occupied-error setting-debounce-occupied-hint"
+                    : "setting-debounce-occupied-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, debounce_occupied_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("debounce_occupied_sec", event.target.value);
                 }}
               />
-              <span className="field-hint">Tối thiểu 1 giây.</span>
+              <span id="setting-debounce-occupied-hint" className="field-hint">
+                Tối thiểu 1 giây.
+              </span>
               <FieldError
                 id="setting-debounce-occupied-error"
                 message={fieldErrors.debounce_occupied_sec}
@@ -485,18 +500,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.debounce_empty_sec)}
                 aria-describedby={
                   fieldErrors.debounce_empty_sec
-                    ? "setting-debounce-empty-error"
-                    : undefined
+                    ? "setting-debounce-empty-error setting-debounce-empty-hint"
+                    : "setting-debounce-empty-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, debounce_empty_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("debounce_empty_sec", event.target.value);
                 }}
               />
-              <span className="field-hint">Tối thiểu 1 giây.</span>
+              <span id="setting-debounce-empty-hint" className="field-hint">
+                Tối thiểu 1 giây.
+              </span>
               <FieldError
                 id="setting-debounce-empty-error"
                 message={fieldErrors.debounce_empty_sec}
@@ -517,18 +530,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.grace_period_sec)}
                 aria-describedby={
                   fieldErrors.grace_period_sec
-                    ? "setting-grace-period-error"
-                    : undefined
+                    ? "setting-grace-period-error setting-grace-period-hint"
+                    : "setting-grace-period-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, grace_period_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("grace_period_sec", event.target.value);
                 }}
               />
-              <span className="field-hint">Lớn hơn hoặc bằng 0 giây.</span>
+              <span id="setting-grace-period-hint" className="field-hint">
+                Lớn hơn hoặc bằng 0 giây.
+              </span>
               <FieldError
                 id="setting-grace-period-error"
                 message={fieldErrors.grace_period_sec}
@@ -554,21 +565,22 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 )}
                 aria-describedby={
                   fieldErrors.default_violation_threshold_sec
-                    ? "setting-default-violation-threshold-error"
-                    : undefined
+                    ? "setting-default-violation-threshold-error setting-default-violation-threshold-hint"
+                    : "setting-default-violation-threshold-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          default_violation_threshold_sec: event.target.value,
-                        }
-                      : prev,
+                  updateDraftField(
+                    "default_violation_threshold_sec",
+                    event.target.value,
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 5 giây.</span>
+              <span
+                id="setting-default-violation-threshold-hint"
+                className="field-hint"
+              >
+                Tối thiểu 5 giây.
+              </span>
               <FieldError
                 id="setting-default-violation-threshold-error"
                 message={fieldErrors.default_violation_threshold_sec}
@@ -592,21 +604,22 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.camera_offline_timeout_sec)}
                 aria-describedby={
                   fieldErrors.camera_offline_timeout_sec
-                    ? "setting-camera-offline-timeout-error"
-                    : undefined
+                    ? "setting-camera-offline-timeout-error setting-camera-offline-timeout-hint"
+                    : "setting-camera-offline-timeout-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          camera_offline_timeout_sec: event.target.value,
-                        }
-                      : prev,
+                  updateDraftField(
+                    "camera_offline_timeout_sec",
+                    event.target.value,
                   );
                 }}
               />
-              <span className="field-hint">Tối thiểu 5 giây.</span>
+              <span
+                id="setting-camera-offline-timeout-hint"
+                className="field-hint"
+              >
+                Tối thiểu 5 giây.
+              </span>
               <FieldError
                 id="setting-camera-offline-timeout-error"
                 message={fieldErrors.camera_offline_timeout_sec}
@@ -627,18 +640,16 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                 aria-invalid={Boolean(fieldErrors.bottom_band_ratio)}
                 aria-describedby={
                   fieldErrors.bottom_band_ratio
-                    ? "setting-bottom-band-error"
-                    : undefined
+                    ? "setting-bottom-band-error setting-bottom-band-hint"
+                    : "setting-bottom-band-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, bottom_band_ratio: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("bottom_band_ratio", event.target.value);
                 }}
               />
-              <span className="field-hint">Giá trị trong khoảng (0, 1].</span>
+              <span id="setting-bottom-band-hint" className="field-hint">
+                Giá trị trong khoảng (0, 1].
+              </span>
               <FieldError
                 id="setting-bottom-band-error"
                 message={fieldErrors.bottom_band_ratio}
@@ -652,20 +663,22 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
                   name="lan_readonly_enabled"
                   type="checkbox"
                   checked={draft.lan_readonly_enabled}
+                  aria-invalid={Boolean(fieldErrors.lan_readonly_enabled)}
+                  aria-describedby={
+                    fieldErrors.lan_readonly_enabled
+                      ? "setting-lan-readonly-error setting-lan-readonly-hint"
+                      : "setting-lan-readonly-hint"
+                  }
                   onChange={(event) => {
-                    setDraft((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            lan_readonly_enabled: event.target.checked,
-                          }
-                        : prev,
+                    updateDraftField(
+                      "lan_readonly_enabled",
+                      event.target.checked,
                     );
                   }}
                 />
                 <span>Cho phép xem chỉ đọc qua mạng LAN</span>
               </label>
-              <span className="field-hint">
+              <span id="setting-lan-readonly-hint" className="field-hint">
                 Khi bật, các máy khác trong LAN chỉ có thể xem trạng thái ô đỗ.
               </span>
               <FieldError
@@ -685,7 +698,7 @@ export function SettingsForm({ onSaved }: SettingsFormProps) {
               {isDirty ? (
                 <StatusBadge
                   tone="violation"
-                  symbol="●"
+                  icon={<AlertCircle size={14} aria-hidden="true" />}
                   label="Có thay đổi chưa lưu"
                 />
               ) : null}

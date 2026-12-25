@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CameraListResponse,
+  CameraResponse,
   CameraStatusLogListResponse,
   SystemHealthResponse,
   SystemSettingsResponse,
@@ -105,7 +106,10 @@ function makeLogs(): CameraStatusLogListResponse {
 }
 
 function mockDefaultApi(
-  onRequest?: (method: string, url: string) => Response | undefined,
+  onRequest?: (
+    method: string,
+    url: string,
+  ) => Response | Promise<Response> | undefined,
 ): void {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -138,6 +142,7 @@ describe("SystemHealthPage", () => {
   });
 
   it("displays CPU-only note and snapshot storage usage", async () => {
+    const user = userEvent.setup();
     mockDefaultApi();
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
@@ -149,6 +154,8 @@ describe("SystemHealthPage", () => {
     expect(screen.getByText("PID 4321")).toBeInTheDocument();
     expect(screen.getByText("RSS: 312.5 MB")).toBeInTheDocument();
     expect(screen.getByText("v3")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Nhật ký sự kiện/ }));
 
     const logsSection = screen.getByRole("region", {
       name: "Nhật ký hệ thống và camera",
@@ -212,6 +219,8 @@ describe("SystemHealthPage", () => {
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
     const ttlInput = await screen.findByLabelText(
       /Thời gian lưu ảnh bằng chứng/,
     );
@@ -255,6 +264,8 @@ describe("SystemHealthPage", () => {
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
     const debounceInput = await screen.findByLabelText(
       /Debounce chuyển sang có xe/,
     );
@@ -270,6 +281,10 @@ describe("SystemHealthPage", () => {
       ),
     ).toBeInTheDocument();
     expect(debounceInput).toHaveAttribute("aria-invalid", "true");
+    expect(debounceInput).toHaveAttribute(
+      "aria-describedby",
+      "setting-debounce-occupied-error setting-debounce-occupied-hint",
+    );
     expect(patchCalls).toHaveLength(0);
   });
 
@@ -363,5 +378,273 @@ describe("SystemHealthPage", () => {
           .visibilityState;
       }
     }
+  });
+
+  it("links aria-describedby to hint elements for all numeric settings and locks Bật lại button while enabling", async () => {
+    const user = userEvent.setup();
+    let resolveEnable: (res: Response) => void = () => {};
+    let enablePatchCount = 0;
+
+    const firstCam = makeCameras().items[0];
+    if (!firstCam) {
+      throw new Error("Missing sample camera");
+    }
+    const disabledCam: CameraResponse = {
+      ...firstCam,
+      enabled: false,
+      connectivity: "OFFLINE",
+    };
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse({ items: [disabledCam] });
+      }
+      if (method === "PATCH" && url === "/api/v1/cameras/cam-1") {
+        enablePatchCount += 1;
+        return new Promise<Response>((resolve) => {
+          resolveEnable = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const enableBtn = await screen.findByRole("button", { name: "Bật lại" });
+    await user.click(enableBtn);
+
+    const busyBtn = await screen.findByRole("button", { name: "Đang bật…" });
+    expect(busyBtn).toBeDisabled();
+    expect(enablePatchCount).toBe(1);
+
+    resolveEnable(
+      jsonResponse({
+        ...disabledCam,
+        enabled: true,
+        connectivity: "ONLINE",
+      }),
+    );
+
+    expect(
+      await screen.findByText(/Đã kích hoạt lại camera/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
+    const hintLinkedFields = [
+      ["Debounce chuyển sang có xe (giây)", "setting-debounce-occupied-hint"],
+      ["Debounce chuyển sang trống (giây)", "setting-debounce-empty-hint"],
+      ["Thời gian ân hạn vi phạm (giây)", "setting-grace-period-hint"],
+      [
+        "Ngưỡng vi phạm mặc định (giây)",
+        "setting-default-violation-threshold-hint",
+      ],
+      [
+        "Thời gian chờ mất tín hiệu camera (giây)",
+        "setting-camera-offline-timeout-hint",
+      ],
+      [
+        "Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)",
+        "setting-bottom-band-hint",
+      ],
+      ["Cho phép xem chỉ đọc qua mạng LAN", "setting-lan-readonly-hint"],
+    ] as const;
+
+    for (const [label, hintId] of hintLinkedFields) {
+      const input = await screen.findByLabelText(label);
+      expect(input).toHaveAttribute("aria-describedby", hintId);
+      expect(document.getElementById(hintId)).not.toBeNull();
+    }
+  });
+
+  it("reports dirty state to parent when adding a camera in CameraManager", async () => {
+    const user = userEvent.setup();
+    const onDirtyChange = vi.fn();
+    mockDefaultApi();
+
+    render(
+      <SystemHealthPage onNavigate={vi.fn()} onDirtyChange={onDirtyChange} />,
+    );
+
+    const addBtn = await screen.findByRole("button", { name: "Thêm camera" });
+    await user.click(addBtn);
+
+    const nameInput = screen.getByLabelText("Tên camera");
+    await user.type(nameInput, "Cổng phụ");
+
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    });
+  });
+
+  it("requires source_uri when switching sourceType during edit and closes edit form if edited camera is deleted", async () => {
+    const user = userEvent.setup();
+    let patchCalls = 0;
+    let deleted = false;
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(deleted ? { items: [] } : makeCameras());
+      }
+      if (method === "PATCH" && url === "/api/v1/cameras/cam-1") {
+        patchCalls += 1;
+        return jsonResponse(makeCameras().items[0]);
+      }
+      if (method === "DELETE" && url === "/api/v1/cameras/cam-1") {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const cameraSection = await screen.findByRole("region", {
+      name: "Quản lý camera",
+    });
+    const editBtn = await within(cameraSection).findByRole("button", {
+      name: "Sửa",
+    });
+    await user.click(editBtn);
+
+    const editForm = within(cameraSection).getByRole("form", {
+      name: "Chỉnh sửa camera",
+    });
+    const sourceTypeSelect = within(editForm).getByLabelText("Loại nguồn");
+    await user.selectOptions(sourceTypeSelect, "VIDEO_FILE");
+
+    await user.click(
+      within(editForm).getByRole("button", { name: "Lưu thay đổi" }),
+    );
+
+    expect(
+      await within(editForm).findByText(
+        /Vui lòng nhập nguồn video \/ RTSP URI mới khi đổi loại nguồn/,
+      ),
+    ).toBeInTheDocument();
+    expect(patchCalls).toBe(0);
+
+    const deleteBtn = within(cameraSection).getByRole("button", {
+      name: "Xóa",
+    });
+    await user.click(deleteBtn);
+
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận xóa" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(cameraSection).queryByRole("form", { name: "Chỉnh sửa camera" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("preserves unsaved settings and dirty state across Radix Tabs switches and supports camera row zone deep-link", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onDirtyChange = vi.fn();
+    mockDefaultApi();
+
+    render(
+      <SystemHealthPage
+        onNavigate={onNavigate}
+        onDirtyChange={onDirtyChange}
+      />,
+    );
+
+    const cameraSection = await screen.findByRole("region", {
+      name: "Quản lý camera",
+    });
+    await user.click(
+      await within(cameraSection).findByRole("button", {
+        name: "Thiết kế vùng",
+      }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/zones?camera=cam-1");
+
+    const settingsTab = screen.getByRole("tab", { name: /Cấu hình hệ thống/ });
+    const overviewTab = screen.getByRole("tab", { name: /Tổng quan & Camera/ });
+    const logsTab = screen.getByRole("tab", { name: /Nhật ký sự kiện/ });
+
+    await user.click(settingsTab);
+    const ttlInput = (await screen.findByLabelText(
+      /Thời gian lưu ảnh bằng chứng/,
+    )) as HTMLInputElement;
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "21");
+
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+      expect(
+        within(settingsTab).getByLabelText("Có thay đổi chưa lưu"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(overviewTab);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(
+      within(settingsTab).getByLabelText("Có thay đổi chưa lưu"),
+    ).toBeInTheDocument();
+
+    await user.click(logsTab);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(settingsTab);
+    expect(
+      (
+        screen.getByLabelText(
+          /Thời gian lưu ảnh bằng chứng/,
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("21");
+  });
+
+  it("displays accurate execution provider labels for NONE and OPENVINO instead of GPU", async () => {
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(
+          makeHealth({
+            worker_status: "NO_CAMERAS",
+            execution_provider: "NONE",
+            worker_pid: null,
+            worker_rss_mb: null,
+            cameras: [],
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    const { unmount } = render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    expect(await screen.findByText("Chưa chạy")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có worker hoạt động")).toBeInTheDocument();
+    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+    unmount();
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(
+          makeHealth({
+            execution_provider: "OPENVINO",
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+    expect(await screen.findByText("OpenVINO")).toBeInTheDocument();
+    expect(
+      screen.getByText("Đang tăng tốc suy luận (OpenVINO)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
   });
 });
