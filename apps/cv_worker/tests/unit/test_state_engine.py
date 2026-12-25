@@ -275,3 +275,112 @@ def test_backward_ntp_clock_jump_clamps_violation_timestamps_monotonically() -> 
     assert offline is not None
     assert len(offline.violations_ended) == 1
     assert offline.violations_ended[0].ended_at >= opened2.started_at
+
+
+def test_update_config_closes_deleted_no_parking_and_preserves_unchanged_zones() -> None:
+    zones = _default_zones()
+    engine = CameraStateEngine("cam-1", EngineSettings(), zones)
+
+    _step(engine, 0.0, slot_1=True, slot_2=False, np_1=True)
+    _step(engine, 5.0, slot_1=True, slot_2=False, np_1=True)
+    opened = _step(engine, 60.0, slot_1=True, slot_2=False, np_1=True).violations_opened[0]
+    assert engine.get_slot_statuses() == {"slot-1": "OCCUPIED", "slot-2": "EMPTY"}
+    assert engine.get_active_violation_ids() == {"np-1": opened.violation_id}
+
+    update_result = engine.update_config(
+        EngineSettings(),
+        zones[:2],
+        now_mono=65.0,
+        now_utc=_utc_at(65),
+    )
+    assert update_result.slot_transitions == ()
+    assert len(update_result.violations_ended) == 1
+    ended = update_result.violations_ended[0]
+    assert ended.violation_id == opened.violation_id
+    assert ended.termination_reason == "VEHICLE_LEFT"
+    assert ended.ended_at == _utc_at(60)
+    assert engine.get_slot_statuses() == {"slot-1": "OCCUPIED", "slot-2": "EMPTY"}
+    assert engine.get_active_violation_ids() == {}
+
+
+def test_update_config_polygon_change_resets_slot_and_closes_no_parking() -> None:
+    zones = _default_zones()
+    engine = CameraStateEngine("cam-1", EngineSettings(), zones)
+
+    _step(engine, 0.0, slot_1=True, slot_2=False, np_1=True)
+    _step(engine, 5.0, slot_1=True, slot_2=False, np_1=True)
+    opened = _step(engine, 60.0, slot_1=True, slot_2=False, np_1=True).violations_opened[0]
+
+    moved_slot_1 = ZoneDefinition(
+        zone_id="slot-1",
+        label="A-01",
+        zone_type="PARKING_SLOT",
+        polygon=((0.05, 0.55), (0.45, 0.55), (0.45, 0.85), (0.05, 0.85)),
+        violation_threshold_sec=None,
+    )
+    moved_np_1 = ZoneDefinition(
+        zone_id="np-1",
+        label="NoPark-1",
+        zone_type="NO_PARKING",
+        polygon=((0.15, 0.15), (0.45, 0.15), (0.45, 0.45), (0.15, 0.45)),
+        violation_threshold_sec=30,
+    )
+
+    update_result = engine.update_config(
+        EngineSettings(),
+        [moved_slot_1, zones[1], moved_np_1],
+        now_mono=65.0,
+        now_utc=_utc_at(65),
+    )
+    assert len(update_result.slot_transitions) == 1
+    assert update_result.slot_transitions[0].zone_id == "slot-1"
+    assert update_result.slot_transitions[0].status == "UNKNOWN"
+    assert update_result.slot_transitions[0].confidence is None
+    assert len(update_result.violations_ended) == 1
+    assert update_result.violations_ended[0].violation_id == opened.violation_id
+    assert update_result.violations_ended[0].termination_reason == "VEHICLE_LEFT"
+    assert engine.get_slot_statuses() == {"slot-1": "UNKNOWN", "slot-2": "EMPTY"}
+    assert engine.get_active_violation_ids() == {}
+
+    # New threshold (30s) starts fresh from t=70.0 after polygon move.
+    _step(engine, 70.0, np_1=True)
+    assert _step(engine, 99.0, np_1=True).violations_opened == ()
+    reopened = _step(engine, 100.0, np_1=True).violations_opened
+    assert len(reopened) == 1
+    assert reopened[0].duration_sec == 30
+
+
+def test_update_config_polygon_change_resets_pre_threshold_dwell_and_candidate_debounce() -> None:
+    zones = [_default_zones()[0], _default_zones()[2]]
+    engine = CameraStateEngine("cam-1", EngineSettings(), zones)
+
+    # Accumulate 4s of OCCUPIED debounce (< 5s) and 40s of NO_PARKING dwell (< 60s).
+    _step(engine, 0.0, slot_1=True, np_1=True)
+    _step(engine, 4.0, slot_1=True, np_1=True)
+    _step(engine, 40.0, np_1=True)
+    assert engine.get_slot_statuses() == {"slot-1": "UNKNOWN"}
+
+    moved_zones = [
+        ZoneDefinition(
+            zone_id="slot-1",
+            label="A-01",
+            zone_type="PARKING_SLOT",
+            polygon=((0.05, 0.55), (0.45, 0.55), (0.45, 0.85), (0.05, 0.85)),
+            violation_threshold_sec=None,
+        ),
+        ZoneDefinition(
+            zone_id="np-1",
+            label="NoPark-1",
+            zone_type="NO_PARKING",
+            polygon=((0.15, 0.15), (0.45, 0.15), (0.45, 0.45), (0.15, 0.45)),
+            violation_threshold_sec=60,
+        ),
+    ]
+    res = engine.update_config(EngineSettings(), moved_zones, now_mono=41.0, now_utc=_utc_at(41))
+    assert res.slot_transitions == ()
+    assert res.violations_ended == ()
+
+    # Timers were cleared: 3s later slot still UNKNOWN and 25s later NO_PARKING not opened.
+    _step(engine, 42.0, slot_1=True, np_1=True)
+    assert _step(engine, 45.0, slot_1=True, np_1=True).slot_transitions == ()
+    assert _step(engine, 67.0, slot_1=True, np_1=True).violations_opened == ()

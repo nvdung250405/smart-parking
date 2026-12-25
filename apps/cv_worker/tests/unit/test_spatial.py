@@ -7,12 +7,14 @@ import math
 import pytest
 
 from apps.cv_worker.spatial import (
+    DEFAULT_STRIP_HEIGHT_RATIO,
     NormalizedBBox,
     VehicleDetection,
     ZoneGeometry,
     compute_bottom_band_coverage,
     evaluate_zones_occupancy,
     filter_vehicle_detections,
+    find_occupying_vehicle_bboxes,
     is_valid_simple_polygon,
     validate_normalized_polygon,
 )
@@ -123,3 +125,28 @@ def test_resolution_invariance_with_normalized_coordinates() -> None:
     assert evaluate_zones_occupancy([zone], [det_720p]) == evaluate_zones_occupancy(
         [zone], [det_416]
     )
+
+
+def test_find_occupying_vehicle_bboxes_uses_default_strip_ratio_and_filters_persons() -> None:
+    assert DEFAULT_STRIP_HEIGHT_RATIO == pytest.approx(0.10)
+    slot_b_poly = ((0.5, 0.5), (1.0, 0.5), (1.0, 0.9), (0.5, 0.9))
+
+    car_249 = VehicleDetection("car", 0.85, NormalizedBBox(0.1996, 0.4, 0.5996, 0.8))
+    car_250 = VehicleDetection("car", 0.88, NormalizedBBox(0.20, 0.4, 0.60, 0.8))
+    person_inside = VehicleDetection("person", 0.99, NormalizedBBox(0.60, 0.55, 0.80, 0.85))
+    low_conf_bus = VehicleDetection("bus", 0.15, NormalizedBBox(0.60, 0.55, 0.90, 0.85))
+
+    below = find_occupying_vehicle_bboxes(
+        slot_b_poly,
+        [car_249, person_inside],
+        bottom_band_ratio=0.25,
+    )
+    assert below == ()
+
+    at_threshold = find_occupying_vehicle_bboxes(
+        slot_b_poly,
+        [car_249, car_250, person_inside, low_conf_bus],
+        bottom_band_ratio=0.25,
+        min_confidence=0.25,
+    )
+    assert at_threshold == (car_250.bbox,)

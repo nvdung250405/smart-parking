@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from typing import Any
 
 import cv2
 import jsonschema
@@ -21,6 +22,7 @@ from apps.cv_worker.detector import (
     select_execution_providers,
 )
 from apps.cv_worker.privacy import (
+    _MAX_BLUR_KERNEL,
     MAX_SNAPSHOT_BASE64_LEN,
     MAX_SNAPSHOT_BYTES,
     _to_ascii_label,
@@ -557,3 +559,132 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
     assert result.vehicles == ()
     assert result.persons == ()
     detector.close()
+
+
+def test_decode_yolo_output_applies_class_agnostic_vehicle_nms_but_keeps_person() -> None:
+    anchors = np.zeros((3, 84), dtype=np.float32)
+
+    # Same vehicle predicted as both car (0.88) and truck (0.76) with high IoU overlap.
+    anchors[0, :4] = [320.0, 320.0, 140.0, 90.0]
+    anchors[0, 4 + 2] = 0.88
+
+    anchors[1, :4] = [322.0, 321.0, 138.0, 88.0]
+    anchors[1, 4 + 7] = 0.76
+
+    # Overlapping person box must remain isolated for privacy blurring.
+    anchors[2, :4] = [320.0, 320.0, 140.0, 90.0]
+    anchors[2, 4 + 0] = 0.82
+
+    raw = anchors.T[np.newaxis, ...]
+    vehicles, persons = decode_yolo_output(
+        raw,
+        orig_shape=(720, 1280),
+        input_size=640,
+        scale=0.5,
+        pad_xy=(0.0, 140.0),
+        conf_threshold=0.25,
+        iou_threshold=0.45,
+    )
+
+    assert len(vehicles) == 1
+    assert vehicles[0].label == "car"
+    assert vehicles[0].confidence == pytest.approx(0.88, abs=1e-4)
+    assert len(persons) == 1
+
+
+def test_onnx_yolo_detector_falls_back_to_cpu_on_cuda_error_and_rejects_detect_after_close(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pytest.TempPathFactory,
+) -> None:
+    attempted_providers: list[list[str]] = []
+
+    class _FakeInputMeta:
+        name = "images"
+        shape = [1, 3, 640, 640]
+        type = "tensor(float32)"
+
+    class _FallbackSession:
+        def __init__(self, _model_path: str, providers: list[str]) -> None:
+            attempted_providers.append(list(providers))
+            if "CUDAExecutionProvider" in providers:
+                raise RuntimeError("CUDA driver unavailable")
+
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+        def get_inputs(self) -> list[_FakeInputMeta]:
+            return [_FakeInputMeta()]
+
+        def run(self, _outputs: object, _feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            return [np.zeros((1, 84, 2), dtype=np.float32)]
+
+    monkeypatch.setattr("apps.cv_worker.detector.ort.InferenceSession", _FallbackSession)
+    monkeypatch.setattr(
+        "apps.cv_worker.detector.select_execution_providers",
+        lambda: (["CUDAExecutionProvider", "CPUExecutionProvider"], "CUDA"),
+    )
+
+    detector = OnnxYoloDetector(model_path=tmp_path / "model.onnx")  # type: ignore[operator]
+    assert detector.provider == "CPU"
+    assert attempted_providers == [
+        ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        ["CPUExecutionProvider"],
+    ]
+
+    detector.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        detector.detect(np.zeros((360, 640, 3), dtype=np.uint8))
+
+
+def test_privacy_handles_grayscale_and_bgra_frames_and_caps_blur_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vehicle = VehicleDetection(
+        label="car",
+        confidence=0.95,
+        bbox=NormalizedBBox(x1=0.05, y1=0.05, x2=0.95, y2=0.95),
+    )
+    zone_polygon = ((0.1, 0.5), (0.9, 0.5), (0.9, 0.9), (0.1, 0.9))
+
+    gray = np.full((360, 640), 140, dtype=np.uint8)
+    bgra = np.full((360, 640, 4), 160, dtype=np.uint8)
+    bgra[:, :, 3] = 255
+
+    for frame in (gray, bgra):
+        anon = anonymize_frame_in_memory(frame, [vehicle], [])
+        assert anon.shape == (360, 640, 3)
+
+        annotated = annotate_violation_regions(frame, zone_polygon, [vehicle.bbox], label_text="NP")
+        assert annotated.shape == (360, 640, 3)
+
+        payload = build_anonymized_snapshot_payload(
+            frame,
+            [vehicle],
+            [],
+            snapshot_id="snap-fmt",
+            captured_at="2026-12-25T10:00:00Z",
+            violation_zone_polygon=zone_polygon,
+            offending_bboxes=[vehicle.bbox],
+            violation_label="NP",
+        )
+        raw = base64.b64decode(payload["image_base64"], validate=True)
+        assert raw.startswith(b"\xff\xd8\xff")
+
+    # Large vehicle ROI on 1080p frame must cap GaussianBlur kernel to _MAX_BLUR_KERNEL.
+    large_frame = _make_checkerboard(1080, 1920, cell=4)
+    seen_kernels: list[tuple[int, int]] = []
+    real_blur = cv2.GaussianBlur
+
+    def _spy_blur(src: np.ndarray, ksize: tuple[int, int], *args: object, **kwargs: object) -> Any:
+        seen_kernels.append(ksize)
+        return real_blur(src, ksize, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr("apps.cv_worker.privacy.cv2.GaussianBlur", _spy_blur)
+    px1, py1, px2, py2 = compute_plate_regions([vehicle], frame_width=1920, frame_height=1080)[0]
+    var_before = _laplacian_variance(large_frame[py1:py2, px1:px2])
+    blurred = anonymize_frame_in_memory(large_frame, [vehicle], [])
+    var_after = _laplacian_variance(blurred[py1:py2, px1:px2])
+
+    assert seen_kernels
+    assert all(kw <= _MAX_BLUR_KERNEL and kh <= _MAX_BLUR_KERNEL for kw, kh in seen_kernels)
+    assert var_after < var_before * 0.1
