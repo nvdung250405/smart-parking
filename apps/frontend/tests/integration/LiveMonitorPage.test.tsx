@@ -8,11 +8,11 @@ import type {
   ViolationListResponse,
   ViolationResponse,
   ZoneListResponse,
-} from "../../../api/types";
-import { formatLocalTime } from "../../../lib/format";
-import { subscribeMonitoringEvents } from "../../../api/sse";
-import { CameraFeedCard } from "../CameraFeedCard";
-import { LiveMonitorPage } from "../LiveMonitorPage";
+} from "../../src/api/types";
+import { formatLocalTime } from "../../src/lib/format";
+import { subscribeMonitoringEvents } from "../../src/api/sse";
+import { CameraFeedCard } from "../../src/features/live-monitor/CameraFeedCard";
+import { LiveMonitorPage } from "../../src/features/live-monitor/LiveMonitorPage";
 
 type Listener = (event: Event) => void;
 

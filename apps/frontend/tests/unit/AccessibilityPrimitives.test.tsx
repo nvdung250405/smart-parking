@@ -2,7 +2,7 @@ import { useState } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "../../App";
+import { App } from "../../src/App";
 import type {
   CameraListResponse,
   CameraStatusLogListResponse,
@@ -12,10 +12,10 @@ import type {
   SystemSettingsResponse,
   ViolationListResponse,
   ZoneListResponse,
-} from "../../api/types";
-import { AppShell } from "../AppShell";
-import { ConfirmDialog } from "../ConfirmDialog";
-import { ErrorBoundary } from "../ErrorBoundary";
+} from "../../src/api/types";
+import { AppShell } from "../../src/components/AppShell";
+import { ConfirmDialog } from "../../src/components/ConfirmDialog";
+import { ErrorBoundary } from "../../src/components/ErrorBoundary";
 
 class FakeEventSource {
   public readonly url: string;

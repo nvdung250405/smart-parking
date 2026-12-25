@@ -7,8 +7,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CameraListResponse, ZoneListResponse } from "../../../api/types";
-import { ZoneEditorPage } from "../ZoneEditorPage";
+import type { CameraListResponse, ZoneListResponse } from "../../src/api/types";
+import { ZoneEditorPage } from "../../src/features/zone-editor/ZoneEditorPage";
 
 const SAMPLE_CAMERAS: CameraListResponse = {
   items: [

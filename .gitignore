@@ -15,6 +15,9 @@ build/
 # Frontend / Node
 node_modules/
 dist/
+playwright-report/
+test-results/
+coverage/
 
 # Runtime data, AI models, databases & secrets (never commit)
 *.db

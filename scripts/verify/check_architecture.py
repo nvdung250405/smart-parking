@@ -48,6 +48,19 @@ RULE_DESKTOP_FORBIDDEN = frozenset(
     {"sqlite3", "aiosqlite", "sqlalchemy", "cv2", "onnxruntime", "fastapi", "training"}
 )
 
+RULE_MODULE_TEST_FORBIDDEN: dict[str, frozenset[str]] = {
+    "cv_worker": frozenset({"backend", "desktop", "training"}),
+    "backend": frozenset({"cv_worker", "desktop", "training"}),
+    "desktop": frozenset({"backend", "cv_worker", "training"}),
+}
+
+ALLOWED_BACKEND_CROSS_DOMAIN: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("system", "violations"),
+        ("worker_bridge", "violations"),
+    }
+)
+
 
 def _collect_dotted_targets(dotted: str) -> list[str]:
     parts = dotted.split(".")
@@ -55,6 +68,41 @@ def _collect_dotted_targets(dotted: str) -> list[str]:
     if parts[0] == "apps" and len(parts) >= 2 and parts[1]:
         targets.append(parts[1])
     return targets
+
+
+def _extract_backend_domain_imports(
+    source: str,
+    rel_posix: str,
+) -> list[tuple[int, str]]:
+    """Extract target backend domain names imported by a file in apps/backend/domains/<domain>/."""
+    parts = Path(rel_posix).parts
+    pkg_parts = list(parts[:-1])
+    tree = ast.parse(source, filename=rel_posix)
+    domain_targets: list[tuple[int, str]] = []
+
+    def _record_resolved(lineno: int, full_module: str) -> None:
+        segs = full_module.split(".")
+        if len(segs) >= 4 and segs[0] == "apps" and segs[1] == "backend" and segs[2] == "domains":
+            domain_targets.append((lineno, segs[3]))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _record_resolved(node.lineno, alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                _record_resolved(node.lineno, node.module)
+            elif node.level > 0:
+                base_len = len(pkg_parts) - node.level + 1
+                if base_len < 0:
+                    continue
+                base = pkg_parts[:base_len]
+                if node.module:
+                    _record_resolved(node.lineno, ".".join(base + node.module.split(".")))
+                else:
+                    for alias in node.names:
+                        _record_resolved(node.lineno, ".".join(base + [alias.name]))
+    return domain_targets
 
 
 def extract_root_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]:
@@ -88,6 +136,12 @@ def check_source_against_rules(rel_path: str, source: str) -> list[str]:
     if len(parts) >= 2 and parts[0] == "apps":
         area = parts[1]
         filename = parts[-1]
+        if len(parts) >= 3 and parts[2] == "tests":
+            forbidden_for_tests = RULE_MODULE_TEST_FORBIDDEN.get(area)
+            if forbidden_for_tests is not None:
+                enforce(f"Rule 5 (Module Test Isolation: apps/{area}/tests)", forbidden_for_tests)
+            return violations
+
         if area == "cv_worker":
             if filename in {"spatial.py", "state_engine.py"}:
                 enforce("Rule 1 (Pure AI Sandwich Core)", RULE_PURE_CV_FORBIDDEN)
@@ -95,6 +149,14 @@ def check_source_against_rules(rel_path: str, source: str) -> list[str]:
                 enforce("Rule 2 (Single-Writer & Worker Isolation)", RULE_CV_WORKER_FORBIDDEN)
         elif area == "backend":
             enforce("Rule 3 (Backend Isolation)", RULE_BACKEND_FORBIDDEN)
+            if len(parts) >= 4 and parts[2] == "domains":
+                src_domain = parts[3]
+                for lineno, dst_domain in _extract_backend_domain_imports(source, posix):
+                    if dst_domain != src_domain and (src_domain, dst_domain) not in ALLOWED_BACKEND_CROSS_DOMAIN:
+                        violations.append(
+                            f"{posix}:{lineno} violates Rule 6 (Backend Domain Boundary: "
+                            f"forbidden cross-domain import '{src_domain}' -> '{dst_domain}')"
+                        )
         elif area == "desktop":
             enforce("Rule 4 (Thin Desktop Shell)", RULE_DESKTOP_FORBIDDEN)
 
@@ -111,6 +173,11 @@ def run_self_test() -> CheckResult:
         ("apps/cv_worker/reporter.py", "from apps.backend.core import db\n", "backend"),
         ("apps/backend/main.py", "import apps.desktop.launcher\n", "desktop"),
         ("apps/cv_worker/reporter.py", "from ..backend import db\n", "backend"),
+        ("apps/cv_worker/tests/unit/test_bad.py", "from apps.backend.main import create_app\n", "backend"),
+        ("apps/backend/tests/contract/test_bad.py", "from apps.cv_worker import spatial\n", "cv_worker"),
+        ("apps/desktop/tests/unit/test_bad.py", "from apps.backend.core import config\n", "backend"),
+        ("apps/backend/domains/cameras/router.py", "from ..zones import repository\n", "zones"),
+        ("apps/backend/domains/zones/service.py", "from apps.backend.domains.cameras import schemas\n", "cameras"),
     ]
     good_samples = [
         ("apps/cv_worker/spatial.py", "import math\nfrom dataclasses import dataclass\n"),
@@ -118,6 +185,10 @@ def run_self_test() -> CheckResult:
         ("apps/cv_worker/reporter.py", "import json\nimport httpx\n"),
         ("apps/backend/main.py", "import sqlite3\nimport fastapi\n"),
         ("apps/desktop/launcher.py", "import subprocess\nimport urllib.request\n"),
+        ("apps/cv_worker/tests/unit/test_ok.py", "from apps.cv_worker import spatial\nfrom tests._helpers import REPO_ROOT\n"),
+        ("apps/backend/tests/contract/test_ok.py", "import sqlite3\nfrom apps.backend.main import create_app\n"),
+        ("apps/backend/domains/system/schemas.py", "from ..violations.schemas import ViolationResponse\n"),
+        ("apps/backend/domains/worker_bridge/service.py", "from ..violations import repository\n"),
     ]
 
     try:

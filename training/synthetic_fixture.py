@@ -6,9 +6,10 @@ import argparse
 import math
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 
-def _draw_background(height: int, width: int, seed: int) -> object:
+def _draw_background(height: int, width: int, seed: int) -> Any:
     import cv2
     import numpy as np
 
@@ -41,7 +42,7 @@ def _draw_background(height: int, width: int, seed: int) -> object:
 
 
 def _draw_car(
-    frame: object,
+    frame: Any,
     x1: int,
     y1: int,
     x2: int,
@@ -84,7 +85,7 @@ def generate_synthetic_parking_video(
 
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+    fourcc = cv2.VideoWriter.fourcc(*"MJPG")
     writer = cv2.VideoWriter(str(destination), fourcc, float(fps), (int(width), int(height)))
     if not writer.isOpened():
         raise RuntimeError(f"Failed to open VideoWriter for output path: {destination}")

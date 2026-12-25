@@ -7,8 +7,8 @@ import type {
   CameraStatusLogListResponse,
   SystemHealthResponse,
   SystemSettingsResponse,
-} from "../../../api/types";
-import { SystemHealthPage } from "../SystemHealthPage";
+} from "../../src/api/types";
+import { SystemHealthPage } from "../../src/features/system-health/SystemHealthPage";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

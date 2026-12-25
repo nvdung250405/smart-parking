@@ -14,6 +14,9 @@ CONTRACTS_DIR: Path = DOCS_DIR / "contracts"
 ADR_DIR: Path = DOCS_DIR / "adr"
 APPS_DIR: Path = REPO_ROOT / "apps"
 TESTS_DIR: Path = REPO_ROOT / "tests"
+TRAINING_DIR: Path = REPO_ROOT / "training"
+SCRIPTS_DIR: Path = REPO_ROOT / "scripts"
+FRONTEND_DIR: Path = APPS_DIR / "frontend"
 
 Status = Literal["PASS", "FAIL", "SKIP"]
 

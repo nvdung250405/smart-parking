@@ -240,9 +240,15 @@ class WorkerSupervisor:
         now_mono: float | None = None,
     ) -> None:
         current_mono = time.monotonic() if now_mono is None else now_mono
-        valid_provider: ExecutionProviderOrNone = (
-            provider if provider in ("CUDA", "OPENVINO", "CPU") else "NONE"
-        )
+        valid_provider: ExecutionProviderOrNone
+        if provider == "CUDA":
+            valid_provider = "CUDA"
+        elif provider == "OPENVINO":
+            valid_provider = "OPENVINO"
+        elif provider == "CPU":
+            valid_provider = "CPU"
+        else:
+            valid_provider = "NONE"
         with self._lock:
             self._worker_last_heartbeat_mono = current_mono
             self._execution_provider = valid_provider

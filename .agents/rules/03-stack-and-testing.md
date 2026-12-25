@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "apps/**/*.py, apps/**/*.{ts,tsx}, tests/**/*.py, scripts/**/*.py"
+globs: "apps/**/*.py, apps/**/*.{ts,tsx}, training/**/*.py, tests/**/*.py, scripts/**/*.py"
 description: Chuẩn runtime, code hygiene, cleanup tài nguyên và chiến lược kiểm thử cho Smart Parking.
 ---
 
@@ -23,6 +23,9 @@ description: Chuẩn runtime, code hygiene, cleanup tài nguyên và chiến lư
 - Phía UI phải đóng `EventSource` (SSE) và hủy timer khi component unmount.
 
 ## 4. Chiến lược kiểm thử & Fitness Functions
+- Tách bạch hoàn toàn mã nguồn sản phẩm với tệp kiểm thử theo 2 tầng:
+  - **Kiểm thử nội bộ module (Construction):** `apps/<module>/tests/` và `training/tests/` (không đặt test lẫn trong `apps/frontend/src/`, không import chéo module khác).
+  - **Kiểm thử liên-module / hệ thống:** `tests/` ở gốc repository (`smoke/`, `integration/`, `soak/`) và `apps/frontend/tests/e2e/` (Playwright full-stack).
 - Bám sát 3 tầng kiểm thử:
   1. Unit test thuần xác định cho `spatial.py` và `state_engine.py`.
   2. Contract & Security test trên SQLite thật cho 31 endpoint và kiểm soát `STRIDE`.
