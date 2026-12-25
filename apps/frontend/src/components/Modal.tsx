@@ -1,5 +1,11 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 export interface ModalProps {
   open: boolean;
@@ -28,16 +34,9 @@ export function Modal({
   onClose,
   children,
 }: ModalProps) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
-
-  if (open && !wasOpenRef.current) {
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-  }
-  wasOpenRef.current = open;
 
   const restoreFocus = (): void => {
     const previous = previousFocusRef.current;
@@ -46,6 +45,19 @@ export function Modal({
       previous.focus();
     }
   };
+
+  useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        !contentRef.current?.contains(active)
+      ) {
+        previousFocusRef.current = active;
+      }
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -71,6 +83,7 @@ export function Modal({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-backdrop" />
         <Dialog.Content
+          ref={contentRef}
           className={`modal-dialog${wide ? " modal-dialog--wide" : ""}`}
           role={variant}
           tabIndex={-1}

@@ -56,7 +56,6 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   const streamActive =
     camera.enabled && camera.connectivity === "ONLINE" && !paused;
   const streamActiveRef = useRef(streamActive);
-  streamActiveRef.current = streamActive;
   const autoRetryExhausted = autoRetryCount >= MAX_AUTO_RETRIES;
   const baseStreamUrl = useMemo(
     () => getCameraStreamUrl(camera.camera_id),
@@ -92,15 +91,19 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   }, [streamActive, streamError, autoRetryCount]);
 
   useEffect(() => {
+    streamActiveRef.current = streamActive;
     const imgEl = imgRef.current;
     if (!streamActive || !imgEl) {
       if (imgEl) {
+        imgEl.src = "";
         imgEl.removeAttribute("src");
       }
       return;
     }
 
     return () => {
+      streamActiveRef.current = false;
+      imgEl.src = "";
       imgEl.removeAttribute("src");
     };
   }, [streamActive, baseStreamUrl]);

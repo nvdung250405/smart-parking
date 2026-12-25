@@ -186,7 +186,9 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
                 <PanelLeftClose size={16} aria-hidden />
               )}
             </span>
-            <span className="app-sidebar__control-label">Thu gọn</span>
+            <span className="app-sidebar__control-label">
+              {sidebarCollapsed ? "Mở rộng" : "Thu gọn"}
+            </span>
           </button>
         </div>
       </aside>

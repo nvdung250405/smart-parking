@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type {
   SlotStatus,
   SlotStatusDetail,
@@ -56,7 +57,7 @@ function estimatePillWidth(text: string): number {
   return Math.max(44, Math.round(text.length * 7.2 + 16));
 }
 
-export function PolygonOverlay({
+export const PolygonOverlay = memo(function PolygonOverlay({
   slots,
   noParkingZones = [],
   cameraOffline,
@@ -220,4 +221,4 @@ export function PolygonOverlay({
       })}
     </svg>
   );
-}
+});

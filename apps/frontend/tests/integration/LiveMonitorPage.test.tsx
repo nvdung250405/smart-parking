@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -13,6 +20,7 @@ import { formatLocalTime } from "../../src/lib/format";
 import { subscribeMonitoringEvents } from "../../src/api/sse";
 import { CameraFeedCard } from "../../src/features/live-monitor/CameraFeedCard";
 import { LiveMonitorPage } from "../../src/features/live-monitor/LiveMonitorPage";
+import { useLiveMonitor } from "../../src/features/live-monitor/useLiveMonitor";
 
 type Listener = (event: Event) => void;
 
@@ -867,6 +875,156 @@ describe("LiveMonitorPage", () => {
       screen.queryByText(
         `Khung cuối: ${formatLocalTime("2026-12-24T10:05:00Z")}`,
       ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("resets slot confidence to null on OFFLINE transition and offline slot_states_updated (BR-05)", async () => {
+    const { result, unmount } = renderHook(() => useLiveMonitor());
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(
+      result.current.slots.find((s) => s.zone_id === "z-1")?.confidence,
+    ).toBe(0.92);
+
+    const source = FakeEventSource.instances[0];
+    act(() => {
+      source?.dispatchNamedEvent("camera_connectivity_changed", {
+        camera_id: "cam-1",
+        previous_connectivity: "ONLINE",
+        new_connectivity: "OFFLINE",
+        occurred_at: "2026-12-24T10:03:00Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.slots).toHaveLength(3);
+      for (const slot of result.current.slots) {
+        expect(slot.status).toBe("UNKNOWN");
+        expect(slot.confidence).toBeNull();
+      }
+    });
+
+    act(() => {
+      source?.dispatchNamedEvent("slot_states_updated", {
+        camera_id: "cam-1",
+        updated_at: "2026-12-24T10:03:05Z",
+        slots: [
+          {
+            zone_id: "z-1",
+            status: "OCCUPIED",
+            confidence: 0.91,
+            updated_at: "2026-12-24T10:03:05Z",
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      const slotZ1 = result.current.slots.find((s) => s.zone_id === "z-1");
+      expect(slotZ1?.updated_at).toBe("2026-12-24T10:03:05Z");
+      expect(slotZ1?.status).toBe("UNKNOWN");
+      expect(slotZ1?.confidence).toBeNull();
+    });
+
+    unmount();
+  });
+
+  it("skips onBatch for pure heartbeat SSE events while marking connected and resetting inactivity watchdog", () => {
+    vi.useFakeTimers();
+    try {
+      const onBatch = vi.fn();
+      const states: string[] = [];
+      const unsubscribe = subscribeMonitoringEvents({
+        lotId: "default-lot",
+        inactivityTimeoutMs: 45_000,
+        onBatch,
+        onConnectionStateChange: (state) => {
+          states.push(state);
+        },
+      });
+
+      const source = FakeEventSource.instances[0];
+      expect(source).toBeDefined();
+
+      vi.advanceTimersByTime(30_000);
+      source?.dispatchNamedEvent("heartbeat", {
+        server_time: "2026-12-24T10:00:30Z",
+      });
+
+      vi.advanceTimersByTime(50);
+      expect(onBatch).not.toHaveBeenCalled();
+      expect(states[states.length - 1]).toBe("connected");
+
+      vi.advanceTimersByTime(30_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(source?.closeCount).toBe(0);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears img src cleanly on pause/unmount without triggering false streamError", () => {
+    const cam = SAMPLE_CAMERAS.items[0];
+    if (!cam) {
+      throw new Error("Missing sample camera");
+    }
+    const { rerender } = render(
+      <CameraFeedCard
+        camera={cam}
+        slots={SAMPLE_SLOTS.items}
+        noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+      />,
+    );
+
+    const img = screen.getByAltText(
+      "Luồng camera trực tiếp Camera Cổng A",
+    ) as HTMLImageElement;
+    const srcAssignments: string[] = [];
+    const originalDesc = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      "src",
+    );
+    Object.defineProperty(img, "src", {
+      configurable: true,
+      get() {
+        return originalDesc?.get?.call(this) ?? "";
+      },
+      set(value: string) {
+        srcAssignments.push(value);
+        originalDesc?.set?.call(this, value);
+        if (value === "") {
+          this.dispatchEvent(new Event("error"));
+        }
+      },
+    });
+
+    rerender(
+      <CameraFeedCard
+        camera={{ ...cam, connectivity: "OFFLINE" }}
+        slots={SAMPLE_SLOTS.items}
+        noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+      />,
+    );
+
+    expect(srcAssignments).toContain("");
+    expect(img.getAttribute("src")).toBeNull();
+    expect(
+      screen.queryByText("Không thể tải khung hình MJPEG"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <CameraFeedCard
+        camera={cam}
+        slots={SAMPLE_SLOTS.items}
+        noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+      />,
+    );
+    expect(
+      screen.queryByText("Không thể tải khung hình MJPEG"),
     ).not.toBeInTheDocument();
   });
 });

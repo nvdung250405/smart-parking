@@ -122,10 +122,16 @@ export function ZoneEditorPage({
   const activeBlobUrlRef = useRef<string | null>(null);
   const mutationAbortRef = useRef<AbortController | null>(null);
   const selectedCameraIdRef = useRef<string | null>(selectedCameraId);
-  selectedCameraIdRef.current = selectedCameraId;
   const initialCameraIdRef = useRef<string | null>(initialCameraId);
-  initialCameraIdRef.current = initialCameraId;
   const appliedInitialCameraRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedCameraIdRef.current = selectedCameraId;
+  }, [selectedCameraId]);
+
+  useEffect(() => {
+    initialCameraIdRef.current = initialCameraId;
+  }, [initialCameraId]);
 
   const revokeBlobUrl = useCallback(() => {
     if (activeBlobUrlRef.current) {
@@ -449,13 +455,10 @@ export function ZoneEditorPage({
   }, []);
 
   const handleCloseDraft = useCallback(() => {
-    setPolygon((prev) => {
-      if (prev.length >= 3) {
-        setDraftClosed(true);
-      }
-      return prev;
-    });
-  }, []);
+    if (polygon.length >= 3) {
+      setDraftClosed(true);
+    }
+  }, [polygon.length]);
 
   const handleMoveVertex = useCallback(
     (index: number, point: NormalizedPoint) => {

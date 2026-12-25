@@ -32,9 +32,13 @@ export function useContainedMediaRect(): UseContainedMediaRectResult {
     }
 
     const updateSize = (): void => {
-      const rect = frameEl.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setContainerSize({ width: rect.width, height: rect.height });
+      const { width, height } = frameEl.getBoundingClientRect();
+      if (width > 0 && height > 0) {
+        setContainerSize((prev) =>
+          prev.width === width && prev.height === height
+            ? prev
+            : { width, height },
+        );
       }
     };
 
@@ -48,7 +52,11 @@ export function useContainedMediaRect(): UseContainedMediaRectResult {
         }
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          setContainerSize({ width, height });
+          setContainerSize((prev) =>
+            prev.width === width && prev.height === height
+              ? prev
+              : { width, height },
+          );
         }
       });
       observer.observe(frameEl);

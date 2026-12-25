@@ -244,15 +244,18 @@ describe("AppShell skip link, theme, and sidebar collapse", () => {
       name: "Thu gọn thanh điều hướng",
     });
     expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    expect(within(collapseBtn).getByText("Thu gọn")).toBeInTheDocument();
     await user.click(collapseBtn);
 
     expect(container.querySelector(".app-shell--collapsed")).not.toBeNull();
     expect(
       window.localStorage.getItem("smart-parking-sidebar-collapsed"),
     ).toBe("true");
-    expect(
-      screen.getByRole("button", { name: "Mở rộng thanh điều hướng" }),
-    ).toHaveAttribute("aria-expanded", "false");
+    const expandBtn = screen.getByRole("button", {
+      name: "Mở rộng thanh điều hướng",
+    });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(within(expandBtn).getByText("Mở rộng")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Thiết kế vùng" }),
     ).toBeInTheDocument();
@@ -319,16 +322,25 @@ describe("App document title", () => {
     await waitFor(() => {
       expect(document.title).toBe("Thiết kế vùng — Smart Parking");
     });
+    expect(
+      await screen.findByRole("heading", { name: "Thiết kế vùng" }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "Vi phạm đỗ sai" }));
     await waitFor(() => {
       expect(document.title).toBe("Vi phạm đỗ sai — Smart Parking");
     });
+    expect(
+      await screen.findByRole("heading", { name: "Vi phạm đỗ sai" }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
     await waitFor(() => {
       expect(document.title).toBe("Camera & Hệ thống — Smart Parking");
     });
+    expect(
+      await screen.findByRole("heading", { name: "Camera & Hệ thống" }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "Giám sát trực tiếp" }));
     await waitFor(() => {

@@ -31,6 +31,7 @@ export interface SseSubscriptionOptions {
 }
 
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 45_000;
+const MAX_SSE_QUEUE_SIZE = 200;
 
 const SSE_EVENT_NAMES: readonly SseEventName[] = [
   "slot_states_updated",
@@ -214,6 +215,10 @@ export function subscribeMonitoringEvents(
         }
         if (eventName === "heartbeat") {
           options.onConnectionStateChange?.("connected");
+          return;
+        }
+        if (queue.length >= MAX_SSE_QUEUE_SIZE) {
+          queue.shift();
         }
         queue.push(parsed);
         scheduleFlush();

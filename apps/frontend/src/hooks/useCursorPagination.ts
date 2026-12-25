@@ -53,7 +53,10 @@ export function useCursorPagination<TItem>({
   const listAbortRef = useRef<AbortController | null>(null);
   const moreAbortRef = useRef<AbortController | null>(null);
   const getItemKeyRef = useRef(getItemKey);
-  getItemKeyRef.current = getItemKey;
+
+  useEffect(() => {
+    getItemKeyRef.current = getItemKey;
+  }, [getItemKey]);
 
   useEffect(() => {
     listAbortRef.current?.abort();

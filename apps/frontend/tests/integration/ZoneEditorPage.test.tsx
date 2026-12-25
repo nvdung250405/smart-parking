@@ -107,6 +107,19 @@ function makeJsonResponse(body: unknown): Response {
   });
 }
 
+async function waitForEditorReady(
+  zonePattern: RegExp = /A-01/,
+): Promise<HTMLElement> {
+  const zoneButton = await screen.findByRole("button", { name: zonePattern });
+  const reloadButton = await screen.findByRole("button", {
+    name: "Tải lại ảnh",
+  });
+  await waitFor(() => {
+    expect(reloadButton).toBeEnabled();
+  });
+  return zoneButton;
+}
+
 describe("ZoneEditorPage", () => {
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
@@ -151,7 +164,7 @@ describe("ZoneEditorPage", () => {
   it("zooms from 100% to 150% and resets back to 100%, and toggles SVG labels", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    await screen.findByRole("button", { name: /A-01/ });
+    await waitForEditorReady();
     expect(screen.getByText("100%")).toBeInTheDocument();
 
     const zoomInBtn = screen.getByRole("button", { name: "Phóng to ảnh" });
@@ -184,7 +197,7 @@ describe("ZoneEditorPage", () => {
   it("nudges the whole polygon using arrow buttons", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    const zoneButton = await screen.findByRole("button", { name: /A-01/ });
+    const zoneButton = await waitForEditorReady();
     fireEvent.click(zoneButton);
 
     const x1Input = screen.getByLabelText("Đỉnh 1 tọa độ x") as HTMLInputElement;
@@ -211,7 +224,7 @@ describe("ZoneEditorPage", () => {
   it("duplicates the selected zone into draw mode with offset coordinates and copy label", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    const zoneButton = await screen.findByRole("button", { name: /A-01/ });
+    const zoneButton = await waitForEditorReady();
     fireEvent.click(zoneButton);
 
     const duplicateBtn = screen.getByRole("button", { name: "Nhân bản vùng" });
@@ -231,7 +244,7 @@ describe("ZoneEditorPage", () => {
   it("guards unsaved changes with ConfirmDialog when switching zones, clicking new zone, or changing camera", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    const zoneABtn = await waitForEditorReady();
     fireEvent.click(zoneABtn);
 
     const labelInput = screen.getByLabelText("Tên vùng") as HTMLInputElement;
@@ -280,14 +293,14 @@ describe("ZoneEditorPage", () => {
 
     await waitFor(() => {
       expect(cameraSelect.value).toBe("cam-2");
-      expect(screen.getByRole("button", { name: /B-01/ })).toBeInTheDocument();
     });
+    await waitForEditorReady(/B-01/);
   });
 
   it("guards Hủy chọn with ConfirmDialog when form is dirty", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    const zoneABtn = await waitForEditorReady();
     fireEvent.click(zoneABtn);
 
     const labelInput = screen.getByLabelText("Tên vùng") as HTMLInputElement;
@@ -317,15 +330,19 @@ describe("ZoneEditorPage", () => {
   it("resets zoom to 100% when switching camera while preserving zoom on snapshot reload", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    await screen.findByRole("button", { name: /A-01/ });
+    await waitForEditorReady();
     const zoomInBtn = screen.getByRole("button", { name: "Phóng to ảnh" });
     fireEvent.click(zoomInBtn);
     expect(screen.getByText("150%")).toBeInTheDocument();
 
-    const reloadBtn = screen.getByRole("button", { name: "Tải lại ảnh" });
+    const reloadBtn = await screen.findByRole("button", {
+      name: "Tải lại ảnh",
+    });
     fireEvent.click(reloadBtn);
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Tải lại ảnh" })).toBeEnabled();
+      expect(
+        screen.getByRole("button", { name: "Tải lại ảnh" }),
+      ).toBeEnabled();
     });
     expect(screen.getByText("150%")).toBeInTheDocument();
 
@@ -336,12 +353,13 @@ describe("ZoneEditorPage", () => {
       expect(cameraSelect.value).toBe("cam-2");
       expect(screen.getByText("100%")).toBeInTheDocument();
     });
+    await waitForEditorReady(/B-01/);
   });
 
   it("clears stale local validation errors when switching to a saved zone", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    const zoneABtn = await waitForEditorReady();
     fireEvent.click(screen.getByRole("button", { name: "Lưu vùng" }));
 
     expect(screen.getByText(/Vui lòng nhập tên vùng\./)).toBeInTheDocument();
@@ -363,7 +381,7 @@ describe("ZoneEditorPage", () => {
   it("closes draft polygon when clicking vertex 1 with at least 3 vertices", async () => {
     render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    await screen.findByRole("button", { name: /A-01/ });
+    await waitForEditorReady();
 
     const addVertexBtn = screen.getByRole("button", { name: "Thêm đỉnh" });
     fireEvent.click(addVertexBtn);
@@ -386,7 +404,7 @@ describe("ZoneEditorPage", () => {
   it("collapses coordinate precision table in details by default and auto-opens on polygon validation error", async () => {
     const { container } = render(<ZoneEditorPage onNavigate={vi.fn()} />);
 
-    await screen.findByRole("button", { name: /A-01/ });
+    await waitForEditorReady();
 
     const details = container.querySelector("details.zone-form__details");
     expect(details).not.toBeNull();
@@ -406,7 +424,7 @@ describe("ZoneEditorPage", () => {
   it("preselects camera specified via initialCameraId deep-link prop", async () => {
     render(<ZoneEditorPage initialCameraId="cam-2" onNavigate={vi.fn()} />);
 
-    expect(await screen.findByRole("button", { name: /B-01/ })).toBeInTheDocument();
+    expect(await waitForEditorReady(/B-01/)).toBeInTheDocument();
     const cameraSelect = screen.getByLabelText(
       "Camera đang chọn",
     ) as HTMLSelectElement;
