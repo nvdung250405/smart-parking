@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchProtectedImageBlob, isApiError } from "../../api/client";
 import type { SnapshotMeta } from "../../api/types";
 import { isAbortError } from "../../lib/errors";
-import { formatLocalTime } from "../../lib/geometry";
+import { formatLocalTime } from "../../lib/format";
 
 export interface EvidenceImageProps {
   snapshot: SnapshotMeta | null;
