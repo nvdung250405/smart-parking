@@ -54,7 +54,7 @@ function patchCameraLastFrameAt(
     if (cam.camera_id !== cameraId) {
       return cam;
     }
-    if (cam.last_frame_at === timestamp) {
+    if (cam.last_frame_at !== null && timestamp <= cam.last_frame_at) {
       return cam;
     }
     changed = true;
@@ -166,7 +166,7 @@ export function useLiveMonitor(): LiveMonitorState {
   const camerasRef = useRef<CameraResponse[]>([]);
   const slotsRef = useRef<SlotStatusDetail[]>([]);
   const summaryRef = useRef<LotOccupancySummary | null>(null);
-  const resyncAbortRef = useRef<AbortController | null>(null);
+  const snapshotAbortRef = useRef<AbortController | null>(null);
   const prevSseStateRef = useRef<SseConnectionState>("connecting");
 
   useEffect(() => {
@@ -259,19 +259,22 @@ export function useLiveMonitor(): LiveMonitorState {
     [],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchSnapshotData(controller.signal, false);
-    return () => {
-      controller.abort();
-    };
-  }, [reloadToken, fetchSnapshotData]);
+  const runSnapshotFetch = useCallback(
+    (silent: boolean) => {
+      snapshotAbortRef.current?.abort();
+      const controller = new AbortController();
+      snapshotAbortRef.current = controller;
+      void fetchSnapshotData(controller.signal, silent);
+    },
+    [fetchSnapshotData],
+  );
 
   useEffect(() => {
+    runSnapshotFetch(false);
     return () => {
-      resyncAbortRef.current?.abort();
+      snapshotAbortRef.current?.abort();
     };
-  }, []);
+  }, [reloadToken, runSnapshotFetch]);
 
   const applySseBatch = useCallback((events: readonly QueuedSseEvent[]) => {
     let nextCameras = camerasRef.current;
@@ -401,16 +404,18 @@ export function useLiveMonitor(): LiveMonitorState {
           break;
         }
         case "violation_ended": {
-          const { camera_id, ended_at } = item.data;
+          const { camera_id, ended_at, termination_reason } = item.data;
           latestTimestamp = ended_at;
-          const patched = patchCameraLastFrameAt(
-            nextCameras,
-            camera_id,
-            ended_at,
-          );
-          if (patched.changed) {
-            nextCameras = patched.cameras;
-            camerasChanged = true;
+          if (termination_reason !== "CAMERA_OFFLINE") {
+            const patched = patchCameraLastFrameAt(
+              nextCameras,
+              camera_id,
+              ended_at,
+            );
+            if (patched.changed) {
+              nextCameras = patched.cameras;
+              camerasChanged = true;
+            }
           }
           if (violationMutations === null) {
             violationMutations = [];
@@ -495,13 +500,10 @@ export function useLiveMonitor(): LiveMonitorState {
       setSseState(nextState);
 
       if (previous === "reconnecting" && nextState === "connected") {
-        resyncAbortRef.current?.abort();
-        const controller = new AbortController();
-        resyncAbortRef.current = controller;
-        void fetchSnapshotData(controller.signal, true);
+        runSnapshotFetch(true);
       }
     },
-    [fetchSnapshotData],
+    [runSnapshotFetch],
   );
 
   useEffect(() => {
@@ -519,32 +521,42 @@ export function useLiveMonitor(): LiveMonitorState {
     setReloadToken((prev) => prev + 1);
   }, []);
 
-  const acknowledgeViolation = useCallback(async (violationId: string) => {
-    setActionError(null);
-    setAcknowledgingIds((prev) => {
-      const next = new Set(prev);
-      next.add(violationId);
-      return next;
-    });
-    try {
-      await updateViolationStatus(violationId, { status: "ACKNOWLEDGED" });
-      setOpenViolations((prev) =>
-        prev.filter((v) => v.violation_id !== violationId),
-      );
-    } catch (err: unknown) {
-      setActionError(
-        isApiError(err)
-          ? err.message
-          : "Không thể xác nhận cảnh báo vi phạm. Vui lòng thử lại.",
-      );
-    } finally {
+  const acknowledgeViolation = useCallback(
+    async (violationId: string) => {
+      setActionError(null);
       setAcknowledgingIds((prev) => {
         const next = new Set(prev);
-        next.delete(violationId);
+        next.add(violationId);
         return next;
       });
-    }
-  }, []);
+      try {
+        await updateViolationStatus(violationId, { status: "ACKNOWLEDGED" });
+        setOpenViolations((prev) =>
+          prev.filter((v) => v.violation_id !== violationId),
+        );
+      } catch (err: unknown) {
+        if (isApiError(err) && err.status === 409) {
+          setOpenViolations((prev) =>
+            prev.filter((v) => v.violation_id !== violationId),
+          );
+          runSnapshotFetch(true);
+        } else {
+          setActionError(
+            isApiError(err)
+              ? err.message
+              : "Không thể xác nhận cảnh báo vi phạm. Vui lòng thử lại.",
+          );
+        }
+      } finally {
+        setAcknowledgingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(violationId);
+          return next;
+        });
+      }
+    },
+    [runSnapshotFetch],
+  );
 
   const applyViolationUpdate = useCallback((updated: ViolationResponse) => {
     setOpenViolations((prev) => {

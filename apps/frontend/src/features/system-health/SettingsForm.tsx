@@ -290,6 +290,22 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
     }
   };
 
+  const updateDraftField = <K extends keyof SettingsDraft>(
+    field: K,
+    value: SettingsDraft[K],
+  ): void => {
+    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setSuccessMessage(null);
+    setFieldErrors((prev) => {
+      if (!prev[field]) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const handleReset = (): void => {
     if (!savedSettings) {
       return;
@@ -396,9 +412,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-ttl-days-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev ? { ...prev, ttl_days: event.target.value } : prev,
-                  );
+                  updateDraftField("ttl_days", event.target.value);
                 }}
               />
               <span id="setting-ttl-days-hint" className="field-hint">
@@ -428,11 +442,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-snapshot-quota-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, snapshot_quota_mb: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("snapshot_quota_mb", event.target.value);
                 }}
               />
               <span id="setting-snapshot-quota-hint" className="field-hint">
@@ -465,11 +475,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-debounce-occupied-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, debounce_occupied_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("debounce_occupied_sec", event.target.value);
                 }}
               />
               <span id="setting-debounce-occupied-hint" className="field-hint">
@@ -499,11 +505,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-debounce-empty-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, debounce_empty_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("debounce_empty_sec", event.target.value);
                 }}
               />
               <span id="setting-debounce-empty-hint" className="field-hint">
@@ -533,11 +535,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-grace-period-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, grace_period_sec: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("grace_period_sec", event.target.value);
                 }}
               />
               <span id="setting-grace-period-hint" className="field-hint">
@@ -572,13 +570,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-default-violation-threshold-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          default_violation_threshold_sec: event.target.value,
-                        }
-                      : prev,
+                  updateDraftField(
+                    "default_violation_threshold_sec",
+                    event.target.value,
                   );
                 }}
               />
@@ -615,13 +609,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-camera-offline-timeout-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          camera_offline_timeout_sec: event.target.value,
-                        }
-                      : prev,
+                  updateDraftField(
+                    "camera_offline_timeout_sec",
+                    event.target.value,
                   );
                 }}
               />
@@ -655,11 +645,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     : "setting-bottom-band-hint"
                 }
                 onChange={(event) => {
-                  setDraft((prev) =>
-                    prev
-                      ? { ...prev, bottom_band_ratio: event.target.value }
-                      : prev,
-                  );
+                  updateDraftField("bottom_band_ratio", event.target.value);
                 }}
               />
               <span id="setting-bottom-band-hint" className="field-hint">
@@ -685,13 +671,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                       : "setting-lan-readonly-hint"
                   }
                   onChange={(event) => {
-                    setDraft((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            lan_readonly_enabled: event.target.checked,
-                          }
-                        : prev,
+                    updateDraftField(
+                      "lan_readonly_enabled",
+                      event.target.checked,
                     );
                   }}
                 />

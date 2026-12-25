@@ -430,7 +430,7 @@ export function ViolationsPage() {
         />
       ) : null}
 
-      {!loading && !errorMessage && items.length === 0 ? (
+      {!loading && !errorMessage && !dateRangeInvalid && items.length === 0 ? (
         <StatePanel
           variant="empty"
           title="Không có vi phạm phù hợp"
@@ -468,6 +468,9 @@ export function ViolationsPage() {
                       key={item.violation_id}
                       className={`violations-row${isSelected ? " violations-row--selected" : ""}`}
                       onClick={() => {
+                        if (window.getSelection()?.toString()) {
+                          return;
+                        }
                         setSelectedViolation(item);
                       }}
                     >

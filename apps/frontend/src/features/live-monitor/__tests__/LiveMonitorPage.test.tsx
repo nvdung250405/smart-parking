@@ -10,6 +10,7 @@ import type {
   ZoneListResponse,
 } from "../../../api/types";
 import { formatLocalTime } from "../../../lib/geometry";
+import { subscribeMonitoringEvents } from "../../../api/sse";
 import { CameraFeedCard } from "../CameraFeedCard";
 import { LiveMonitorPage } from "../LiveMonitorPage";
 
@@ -732,5 +733,102 @@ describe("LiveMonitorPage", () => {
         screen.queryByText("Không thể tải màn hình giám sát"),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("forces SSE reconnect via inactivity watchdog when no events arrive within timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const states: string[] = [];
+      const unsubscribe = subscribeMonitoringEvents({
+        lotId: "default-lot",
+        inactivityTimeoutMs: 45_000,
+        onBatch: vi.fn(),
+        onConnectionStateChange: (state) => {
+          states.push(state);
+        },
+      });
+
+      expect(FakeEventSource.instances).toHaveLength(1);
+      const firstSource = FakeEventSource.instances[0];
+      expect(firstSource).toBeDefined();
+
+      firstSource?.dispatchLifecycleEvent("open");
+      vi.advanceTimersByTime(30_000);
+      firstSource?.dispatchNamedEvent("heartbeat", {
+        server_time: "2026-12-24T10:00:30Z",
+      });
+
+      vi.advanceTimersByTime(30_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(firstSource?.closeCount).toBe(0);
+
+      vi.advanceTimersByTime(15_000);
+      expect(firstSource?.closeCount).toBe(1);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(states[states.length - 1]).toBe("reconnecting");
+
+      unsubscribe();
+      expect(FakeEventSource.instances[1]?.closeCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not overwrite camera last_frame_at on violation_ended with CAMERA_OFFLINE", async () => {
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+    await screen.findByTestId("kpi-empty");
+
+    const source = FakeEventSource.instances[0];
+    const initialFrameText = `Khung cuối: ${formatLocalTime("2026-12-24T10:00:00Z")}`;
+    expect(screen.getByText(initialFrameText)).toBeInTheDocument();
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_opened", {
+        violation: {
+          violation_id: "vio-cam-drop",
+          camera_id: "cam-1",
+          zone_id: "np-1",
+          camera_name_snapshot: "Camera Cổng A",
+          zone_label_snapshot: "NP-01",
+          started_at: "2026-12-24T10:00:00Z",
+          detected_at: "2026-12-24T10:00:00Z",
+          ended_at: null,
+          termination_reason: null,
+          duration_sec: 15,
+          status: "OPEN",
+          acknowledged_at: null,
+          resolved_at: null,
+          snapshot: null,
+        } satisfies ViolationResponse,
+      });
+    });
+
+    await screen.findByTestId("open-violation-vio-cam-drop");
+
+    act(() => {
+      source?.dispatchNamedEvent("violation_ended", {
+        violation_id: "vio-cam-drop",
+        camera_id: "cam-1",
+        zone_id: "np-1",
+        ended_at: "2026-12-24T10:05:00Z",
+        termination_reason: "CAMERA_OFFLINE",
+        duration_sec: 300,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId("open-violation-vio-cam-drop")).getByText(
+          "Mất tín hiệu",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(initialFrameText)).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        `Khung cuối: ${formatLocalTime("2026-12-24T10:05:00Z")}`,
+      ),
+    ).not.toBeInTheDocument();
   });
 });

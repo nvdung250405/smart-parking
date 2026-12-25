@@ -406,4 +406,122 @@ describe("ViolationsPage", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("does not re-fetch evidence JPEG when violation status changes from OPEN to ACKNOWLEDGED", async () => {
+    const user = userEvent.setup();
+    const initialViolation = makeViolation({
+      violation_id: "vio-norefetch",
+      status: "OPEN",
+    });
+    let imageFetchCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        return jsonResponse({
+          items: [initialViolation],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "GET" && url === "/api/v1/snapshots/snap-1/image") {
+        imageFetchCount += 1;
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      if (method === "PATCH" && url === "/api/v1/violations/vio-norefetch") {
+        return jsonResponse({
+          ...initialViolation,
+          status: "ACKNOWLEDGED",
+          acknowledged_at: "2026-05-01T10:15:00Z",
+          snapshot: initialViolation.snapshot
+            ? { ...initialViolation.snapshot }
+            : null,
+        } satisfies ViolationResponse);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-01")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(
+      await within(dialog).findByText(
+        "Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm",
+      ),
+    ).toBeInTheDocument();
+    expect(imageFetchCount).toBe(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+    expect(await within(dialog).findByText("Đã xác nhận")).toBeInTheDocument();
+    expect(imageFetchCount).toBe(1);
+  });
+
+  it("shows Thử lại ảnh button on evidence fetch failure and retries on click", async () => {
+    const user = userEvent.setup();
+    let imageAttempts = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        return jsonResponse({
+          items: [makeViolation()],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "GET" && url === "/api/v1/snapshots/snap-1/image") {
+        imageAttempts += 1;
+        if (imageAttempts === 1) {
+          return jsonResponse(
+            {
+              error_code: "INTERNAL_ERROR",
+              message: "Tạm thời không đọc được ảnh bằng chứng.",
+              details: [],
+              request_id: "req-img-err",
+            } satisfies ErrorResponse,
+            500,
+          );
+        }
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-01")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
+    const dialog = await screen.findByRole("dialog");
+
+    const retryImageBtn = await within(dialog).findByRole("button", {
+      name: "Thử lại ảnh",
+    });
+    expect(imageAttempts).toBe(1);
+
+    await user.click(retryImageBtn);
+
+    expect(
+      await within(dialog).findByText(
+        "Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm",
+      ),
+    ).toBeInTheDocument();
+    expect(imageAttempts).toBe(2);
+  });
 });

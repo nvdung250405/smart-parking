@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { isApiError, updateViolationStatus } from "../../api/client";
+import {
+  getViolation,
+  isApiError,
+  updateViolationStatus,
+} from "../../api/client";
 import type {
   TerminationReason,
   ViolationResponse,
@@ -64,6 +68,9 @@ export function ViolationDetailModal({
   }, []);
 
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSubmittingStatus(null);
     setErrorMessage(null);
   }, [violation.violation_id]);
 
@@ -96,6 +103,17 @@ export function ViolationDetailModal({
           setErrorMessage(
             `Không thể chuyển trạng thái vi phạm: ${error.message}`,
           );
+          try {
+            const fresh = await getViolation(
+              violation.violation_id,
+              controller.signal,
+            );
+            if (!controller.signal.aborted) {
+              onUpdated(fresh);
+            }
+          } catch {
+            // Keep the conflict error visible if refresh fails.
+          }
         } else {
           setErrorMessage(error.message);
         }

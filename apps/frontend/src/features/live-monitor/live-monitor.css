@@ -267,12 +267,12 @@
 
 @media (max-width: 1120px) {
   .live-monitor__content {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 560px) {
   .live-monitor__cameras {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

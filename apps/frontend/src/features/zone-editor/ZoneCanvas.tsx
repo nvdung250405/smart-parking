@@ -96,10 +96,12 @@ export function ZoneCanvas({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const polygonDragRef = useRef<PolygonDragState | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
+  const zoomRef = useRef(MIN_ZOOM);
 
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [isDraggingPolygon, setIsDraggingPolygon] = useState(false);
   const [zoom, setZoom] = useState(MIN_ZOOM);
+  zoomRef.current = zoom;
   const [panMode, setPanMode] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
@@ -164,6 +166,7 @@ export function ZoneCanvas({
 
   const applyZoom = useCallback((nextValue: number) => {
     const clamped = clampZoom(nextValue);
+    zoomRef.current = clamped;
     setZoom(clamped);
     if (clamped <= MIN_ZOOM) {
       setPanMode(false);
@@ -193,22 +196,14 @@ export function ZoneCanvas({
       }
       event.preventDefault();
       const delta = event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
-      setZoom((prev) => {
-        const next = clampZoom(prev + delta);
-        if (next <= MIN_ZOOM) {
-          setPanMode(false);
-          setIsPanning(false);
-          panDragRef.current = null;
-        }
-        return next;
-      });
+      applyZoom(zoomRef.current + delta);
     };
 
     viewportEl.addEventListener("wheel", handleWheel, { passive: false });
     return () => {
       viewportEl.removeEventListener("wheel", handleWheel);
     };
-  }, []);
+  }, [applyZoom]);
 
   const mediaRect = useMemo(
     () => computeContainedMediaRect(containerSize, naturalSize),
@@ -233,6 +228,8 @@ export function ZoneCanvas({
   );
 
   const drawingDisabled = mode === "draw" && snapshotOffline;
+  const isActivelyDrawing =
+    mode === "draw" && !draftClosed && draftPolygon.length > 0;
   const canAddPoint =
     !activePanMode &&
     mode === "draw" &&
@@ -243,6 +240,69 @@ export function ZoneCanvas({
     !activePanMode &&
     (mode === "edit" || draftClosed) &&
     draftPolygon.length >= 3;
+
+  useEffect(() => {
+    if (mode !== "draw" || draftClosed) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="alertdialog"], [role="dialog"]')) {
+        return;
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "z"
+      ) {
+        if (draftPolygon.length > 0) {
+          event.preventDefault();
+          onUndoDraftPoint();
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        if (draftPolygon.length > 0) {
+          event.preventDefault();
+          onClearDraft();
+        }
+        return;
+      }
+      if (event.key === "Enter") {
+        if (target && (target.tagName === "BUTTON" || target.tagName === "A")) {
+          return;
+        }
+        if (draftPolygon.length >= 3 && !drawingDisabled) {
+          event.preventDefault();
+          onCloseDraft();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    mode,
+    draftClosed,
+    draftPolygon.length,
+    drawingDisabled,
+    onUndoDraftPoint,
+    onClearDraft,
+    onCloseDraft,
+  ]);
 
   const handleViewportPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>,
@@ -381,6 +441,15 @@ export function ZoneCanvas({
       return;
     }
     event.stopPropagation();
+    if (
+      index === 0 &&
+      mode === "draw" &&
+      !draftClosed &&
+      draftPolygon.length >= 3
+    ) {
+      onCloseDraft();
+      return;
+    }
     setDraggingIndex(index);
     if (typeof event.currentTarget.setPointerCapture === "function") {
       try {
@@ -647,7 +716,7 @@ export function ZoneCanvas({
                   className="zone-canvas__zone-group"
                   data-testid={`canvas-zone-${zone.zone_id}`}
                   onClick={(event) => {
-                    if (activePanMode) {
+                    if (activePanMode || isActivelyDrawing) {
                       return;
                     }
                     event.stopPropagation();
@@ -661,7 +730,7 @@ export function ZoneCanvas({
                     strokeWidth={5}
                     strokeDasharray={isNoParking ? "8 5" : undefined}
                     strokeLinejoin="round"
-                    data-interactive-zone="true"
+                    data-interactive-zone={isActivelyDrawing ? undefined : "true"}
                   />
                   <polygon
                     points={pts}
@@ -670,7 +739,7 @@ export function ZoneCanvas({
                     strokeWidth={2.5}
                     strokeDasharray={isNoParking ? "8 5" : undefined}
                     strokeLinejoin="round"
-                    data-interactive-zone="true"
+                    data-interactive-zone={isActivelyDrawing ? undefined : "true"}
                   />
                   {showLabels ? (
                     <g
@@ -690,7 +759,7 @@ export function ZoneCanvas({
                         className="zone-canvas__label-bg"
                         stroke={stroke}
                         strokeWidth={1}
-                        data-interactive-zone="true"
+                        data-interactive-zone={isActivelyDrawing ? undefined : "true"}
                       />
                       <text
                         x={0}
@@ -774,6 +843,21 @@ export function ZoneCanvas({
                   strokeWidth={2.5}
                   className="zone-canvas__handle"
                   data-interactive-zone="true"
+                  data-testid={`draft-vertex-${index}`}
+                  onClick={(event) => {
+                    if (activePanMode) {
+                      return;
+                    }
+                    event.stopPropagation();
+                    if (
+                      index === 0 &&
+                      mode === "draw" &&
+                      !draftClosed &&
+                      draftPolygon.length >= 3
+                    ) {
+                      onCloseDraft();
+                    }
+                  }}
                   onPointerDown={(event) => {
                     handleVertexPointerDown(index, event);
                   }}

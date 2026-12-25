@@ -54,6 +54,12 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
   }, [cameras]);
 
   useEffect(() => {
+    if (cameraId && !cameras.some((cam) => cam.camera_id === cameraId)) {
+      setCameraId("");
+    }
+  }, [cameraId, cameras]);
+
+  useEffect(() => {
     listAbortRef.current?.abort();
     moreAbortRef.current?.abort();
     setLoadingMore(false);

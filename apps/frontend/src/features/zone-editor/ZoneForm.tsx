@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type {
   NormalizedPoint,
   ZoneCreateRequest,
@@ -24,6 +24,7 @@ export interface ZoneFormProps {
   saving: boolean;
   deleting: boolean;
   createDisabled?: boolean;
+  duplicateDisabled?: boolean;
   submitError: string | null;
   fieldErrors: Readonly<Record<string, string>>;
   onLabelChange: (value: string) => void;
@@ -53,6 +54,7 @@ export function ZoneForm({
   saving,
   deleting,
   createDisabled = false,
+  duplicateDisabled = false,
   submitError,
   fieldErrors,
   onLabelChange,
@@ -71,6 +73,45 @@ export function ZoneForm({
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [wholeMoveStep, setWholeMoveStep] = useState<number>(0.01);
+
+  const selectedZoneId = selectedZone?.zone_id ?? null;
+
+  useEffect(() => {
+    setLocalErrors({});
+  }, [selectedZoneId, mode]);
+
+  useEffect(() => {
+    setLocalErrors((prev) => {
+      if (!prev.label) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy.label;
+      return copy;
+    });
+  }, [label]);
+
+  useEffect(() => {
+    setLocalErrors((prev) => {
+      if (!prev.violation_threshold_sec) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy.violation_threshold_sec;
+      return copy;
+    });
+  }, [thresholdSec]);
+
+  useEffect(() => {
+    setLocalErrors((prev) => {
+      if (!prev.polygon) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy.polygon;
+      return copy;
+    });
+  }, [polygon]);
 
   const mergedError = (field: string): string | undefined =>
     localErrors[field] ?? fieldErrors[field];
@@ -138,6 +179,9 @@ export function ZoneForm({
     axis: 0 | 1,
     rawValue: string,
   ): void => {
+    if (rawValue.trim() === "") {
+      return;
+    }
     const current = polygon[index];
     if (!current) {
       return;
@@ -504,7 +548,7 @@ export function ZoneForm({
                 type="button"
                 className="btn"
                 onClick={onDuplicateZone}
-                disabled={busy}
+                disabled={busy || duplicateDisabled}
               >
                 Nhân bản vùng
               </button>

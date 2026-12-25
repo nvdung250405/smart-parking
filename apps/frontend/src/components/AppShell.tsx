@@ -64,7 +64,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           })}
         </nav>
       </aside>
-      <main className="app-main" id="main-content">
+      <main className="app-main" id="main-content" tabIndex={-1}>
         {children}
       </main>
     </div>

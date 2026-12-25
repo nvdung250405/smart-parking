@@ -337,4 +337,49 @@ describe("ZoneEditorPage", () => {
       expect(screen.getByText("100%")).toBeInTheDocument();
     });
   });
+
+  it("clears stale local validation errors when switching to a saved zone", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await screen.findByRole("button", { name: /A-01/ });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu vùng" }));
+
+    expect(screen.getByText(/Vui lòng nhập tên vùng\./)).toBeInTheDocument();
+    expect(screen.getByText(/Đa giác cần tối thiểu 3 đỉnh\./)).toBeInTheDocument();
+
+    fireEvent.click(zoneABtn);
+
+    expect(
+      screen.queryByText(/Vui lòng nhập tên vùng\./),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Đa giác cần tối thiểu 3 đỉnh\./),
+    ).not.toBeInTheDocument();
+    expect((screen.getByLabelText("Tên vùng") as HTMLInputElement).value).toBe(
+      "A-01",
+    );
+  });
+
+  it("closes draft polygon when clicking vertex 1 with at least 3 vertices", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await screen.findByRole("button", { name: /A-01/ });
+
+    const addVertexBtn = screen.getByRole("button", { name: "Thêm đỉnh" });
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+
+    expect(screen.queryByTestId("active-zone-polygon")).not.toBeInTheDocument();
+    const closePolygonBtn = screen.getByRole("button", {
+      name: "Đóng đa giác",
+    });
+    expect(closePolygonBtn).toBeEnabled();
+
+    const firstVertexHandle = screen.getByTestId("draft-vertex-0");
+    fireEvent.pointerDown(firstVertexHandle);
+
+    expect(screen.getByTestId("active-zone-polygon")).toBeInTheDocument();
+    expect(closePolygonBtn).toBeDisabled();
+  });
 });

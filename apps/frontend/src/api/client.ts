@@ -130,7 +130,17 @@ async function requestJson<T>(
   if (!response.ok) {
     throw await parseApiError(response);
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError(
+      response.status,
+      "INVALID_RESPONSE",
+      "Phản hồi từ máy chủ không đúng định dạng JSON.",
+      [],
+      null,
+    );
+  }
 }
 
 async function requestVoid(
@@ -400,7 +410,27 @@ export async function fetchProtectedImageBlob(
   if (!response.ok) {
     throw await parseApiError(response);
   }
-  return await response.blob();
+  const contentType = response.headers.get("content-type");
+  if (contentType && !contentType.toLowerCase().startsWith("image/")) {
+    throw new ApiError(
+      response.status,
+      "INVALID_IMAGE_RESPONSE",
+      "Phản hồi từ máy chủ không phải định dạng ảnh hợp lệ.",
+      [],
+      response.headers.get("X-Request-Id"),
+    );
+  }
+  const blob = await response.blob();
+  if (blob.size <= 0) {
+    throw new ApiError(
+      response.status,
+      "EMPTY_IMAGE_RESPONSE",
+      "Ảnh nhận được từ máy chủ bị rỗng.",
+      [],
+      response.headers.get("X-Request-Id"),
+    );
+  }
+  return blob;
 }
 
 export function getCameraStreamUrl(cameraId: string): string {

@@ -472,4 +472,68 @@ describe("SystemHealthPage", () => {
       expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     });
   });
+
+  it("requires source_uri when switching sourceType during edit and closes edit form if edited camera is deleted", async () => {
+    const user = userEvent.setup();
+    let patchCalls = 0;
+    let deleted = false;
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(deleted ? { items: [] } : makeCameras());
+      }
+      if (method === "PATCH" && url === "/api/v1/cameras/cam-1") {
+        patchCalls += 1;
+        return jsonResponse(makeCameras().items[0]);
+      }
+      if (method === "DELETE" && url === "/api/v1/cameras/cam-1") {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const cameraSection = await screen.findByRole("region", {
+      name: "Quản lý camera",
+    });
+    const editBtn = await within(cameraSection).findByRole("button", {
+      name: "Sửa",
+    });
+    await user.click(editBtn);
+
+    const editForm = within(cameraSection).getByRole("form", {
+      name: "Chỉnh sửa camera",
+    });
+    const sourceTypeSelect = within(editForm).getByLabelText("Loại nguồn");
+    await user.selectOptions(sourceTypeSelect, "VIDEO_FILE");
+
+    await user.click(
+      within(editForm).getByRole("button", { name: "Lưu thay đổi" }),
+    );
+
+    expect(
+      await within(editForm).findByText(
+        /Vui lòng nhập nguồn video \/ RTSP URI mới khi đổi loại nguồn/,
+      ),
+    ).toBeInTheDocument();
+    expect(patchCalls).toBe(0);
+
+    const deleteBtn = within(cameraSection).getByRole("button", {
+      name: "Xóa",
+    });
+    await user.click(deleteBtn);
+
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận xóa" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(cameraSection).queryByRole("form", { name: "Chỉnh sửa camera" }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

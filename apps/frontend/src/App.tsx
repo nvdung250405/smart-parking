@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell, type AppRoute } from "./components/AppShell";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -33,6 +33,10 @@ export function App() {
   );
   const [isRouteDirty, setIsRouteDirty] = useState(false);
   const [pendingRoute, setPendingRoute] = useState<AppRoute | null>(null);
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
+  const isRouteDirtyRef = useRef<boolean>(isRouteDirty);
+  isRouteDirtyRef.current = isRouteDirty;
 
   useEffect(() => {
     document.title = ROUTE_TITLES[route];
@@ -40,9 +44,18 @@ export function App() {
 
   useEffect(() => {
     const handlePopState = (): void => {
+      const targetRoute = normalizeRoute(window.location.pathname);
+      if (targetRoute === routeRef.current) {
+        return;
+      }
+      if (isRouteDirtyRef.current) {
+        window.history.pushState(null, "", routeRef.current);
+        setPendingRoute(targetRoute);
+        return;
+      }
       setIsRouteDirty(false);
       setPendingRoute(null);
-      setRoute(normalizeRoute(window.location.pathname));
+      setRoute(targetRoute);
     };
     window.addEventListener("popstate", handlePopState);
     return () => {

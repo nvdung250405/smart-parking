@@ -196,6 +196,7 @@ describe("AppShell skip link", () => {
 
     const main = screen.getByRole("main");
     expect(main).toHaveAttribute("id", "main-content");
+    expect(main).toHaveAttribute("tabindex", "-1");
   });
 });
 
@@ -302,6 +303,42 @@ describe("App document title", () => {
     );
     await waitFor(() => {
       expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+    });
+  });
+
+  it("guards browser popstate navigation with ConfirmDialog when form has unsaved edits", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    const ttlInput = await screen.findByLabelText(/Thời gian lưu ảnh bằng chứng/);
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "18");
+
+    window.history.replaceState(null, "", "/");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Rời khỏi trang hiện tại?"),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/health");
+
+    await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/health");
+    expect((ttlInput as HTMLInputElement).value).toBe("18");
+
+    window.history.replaceState(null, "", "/");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    const dialog2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Rời trang" }),
+    );
+    await waitFor(() => {
+      expect(document.title).toBe("Giám sát trực tiếp — Smart Parking");
+      expect(window.location.pathname).toBe("/");
     });
   });
 });

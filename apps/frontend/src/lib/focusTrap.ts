@@ -130,9 +130,28 @@ export function useModalFocusTrap(
       }
     };
 
+    const handleFocusIn = (event: FocusEvent): void => {
+      const currentContainer = containerRef.current;
+      if (!currentContainer) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof Node && currentContainer.contains(target)) {
+        return;
+      }
+      if (currentContainer.hasAttribute("tabindex")) {
+        currentContainer.focus();
+        return;
+      }
+      const focusables = getFocusableElements(currentContainer);
+      focusables[0]?.focus();
+    };
+
     document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("focusin", handleFocusIn);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("focusin", handleFocusIn);
       if (previousFocus && previousFocus.isConnected) {
         previousFocus.focus();
       }

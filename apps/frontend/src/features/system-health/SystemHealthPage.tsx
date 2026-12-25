@@ -80,7 +80,7 @@ export function SystemHealthPage({
         );
       })
       .finally(() => {
-        if (!controller.signal.aborted && showSpinner) {
+        if (!controller.signal.aborted) {
           setHealthLoading(false);
         }
       });
