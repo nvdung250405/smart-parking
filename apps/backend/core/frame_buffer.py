@@ -9,6 +9,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from .errors import AppError
+
+DEFAULT_MAX_VIEWERS_PER_CAMERA = 16
+
 
 @dataclass
 class _FrameSlot:
@@ -20,8 +24,10 @@ class _FrameSlot:
 class FrameBuffer:
     """Thread-safe latest-frame cache tracking on-demand streaming interest."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_viewers_per_camera: int = DEFAULT_MAX_VIEWERS_PER_CAMERA) -> None:
+        self._max_viewers_per_camera = max(1, max_viewers_per_camera)
         self._lock = threading.Lock()
+        self._closed = False
         self._frames: dict[str, _FrameSlot] = {}
         self._seq_counters: dict[str, int] = {}
         self._viewers: dict[str, int] = {}
@@ -75,10 +81,12 @@ class FrameBuffer:
         last_seq: int,
         timeout_sec: float = 2.0,
     ) -> tuple[int, bytes] | None:
-        """Await a frame newer than last_seq, returning None on timeout or clear."""
+        """Await a frame newer than last_seq, returning None on timeout, clear, or close."""
         loop = asyncio.get_running_loop()
         event = asyncio.Event()
         with self._lock:
+            if self._closed:
+                return None
             slot = self._frames.get(camera_id)
             if slot is not None and slot.seq != last_seq:
                 return (slot.seq, slot.jpeg_bytes)
@@ -97,25 +105,42 @@ class FrameBuffer:
                         self._waiters.pop(camera_id, None)
 
         with self._lock:
+            if self._closed:
+                return None
             slot = self._frames.get(camera_id)
             if slot is not None and slot.seq != last_seq:
                 return (slot.seq, slot.jpeg_bytes)
             return None
 
+    def acquire_viewer_slot(self, camera_id: str) -> None:
+        """Reserve an MJPEG viewer slot for camera_id or raise 503 if at capacity."""
+        with self._lock:
+            current = self._viewers.get(camera_id, 0)
+            if current >= self._max_viewers_per_camera:
+                raise AppError(
+                    status_code=503,
+                    error_code="SERVICE_UNAVAILABLE",
+                    message="Too many concurrent video stream viewers for this camera.",
+                )
+            self._viewers[camera_id] = current + 1
+
+    def release_viewer_slot(self, camera_id: str) -> None:
+        """Release a previously reserved MJPEG viewer slot for camera_id."""
+        with self._lock:
+            remaining = self._viewers.get(camera_id, 1) - 1
+            if remaining <= 0:
+                self._viewers.pop(camera_id, None)
+            else:
+                self._viewers[camera_id] = remaining
+
     @contextmanager
     def acquire_viewer(self, camera_id: str) -> Iterator[None]:
         """Increment active MJPEG viewer count and guarantee release on exit."""
-        with self._lock:
-            self._viewers[camera_id] = self._viewers.get(camera_id, 0) + 1
+        self.acquire_viewer_slot(camera_id)
         try:
             yield
         finally:
-            with self._lock:
-                remaining = self._viewers.get(camera_id, 1) - 1
-                if remaining <= 0:
-                    self._viewers.pop(camera_id, None)
-                else:
-                    self._viewers[camera_id] = remaining
+            self.release_viewer_slot(camera_id)
 
     def get_viewer_count(self, camera_id: str) -> int:
         with self._lock:
@@ -143,3 +168,10 @@ class FrameBuffer:
             self._frames.pop(camera_id, None)
             self._snapshot_demand_until.pop(camera_id, None)
             self._notify_waiters(camera_id)
+
+    def close_all(self) -> None:
+        """Mark buffer closed and wake all waiting MJPEG consumers immediately."""
+        with self._lock:
+            self._closed = True
+            for camera_id in list(self._waiters):
+                self._notify_waiters(camera_id)

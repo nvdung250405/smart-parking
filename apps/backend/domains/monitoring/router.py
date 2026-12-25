@@ -30,7 +30,7 @@ def _repo(request: Request) -> MonitoringRepository:
     operation_id="get_lot_summary",
     response_model=LotOccupancySummary,
 )
-async def get_lot_summary(
+def get_lot_summary(
     request: Request,
     lot_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> dict[str, Any]:
@@ -42,7 +42,7 @@ async def get_lot_summary(
     operation_id="list_lot_slots",
     response_model=LotSlotsResponse,
 )
-async def list_lot_slots(
+def list_lot_slots(
     request: Request,
     lot_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
     camera_id: Annotated[str | None, Query(min_length=1, pattern=r"\S")] = None,
@@ -60,7 +60,7 @@ async def list_lot_slots(
     operation_id="list_camera_slots",
     response_model=CameraSlotsResponse,
 )
-async def list_camera_slots(
+def list_camera_slots(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> dict[str, Any]:
@@ -80,37 +80,43 @@ async def stream_monitoring_events(
     resolved_lot_id = lot_id.strip()
     resolved_camera_id = camera_id.strip() if camera_id is not None else None
     db = request.app.state.db
-    with db.connection() as conn:
-        lot_row = conn.execute(
-            "SELECT 1 FROM parking_lots WHERE lot_id = ?",
-            (resolved_lot_id,),
-        ).fetchone()
-        if lot_row is None:
-            raise AppError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                message="Parking lot not found.",
-            )
-        if resolved_camera_id is not None:
-            cam_row = conn.execute(
-                "SELECT 1 FROM cameras WHERE camera_id = ? AND deleted_at IS NULL",
-                (resolved_camera_id,),
+
+    def _verify_targets() -> None:
+        with db.connection() as conn:
+            lot_row = conn.execute(
+                "SELECT 1 FROM parking_lots WHERE lot_id = ?",
+                (resolved_lot_id,),
             ).fetchone()
-            if cam_row is None:
+            if lot_row is None:
                 raise AppError(
                     status_code=404,
                     error_code="NOT_FOUND",
-                    message="Camera not found.",
+                    message="Parking lot not found.",
                 )
+            if resolved_camera_id is not None:
+                cam_row = conn.execute(
+                    "SELECT 1 FROM cameras WHERE camera_id = ? AND deleted_at IS NULL",
+                    (resolved_camera_id,),
+                ).fetchone()
+                if cam_row is None:
+                    raise AppError(
+                        status_code=404,
+                        error_code="NOT_FOUND",
+                        message="Camera not found.",
+                    )
+
+    await asyncio.to_thread(_verify_targets)
 
     event_bus = request.app.state.event_bus
     shutdown_event = request.app.state.shutdown_event
+    subscription = event_bus.open_subscription(
+        lot_id=resolved_lot_id,
+        camera_id=resolved_camera_id,
+    )
 
     async def _generator() -> AsyncIterator[str]:
-        async with event_bus.subscribe(
-            lot_id=resolved_lot_id,
-            camera_id=resolved_camera_id,
-        ) as queue:
+        queue = subscription.queue
+        try:
             yield _format_sse("heartbeat", {"server_time": utc_now_iso()})
             last_heartbeat = time.monotonic()
             while not shutdown_event.is_set():
@@ -130,6 +136,8 @@ async def stream_monitoring_events(
                     break
                 event_name, data = item
                 yield _format_sse(event_name, data)
+        finally:
+            event_bus.close_subscription(subscription)
 
     return StreamingResponse(
         _generator(),

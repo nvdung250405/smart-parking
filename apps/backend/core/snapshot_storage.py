@@ -8,6 +8,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from uuid import uuid4
 
 from .db import DatabaseManager
 from .errors import AppError
@@ -80,7 +81,7 @@ class SnapshotStorage:
         """Write anonymized JPEG atomically under snapshots_dir/<snapshot_id>.jpg."""
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         dest = self._safe_target_path(snapshot_id)
-        tmp = dest.with_suffix(".jpg.tmp")
+        tmp = dest.with_name(f"{dest.stem}.{uuid4().hex[:8]}.jpg.tmp")
         tmp.write_bytes(jpeg_bytes)
         os.replace(tmp, dest)
         return (str(dest), len(jpeg_bytes))
@@ -117,6 +118,43 @@ class SnapshotStorage:
                 tmp_file.unlink(missing_ok=True)
             except OSError:
                 continue
+
+    def sweep_orphan_files(self, db: DatabaseManager) -> int:
+        """Delete *.jpg files on disk that do not match any ACTIVE snapshot row in SQLite."""
+        self._sweep_temp_files()
+        if not self.snapshots_dir.is_dir() or not db.db_path.is_file():
+            return 0
+        with db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT file_path
+                FROM snapshots
+                WHERE storage_status = 'ACTIVE' AND file_path IS NOT NULL
+                """
+            ).fetchall()
+
+        active_paths: set[Path] = set()
+        for row in rows:
+            try:
+                active_paths.add(Path(str(row["file_path"])).resolve())
+            except OSError:
+                continue
+
+        removed = 0
+        root = self.snapshots_dir.resolve()
+        for jpg_file in root.glob("*.jpg"):
+            try:
+                resolved = jpg_file.resolve()
+                resolved.relative_to(root)
+            except (OSError, ValueError):
+                continue
+            if resolved not in active_paths:
+                try:
+                    resolved.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    continue
+        return removed
 
     def enforce_ttl(self, db: DatabaseManager, now_utc: str) -> int:
         """Delete physical files of expired ACTIVE snapshots while preserving violations."""

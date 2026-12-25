@@ -22,6 +22,15 @@ class ZoneDeleteResult:
     closed_violations: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ZoneUpdateResult:
+    zone: dict[str, Any]
+    lot_id: str
+    camera_id: str
+    reset_slots_event: dict[str, Any] | None = None
+    closed_violations: list[dict[str, Any]] = field(default_factory=list)
+
+
 def _validate_threshold(zone_type: str, value: Any) -> int | None:
     if zone_type == "PARKING_SLOT":
         if value is not None:
@@ -203,14 +212,14 @@ class ZoneRepository:
                 raise RuntimeError("Inserted zone could not be loaded.")
             return _row_to_zone(row)
 
-    def update_zone(self, zone_id: str, payload: ZoneUpdateRequest) -> dict[str, Any]:
+    def update_zone(self, zone_id: str, payload: ZoneUpdateRequest) -> ZoneUpdateResult:
         fields = payload.model_fields_set
         now = utc_now_iso()
 
         with self._db.write_transaction() as conn:
             current = conn.execute(
                 """
-                SELECT z.zone_id, z.camera_id, z.label, z.zone_type, z.polygon_json,
+                SELECT z.zone_id, z.camera_id, c.lot_id, z.label, z.zone_type, z.polygon_json,
                        z.violation_threshold_sec
                 FROM zones AS z
                 INNER JOIN cameras AS c ON c.camera_id = z.camera_id
@@ -225,6 +234,8 @@ class ZoneRepository:
                     message="Zone not found.",
                 )
 
+            lot_id = str(current["lot_id"])
+            camera_id = str(current["camera_id"])
             zone_type = str(current["zone_type"])
             new_label = (
                 payload.label.strip()
@@ -235,6 +246,10 @@ class ZoneRepository:
                 new_polygon_json = json.dumps(validate_normalized_polygon(payload.polygon))
             else:
                 new_polygon_json = str(current["polygon_json"])
+
+            polygon_changed = "polygon" in fields and new_polygon_json != str(
+                current["polygon_json"]
+            )
 
             if "violation_threshold_sec" in fields:
                 new_threshold = _validate_threshold(zone_type, payload.violation_threshold_sec)
@@ -256,6 +271,70 @@ class ZoneRepository:
             except sqlite3.IntegrityError as exc:
                 raise _duplicate_zone_error(new_label) from exc
 
+            reset_slots_event: dict[str, Any] | None = None
+            closed_violations: list[dict[str, Any]] = []
+            if polygon_changed:
+                if zone_type == "PARKING_SLOT":
+                    conn.execute(
+                        """
+                        UPDATE slot_states
+                        SET status = 'UNKNOWN',
+                            confidence = NULL,
+                            updated_at = ?
+                        WHERE zone_id = ?
+                        """,
+                        (now, zone_id),
+                    )
+                    reset_slots_event = {
+                        "camera_id": camera_id,
+                        "updated_at": now,
+                        "slots": [
+                            {
+                                "zone_id": zone_id,
+                                "status": "UNKNOWN",
+                                "confidence": None,
+                                "updated_at": now,
+                            }
+                        ],
+                    }
+                elif zone_type == "NO_PARKING":
+                    open_violations = conn.execute(
+                        """
+                        SELECT violation_id, camera_id, zone_id, started_at, duration_sec
+                        FROM violations
+                        WHERE zone_id = ? AND ended_at IS NULL
+                        """,
+                        (zone_id,),
+                    ).fetchall()
+                    for vio in open_violations:
+                        ended_at = max(str(vio["started_at"]), now)
+                        new_duration = compute_duration_sec(
+                            str(vio["started_at"]),
+                            ended_at,
+                            int(vio["duration_sec"]),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE violations
+                            SET ended_at = ?,
+                                termination_reason = 'VEHICLE_LEFT',
+                                duration_sec = ?,
+                                updated_at = ?
+                            WHERE violation_id = ? AND ended_at IS NULL
+                            """,
+                            (ended_at, new_duration, now, vio["violation_id"]),
+                        )
+                        closed_violations.append(
+                            {
+                                "violation_id": str(vio["violation_id"]),
+                                "camera_id": vio["camera_id"],
+                                "zone_id": vio["zone_id"],
+                                "ended_at": ended_at,
+                                "termination_reason": "VEHICLE_LEFT",
+                                "duration_sec": new_duration,
+                            }
+                        )
+
             self._db.bump_config_version(conn, now)
             row = conn.execute(
                 """
@@ -268,7 +347,13 @@ class ZoneRepository:
             ).fetchone()
             if row is None:
                 raise RuntimeError("Updated zone could not be loaded.")
-            return _row_to_zone(row)
+            return ZoneUpdateResult(
+                zone=_row_to_zone(row),
+                lot_id=lot_id,
+                camera_id=camera_id,
+                reset_slots_event=reset_slots_event,
+                closed_violations=closed_violations,
+            )
 
     def delete_zone(self, zone_id: str) -> ZoneDeleteResult:
         now = utc_now_iso()

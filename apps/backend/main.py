@@ -77,6 +77,7 @@ def _run_storage_cleanup(
         row = conn.execute("SELECT snapshot_quota_mb FROM system_settings WHERE id = 1").fetchone()
     quota_mb = int(row["snapshot_quota_mb"]) if row is not None else 500
     snapshot_storage.enforce_quota(db, quota_mb, now_utc, logger)
+    snapshot_storage.sweep_orphan_files(db)
 
 
 def _resolve_static_asset(dist_dir: Path, requested_path: str) -> Path | None:
@@ -182,7 +183,7 @@ def create_app(
     app.state.worker_bridge = worker_bridge
     app.state.shutdown_event = shutdown_event
 
-    register_exception_handlers(app, logger)
+    register_exception_handlers(app, logger, secrets_to_mask=tuple(secrets_to_mask))
     app.add_middleware(
         LocalSecurityMiddleware,
         settings=resolved_settings,
@@ -202,14 +203,14 @@ def create_app(
     @app.get("/zones", include_in_schema=False)
     @app.get("/violations", include_in_schema=False)
     @app.get("/health", include_in_schema=False)
-    async def spa_index_page() -> Any:
+    def spa_index_page() -> Any:
         dist_index = resolved_settings.frontend_dist_dir / "index.html"
         if dist_index.is_file():
             return FileResponse(dist_index)
         return HTMLResponse(content=_PLACEHOLDER_HTML, status_code=200)
 
     @app.get("/assets/{asset_path:path}", include_in_schema=False)
-    async def spa_asset_file(asset_path: str) -> FileResponse:
+    def spa_asset_file(asset_path: str) -> FileResponse:
         resolved = _resolve_static_asset(
             resolved_settings.frontend_dist_dir,
             f"assets/{asset_path}",
@@ -223,7 +224,7 @@ def create_app(
         return FileResponse(resolved)
 
     @app.get("/favicon.svg", include_in_schema=False)
-    async def spa_favicon() -> FileResponse:
+    def spa_favicon() -> FileResponse:
         resolved = _resolve_static_asset(resolved_settings.frontend_dist_dir, "favicon.svg")
         if resolved is None:
             raise AppError(
@@ -234,14 +235,14 @@ def create_app(
         return FileResponse(resolved)
 
     @app.get("/api/health/live", operation_id="get_health_live")
-    async def get_health_live() -> dict[str, Any]:
+    def get_health_live() -> dict[str, Any]:
         return {
             "status": "ALIVE",
             "server_time": utc_now_iso(),
         }
 
     @app.get("/api/health/ready", operation_id="get_health_ready")
-    async def get_health_ready() -> dict[str, Any]:
+    def get_health_ready() -> dict[str, Any]:
         db_ready, active_cameras, online_cameras = db.check_ready()
         if not db_ready:
             raise AppError(
@@ -260,7 +261,7 @@ def create_app(
         }
 
     @app.get("/__launch", operation_id="launch_desktop_session")
-    async def launch_desktop_session(
+    def launch_desktop_session(
         t: str = Query(..., min_length=1, pattern=r"\S"),
     ) -> RedirectResponse:
         session_token = session_manager.redeem_launch_token(t)
@@ -281,7 +282,7 @@ def create_app(
         return response
 
     @app.post("/__internal/shutdown", operation_id="shutdown_backend", status_code=202)
-    async def shutdown_backend(
+    def shutdown_backend(
         background_tasks: BackgroundTasks,
         x_shutdown_token: str | None = Header(default=None, alias=SHUTDOWN_TOKEN_HEADER),
     ) -> JSONResponse:

@@ -22,7 +22,7 @@ def _repo(request: Request) -> ZoneRepository:
     operation_id="list_camera_zones",
     response_model=ZoneListResponse,
 )
-async def list_camera_zones(
+def list_camera_zones(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
     zone_type: ZoneType | None = None,
@@ -37,7 +37,7 @@ async def list_camera_zones(
     response_model=ZoneResponse,
     status_code=201,
 )
-async def create_camera_zone(
+def create_camera_zone(
     request: Request,
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
     payload: ZoneCreateRequest,
@@ -51,7 +51,7 @@ async def create_camera_zone(
 
 
 @router.get("/zones/{zone_id}", operation_id="get_zone", response_model=ZoneResponse)
-async def get_zone(
+def get_zone(
     request: Request,
     zone_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> dict[str, Any]:
@@ -59,16 +59,32 @@ async def get_zone(
 
 
 @router.patch("/zones/{zone_id}", operation_id="update_zone", response_model=ZoneResponse)
-async def update_zone(
+def update_zone(
     request: Request,
     zone_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
     payload: ZoneUpdateRequest,
 ) -> dict[str, Any]:
-    return _repo(request).update_zone(zone_id.strip(), payload)
+    result = _repo(request).update_zone(zone_id.strip(), payload)
+    event_bus = request.app.state.event_bus
+    if result.reset_slots_event is not None:
+        event_bus.publish(
+            "slot_states_updated",
+            result.reset_slots_event,
+            lot_id=result.lot_id,
+            camera_id=result.camera_id,
+        )
+    for vio in result.closed_violations:
+        event_bus.publish(
+            "violation_ended",
+            vio,
+            lot_id=result.lot_id,
+            camera_id=result.camera_id,
+        )
+    return result.zone
 
 
 @router.delete("/zones/{zone_id}", operation_id="delete_zone", status_code=204)
-async def delete_zone(
+def delete_zone(
     request: Request,
     zone_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> Response:

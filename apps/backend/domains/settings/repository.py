@@ -80,4 +80,6 @@ class SettingsRepository:
             ).fetchone()
         if row is None:
             raise RuntimeError("Required system_settings row (id=1) is missing.")
-        return _row_to_settings(row)
+        result = _row_to_settings(row)
+        self._db.set_lan_readonly_cache(bool(result["lan_readonly_enabled"]))
+        return result

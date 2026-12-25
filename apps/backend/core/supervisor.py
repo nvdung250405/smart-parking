@@ -268,14 +268,17 @@ class WorkerSupervisor:
                 return (0.0, 0.0)
             return (metrics.fps, metrics.inference_ms)
 
-    def get_runtime_snapshot(self) -> dict[str, Any]:
+    def get_runtime_snapshot(self, now_mono: float | None = None) -> dict[str, Any]:
+        current_mono = time.monotonic() if now_mono is None else now_mono
+        timeout_sec = self._get_offline_timeout_sec()
         with self._lock:
             pid = self._proc.pid if (self._proc is not None and self._proc.poll() is None) else None
-            rss_mb = (
-                self._worker_rss_mb
-                if (pid is not None or self._worker_rss_mb is not None)
-                else None
+            has_recent_heartbeat = any(
+                metrics.last_heartbeat_mono is not None
+                and current_mono - metrics.last_heartbeat_mono <= timeout_sec
+                for metrics in self._camera_metrics.values()
             )
+            rss_mb = self._worker_rss_mb if (pid is not None or has_recent_heartbeat) else None
             return {
                 "worker_pid": pid,
                 "worker_rss_mb": rss_mb,
@@ -332,9 +335,28 @@ class WorkerSupervisor:
         with self._db.connection() as conn:
             active_rows = conn.execute(
                 """
-                SELECT camera_id, lot_id, connectivity, last_frame_at
-                FROM cameras
-                WHERE deleted_at IS NULL AND enabled = 1
+                SELECT
+                    c.camera_id,
+                    c.lot_id,
+                    c.connectivity,
+                    c.last_frame_at,
+                    EXISTS (
+                        SELECT 1
+                        FROM zones AS z
+                        INNER JOIN slot_states AS ss ON ss.zone_id = z.zone_id
+                        WHERE z.camera_id = c.camera_id
+                          AND z.deleted_at IS NULL
+                          AND z.zone_type = 'PARKING_SLOT'
+                          AND ss.status != 'UNKNOWN'
+                    ) AS has_non_unknown_slots,
+                    EXISTS (
+                        SELECT 1
+                        FROM violations AS v
+                        WHERE v.camera_id = c.camera_id
+                          AND v.ended_at IS NULL
+                    ) AS has_open_violations
+                FROM cameras AS c
+                WHERE c.deleted_at IS NULL AND c.enabled = 1
                 """
             ).fetchall()
 
@@ -372,7 +394,12 @@ class WorkerSupervisor:
                 metrics = self._camera_metrics.get(camera_id)
 
                 if worker_died:
-                    cameras_to_offline.append((camera_id, lot_id, connectivity, last_frame_at))
+                    if (
+                        connectivity == "ONLINE"
+                        or bool(row["has_non_unknown_slots"])
+                        or bool(row["has_open_violations"])
+                    ):
+                        cameras_to_offline.append((camera_id, lot_id, connectivity, last_frame_at))
                     continue
 
                 if metrics is not None and metrics.last_heartbeat_mono is not None:
@@ -584,4 +611,5 @@ class WorkerSupervisor:
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
         self._event_bus.close_all()
+        self._frame_buffer.close_all()
         self._stop_worker_process()

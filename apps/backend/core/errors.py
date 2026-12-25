@@ -20,6 +20,7 @@ SECURITY_HEADERS: dict[str, str] = {
         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
     ),
+    "Cross-Origin-Resource-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
@@ -111,7 +112,12 @@ def _format_validation_field(loc: tuple[Any, ...] | list[Any]) -> str | None:
     return ".".join(parts)
 
 
-def register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
+def register_exception_handlers(
+    app: FastAPI,
+    logger: logging.Logger,
+    *,
+    secrets_to_mask: tuple[str, ...] = (),
+) -> None:
     """Register all four contract exception handlers on the FastAPI app."""
 
     @app.exception_handler(AppError)
@@ -120,14 +126,17 @@ def register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
         safe_details = [
             {
                 "field": item.get("field"),
-                "reason": mask_sensitive_text(str(item.get("reason") or "Invalid value.")),
+                "reason": mask_sensitive_text(
+                    str(item.get("reason") or "Invalid value."),
+                    secrets_to_mask,
+                ),
             }
             for item in exc.details
         ]
         return build_error_response(
             status_code=exc.status_code,
             error_code=exc.error_code,
-            message=mask_sensitive_text(exc.message),
+            message=mask_sensitive_text(exc.message, secrets_to_mask),
             details=safe_details,
             request_id=request_id,
         )
@@ -145,7 +154,7 @@ def register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
             details.append(
                 {
                     "field": _format_validation_field(loc),
-                    "reason": mask_sensitive_text(reason),
+                    "reason": mask_sensitive_text(reason, secrets_to_mask),
                 }
             )
         return build_error_response(
@@ -168,7 +177,7 @@ def register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
         )
         detail = exc.detail
         if isinstance(detail, str) and detail.strip():
-            message = mask_sensitive_text(detail.strip())
+            message = mask_sensitive_text(detail.strip(), secrets_to_mask)
         else:
             message = default_message
         return build_error_response(
