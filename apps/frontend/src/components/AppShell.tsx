@@ -169,7 +169,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
 
           <button
             type="button"
-            className="app-sidebar__control"
+            className="app-sidebar__control app-sidebar__control--collapse"
             aria-expanded={!sidebarCollapsed}
             aria-label={
               sidebarCollapsed

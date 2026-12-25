@@ -2,6 +2,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import {
   Activity,
   AlertTriangle,
+  CircleOff,
   Cpu,
   Pentagon,
   RefreshCw,
@@ -13,6 +14,7 @@ import { getSystemHealth, isApiError, listCameras } from "../../api/client";
 import type {
   CameraHealthItem,
   CameraResponse,
+  ExecutionProviderOrNone,
   SystemHealthResponse,
 } from "../../api/types";
 import type { AppNavigateTarget } from "../../components/AppShell";
@@ -34,6 +36,62 @@ export interface SystemHealthPageProps {
 }
 
 const HEALTH_POLL_INTERVAL_MS = 5000;
+
+function ExecutionProviderBadge({
+  provider,
+}: {
+  provider: ExecutionProviderOrNone;
+}) {
+  switch (provider) {
+    case "CUDA":
+      return (
+        <StatusBadge
+          tone="empty"
+          icon={<Cpu size={14} aria-hidden="true" />}
+          label="GPU"
+        />
+      );
+    case "OPENVINO":
+      return (
+        <StatusBadge
+          tone="info"
+          icon={<Cpu size={14} aria-hidden="true" />}
+          label="OpenVINO"
+        />
+      );
+    case "CPU":
+      return (
+        <StatusBadge
+          tone="violation"
+          icon={<AlertTriangle size={14} aria-hidden="true" />}
+          label="CPU-only"
+        />
+      );
+    case "NONE":
+      return (
+        <StatusBadge
+          tone="unknown"
+          icon={<CircleOff size={14} aria-hidden="true" />}
+          label="Chưa chạy"
+        />
+      );
+  }
+}
+
+function getExecutionProviderDescription(
+  provider: ExecutionProviderOrNone,
+): string {
+  switch (provider) {
+    case "CUDA":
+      return "Đang tăng tốc phần cứng (CUDA)";
+    case "OPENVINO":
+      return "Đang tăng tốc suy luận (OpenVINO)";
+    case "CPU":
+      return "Đang chạy chế độ CPU-only";
+    case "NONE":
+      return "Chưa có worker hoạt động";
+  }
+}
 
 export function SystemHealthPage({
   onNavigate,
@@ -324,27 +382,15 @@ export function SystemHealthPage({
                 <article className="kpi-card">
                   <div className="kpi-card__label">
                     <span>Thiết bị suy luận</span>
-                    {health.execution_provider === "CPU" ? (
-                      <StatusBadge
-                        tone="violation"
-                        icon={<AlertTriangle size={14} aria-hidden="true" />}
-                        label="CPU-only"
-                      />
-                    ) : (
-                      <StatusBadge
-                        tone="empty"
-                        icon={<Cpu size={14} aria-hidden="true" />}
-                        label="GPU"
-                      />
-                    )}
+                    <ExecutionProviderBadge
+                      provider={health.execution_provider}
+                    />
                   </div>
                   <div className="health-kpi-card__value-sm mono">
                     {health.execution_provider}
                   </div>
                   <span className="health-kpi-card__sub">
-                    {health.execution_provider === "CPU"
-                      ? "Đang chạy chế độ CPU-only"
-                      : "Đang tăng tốc phần cứng"}
+                    {getExecutionProviderDescription(health.execution_provider)}
                   </span>
                 </article>
 

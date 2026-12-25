@@ -605,4 +605,46 @@ describe("SystemHealthPage", () => {
       ).value,
     ).toBe("21");
   });
+
+  it("displays accurate execution provider labels for NONE and OPENVINO instead of GPU", async () => {
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(
+          makeHealth({
+            worker_status: "NO_CAMERAS",
+            execution_provider: "NONE",
+            worker_pid: null,
+            worker_rss_mb: null,
+            cameras: [],
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    const { unmount } = render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    expect(await screen.findByText("Chưa chạy")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có worker hoạt động")).toBeInTheDocument();
+    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+    unmount();
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(
+          makeHealth({
+            execution_provider: "OPENVINO",
+          }),
+        );
+      }
+      return undefined;
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+    expect(await screen.findByText("OpenVINO")).toBeInTheDocument();
+    expect(
+      screen.getByText("Đang tăng tốc suy luận (OpenVINO)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+  });
 });

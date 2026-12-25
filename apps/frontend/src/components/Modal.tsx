@@ -50,18 +50,8 @@ export function Modal({
   useEffect(() => {
     if (!open) {
       restoreFocus();
-      return;
     }
-    const handleWindowKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape" && !event.defaultPrevented && !busy) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleWindowKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleWindowKeyDown);
-    };
-  }, [open, busy, onClose]);
+  }, [open]);
 
   useEffect(() => {
     return () => {

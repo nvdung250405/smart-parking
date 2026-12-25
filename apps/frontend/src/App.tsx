@@ -145,6 +145,23 @@ export function App() {
     return cam || null;
   }, [location.route, location.search]);
 
+  const handleZoneCameraChange = useCallback((cameraId: string | null) => {
+    setLocation((prev) => {
+      if (prev.route !== "/zones") {
+        return prev;
+      }
+      const nextSearch = cameraId
+        ? `?camera=${encodeURIComponent(cameraId)}`
+        : "";
+      if (prev.search === nextSearch) {
+        return prev;
+      }
+      const nextLoc: AppLocation = { route: "/zones", search: nextSearch };
+      window.history.replaceState(null, "", formatLocation(nextLoc));
+      return nextLoc;
+    });
+  }, []);
+
   let content = <LiveMonitorPage onNavigate={handleNavigate} />;
   switch (location.route) {
     case "/":
@@ -154,6 +171,7 @@ export function App() {
       content = (
         <ZoneEditorPage
           initialCameraId={zoneCameraParam}
+          onCameraChange={handleZoneCameraChange}
           onNavigate={handleNavigate}
           onDirtyChange={setIsRouteDirty}
         />

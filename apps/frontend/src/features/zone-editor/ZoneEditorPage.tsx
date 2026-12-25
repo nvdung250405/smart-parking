@@ -36,6 +36,7 @@ import "./zone-editor.css";
 
 export interface ZoneEditorPageProps {
   initialCameraId?: string | null | undefined;
+  onCameraChange?: ((cameraId: string | null) => void) | undefined;
   onNavigate: (target: AppNavigateTarget) => void;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
@@ -82,6 +83,7 @@ function buildDuplicateLabel(base: string): string {
 
 export function ZoneEditorPage({
   initialCameraId = null,
+  onCameraChange,
   onNavigate,
   onDirtyChange,
 }: ZoneEditorPageProps) {
@@ -398,9 +400,11 @@ export function ZoneEditorPage({
         return;
       }
       setNotice(null);
+      appliedInitialCameraRef.current = nextCameraId;
       setSelectedCameraId(nextCameraId);
+      onCameraChange?.(nextCameraId);
     },
-    [selectedCameraId, isDirty],
+    [selectedCameraId, isDirty, onCameraChange],
   );
 
   const handleConfirmDiscard = useCallback(() => {
@@ -419,8 +423,10 @@ export function ZoneEditorPage({
       return;
     }
     setNotice(null);
+    appliedInitialCameraRef.current = action.cameraId;
     setSelectedCameraId(action.cameraId);
-  }, [pendingAction, applySelectZone, resetForm]);
+    onCameraChange?.(action.cameraId);
+  }, [pendingAction, applySelectZone, resetForm, onCameraChange]);
 
   const handleAddDraftPoint = useCallback((point: NormalizedPoint) => {
     setNotice(null);

@@ -718,6 +718,10 @@ a {
     width: auto;
   }
 
+  .app-sidebar__control--collapse {
+    display: none;
+  }
+
   .app-shell--collapsed .app-brand {
     justify-content: flex-start;
   }

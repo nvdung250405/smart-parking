@@ -107,7 +107,11 @@ function makeJsonResponse(body: unknown): Response {
   });
 }
 
-function ConfirmDialogHarness() {
+function ConfirmDialogHarness({
+  onCancelSpy,
+}: {
+  onCancelSpy?: (() => void) | undefined;
+}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -121,7 +125,10 @@ function ConfirmDialogHarness() {
         message="Bạn có chắc chắn muốn xóa vùng này không?"
         confirmLabel="Xóa vùng"
         onConfirm={() => setOpen(false)}
-        onCancel={() => setOpen(false)}
+        onCancel={() => {
+          onCancelSpy?.();
+          setOpen(false);
+        }}
       />
     </div>
   );
@@ -159,9 +166,10 @@ describe("ConfirmDialog focus trap", () => {
     expect(triggerButton).toHaveFocus();
   });
 
-  it("closes on Escape and restores focus to trigger button", async () => {
+  it("closes on Escape exactly once and restores focus to trigger button", async () => {
     const user = userEvent.setup();
-    render(<ConfirmDialogHarness />);
+    const onCancelSpy = vi.fn();
+    render(<ConfirmDialogHarness onCancelSpy={onCancelSpy} />);
 
     const triggerButton = screen.getByRole("button", {
       name: "Mở hộp thoại xác nhận",
@@ -170,9 +178,10 @@ describe("ConfirmDialog focus trap", () => {
 
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Escape}");
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onCancelSpy).toHaveBeenCalledTimes(1);
     expect(triggerButton).toHaveFocus();
   });
 });
@@ -491,8 +500,15 @@ describe("App document title", () => {
         expect(cameraSelect.value).toBe("cam-2");
       });
 
+      await user.selectOptions(cameraSelect, "cam-1");
+      await waitFor(() => {
+        expect(`${window.location.pathname}${window.location.search}`).toBe(
+          "/zones?camera=cam-1",
+        );
+      });
+
       const labelInput = screen.getByLabelText("Tên vùng");
-      await user.type(labelInput, "Draft-Cam2");
+      await user.type(labelInput, "Draft-Cam1");
 
       window.history.replaceState(null, "", "/");
       fireEvent(window, new PopStateEvent("popstate"));
@@ -502,12 +518,12 @@ describe("App document title", () => {
         within(dialog).getByText("Rời khỏi trang hiện tại?"),
       ).toBeInTheDocument();
       expect(`${window.location.pathname}${window.location.search}`).toBe(
-        "/zones?camera=cam-2",
+        "/zones?camera=cam-1",
       );
 
       await user.click(within(dialog).getByRole("button", { name: "Ở lại" }));
       expect(`${window.location.pathname}${window.location.search}`).toBe(
-        "/zones?camera=cam-2",
+        "/zones?camera=cam-1",
       );
 
       window.history.replaceState(null, "", "/");
