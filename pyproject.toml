@@ -19,6 +19,8 @@ dependencies = [
 dev = [
     "pytest>=8.3,<9.0",
     "ruff>=0.8,<1.0",
+    "mypy>=1.14,<2.0",
+    "types-PyYAML>=6.0,<7.0",
     "pyyaml>=6.0,<7.0",
     "jsonschema>=4.23,<5.0",
 ]
@@ -35,11 +37,23 @@ smart-parking = "apps.desktop.launcher:main"
 include = ["apps*"]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/verify/*.py" = ["E501"]
+
+[tool.mypy]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+strict_equality = true
+explicit_package_bases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

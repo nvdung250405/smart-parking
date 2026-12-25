@@ -436,16 +436,16 @@ class CameraStateEngine:
                 )
 
         violations_ended: list[ViolationEndedAction] = []
-        for zone_id, state in self._no_parking_states.items():
-            ended_utc = self._last_frame_utc or state.last_seen_utc or now_utc
+        for zone_id, np_state in self._no_parking_states.items():
+            ended_utc = self._last_frame_utc or np_state.last_seen_utc or now_utc
             ended_mono = (
                 self._last_frame_mono
                 if self._last_frame_mono is not None
-                else (state.last_seen_mono if state.last_seen_mono is not None else now_mono)
+                else (np_state.last_seen_mono if np_state.last_seen_mono is not None else now_mono)
             )
             action = self._close_violation(
                 zone_id=zone_id,
-                state=state,
+                state=np_state,
                 ended_mono=ended_mono,
                 ended_utc=ended_utc,
                 reason="CAMERA_OFFLINE",
@@ -486,16 +486,16 @@ class CameraStateEngine:
                 )
 
         violations_ended: list[ViolationEndedAction] = []
-        for zone_id, state in self._no_parking_states.items():
-            ended_utc = state.last_seen_utc or self._last_frame_utc or now_utc
+        for zone_id, np_state in self._no_parking_states.items():
+            ended_utc = np_state.last_seen_utc or self._last_frame_utc or now_utc
             ended_mono = (
-                state.last_seen_mono
-                if state.last_seen_mono is not None
+                np_state.last_seen_mono
+                if np_state.last_seen_mono is not None
                 else (self._last_frame_mono if self._last_frame_mono is not None else now_mono)
             )
             action = self._close_violation(
                 zone_id=zone_id,
-                state=state,
+                state=np_state,
                 ended_mono=ended_mono,
                 ended_utc=ended_utc,
                 reason="VEHICLE_LEFT",

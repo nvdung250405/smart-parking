@@ -23,7 +23,7 @@ def mask_sensitive_text(text: str, secrets_to_mask: Iterable[str] = ()) -> str:
 
 
 class _SecretMaskingFormatter(logging.Formatter):
-    converter = time.gmtime
+    converter = staticmethod(time.gmtime)
 
     def __init__(self, fmt: str, datefmt: str, secrets_to_mask: tuple[str, ...]) -> None:
         super().__init__(fmt=fmt, datefmt=datefmt)
