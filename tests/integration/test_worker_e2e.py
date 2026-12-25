@@ -21,7 +21,14 @@ from apps.cv_worker.detector import ExecutionProviderName, FrameDetections
 from apps.cv_worker.ingestion import CapturedFrame, LatestFrameBuffer
 from apps.cv_worker.reporter import WorkerReporter
 from apps.cv_worker.spatial import NormalizedBBox, VehicleDetection
-from apps.cv_worker.worker import CVWorkerApp, get_process_rss_mb, is_process_alive
+from apps.cv_worker.worker import (
+    MAX_BATCH_EVENTS,
+    MAX_PENDING_EVENTS,
+    CVWorkerApp,
+    get_process_rss_mb,
+    is_process_alive,
+    resolve_worker_id,
+)
 
 
 def _find_free_port() -> int:
@@ -407,3 +414,293 @@ def test_worker_retries_initial_sync_config_until_backend_ready() -> None:
     exit_code = worker.run()
     assert exit_code == 0
     assert attempts == 3
+
+
+def test_worker_isolates_per_camera_errors_so_other_cameras_continue() -> None:
+    config = {
+        "config_version": 1,
+        "settings": {
+            "debounce_occupied_sec": 1,
+            "debounce_empty_sec": 1,
+            "grace_period_sec": 1,
+            "default_violation_threshold_sec": 5,
+            "camera_offline_timeout_sec": 10,
+            "bottom_band_ratio": 0.25,
+            "ttl_days": 14,
+        },
+        "cameras": [
+            {
+                "camera_id": "cam-bad",
+                "lot_id": "default-lot",
+                "name": "Bad Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "bad.avi",
+                "loop_enabled": False,
+                "enabled": True,
+                "zones": [],
+            },
+            {
+                "camera_id": "cam-good",
+                "lot_id": "default-lot",
+                "name": "Good Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "good.avi",
+                "loop_enabled": False,
+                "enabled": True,
+                "zones": [],
+            },
+        ],
+    }
+
+    class _SelectiveFailDetector(_FakeDetector):
+        def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
+            if frame_bgr.ndim != 3:
+                raise ValueError("corrupt frame on rtsp://user:topsecret@10.0.0.1/live")
+            return super().detect(frame_bgr)
+
+    reporter = _CaptureReporter(config)
+    worker = CVWorkerApp(
+        reporter=reporter,  # type: ignore[arg-type]
+        detector=_SelectiveFailDetector(),
+        reader_factory=_DummyReader,  # type: ignore[arg-type]
+    )
+    worker.sync_config(now_mono=0.0, now_utc="2026-12-24T00:00:00Z")
+
+    worker._pipelines["cam-bad"].reader.buffer.put(
+        CapturedFrame(
+            camera_id="cam-bad",
+            frame_bgr=np.zeros((10,), dtype=np.uint8),
+            captured_mono=1.0,
+            captured_utc="2026-12-24T00:00:01Z",
+            frame_seq=1,
+        )
+    )
+    worker._pipelines["cam-good"].reader.buffer.put(
+        CapturedFrame(
+            camera_id="cam-good",
+            frame_bgr=np.full((64, 64, 3), 120, dtype=np.uint8),
+            captured_mono=1.0,
+            captured_utc="2026-12-24T00:00:01Z",
+            frame_seq=1,
+        )
+    )
+
+    worker.process_once(now_mono=1.0, now_utc="2026-12-24T00:00:01Z")
+
+    sent_cameras = [batch["camera_id"] for batch in reporter.batches]
+    assert "cam-good" in sent_cameras
+    assert worker._pipelines["cam-good"].connectivity == "ONLINE"
+
+
+def test_worker_chunks_batches_retries_transient_errors_and_caps_overflow() -> None:
+    config = {
+        "config_version": 1,
+        "settings": {
+            "debounce_occupied_sec": 1,
+            "debounce_empty_sec": 1,
+            "grace_period_sec": 1,
+            "default_violation_threshold_sec": 5,
+            "camera_offline_timeout_sec": 10,
+            "bottom_band_ratio": 0.25,
+            "ttl_days": 14,
+        },
+        "cameras": [
+            {
+                "camera_id": "cam-chunk",
+                "lot_id": "default-lot",
+                "name": "Chunk Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "sample.avi",
+                "loop_enabled": False,
+                "enabled": True,
+                "zones": [],
+            }
+        ],
+    }
+
+    class _TransientFailReporter(_CaptureReporter):
+        def __init__(self, cfg: dict[str, Any]) -> None:
+            super().__init__(cfg)
+            self.fail_on_calls: set[int] = set()
+            self.call_count = 0
+
+        def send_event_batch(self, **kwargs: Any) -> dict[str, Any]:
+            self.call_count += 1
+            if self.call_count in self.fail_on_calls:
+                raise httpx.ConnectError("transient backend restart")
+            return super().send_event_batch(**kwargs)
+
+    reporter = _TransientFailReporter(config)
+    worker = CVWorkerApp(
+        reporter=reporter,  # type: ignore[arg-type]
+        detector=_FakeDetector(),
+        reader_factory=_DummyReader,  # type: ignore[arg-type]
+    )
+    worker.sync_config(now_mono=0.0, now_utc="2026-12-24T00:00:00Z")
+    pipeline = worker._pipelines["cam-chunk"]
+
+    def _make_upd(idx: int) -> dict[str, Any]:
+        return {
+            "event_id": f"upd-{idx:04d}",
+            "event_type": "VIOLATION_UPDATED",
+            "occurred_at": "2026-12-24T00:00:10Z",
+            "violation_id": "vio-1",
+            "zone_id": "z-1",
+            "duration_sec": idx,
+        }
+
+    # 235 events -> chunks of 100, 100, 35; fail chunk 2 so 135 unsent events stay queued.
+    pipeline.pending_events = [_make_upd(i) for i in range(235)]
+    reporter.fail_on_calls = {2}
+    worker.process_once(now_mono=1.0, now_utc="2026-12-24T00:00:01Z")
+
+    assert len(reporter.batches) == 1
+    assert len(reporter.batches[0]["events"]) == MAX_BATCH_EVENTS
+    assert len(pipeline.pending_events) == 135
+    assert pipeline.pending_events[0]["event_id"] == "upd-0100"
+
+    # Retry succeeds and flushes remaining 135 events in chunks of 100 and 35.
+    reporter.fail_on_calls = set()
+    worker.process_once(now_mono=2.0, now_utc="2026-12-24T00:00:02Z")
+
+    assert [len(b["events"]) for b in reporter.batches] == [100, 100, 35]
+    assert pipeline.pending_events == []
+
+    # Overflow while backend stays down caps to MAX_PENDING_EVENTS,
+    # evicting oldest VIOLATION_UPDATED events first.
+    important_event = {
+        "event_id": "end-keep",
+        "event_type": "VIOLATION_ENDED",
+        "occurred_at": "2026-12-24T00:01:00Z",
+        "violation_id": "vio-1",
+        "zone_id": "z-1",
+        "ended_at": "2026-12-24T00:01:00Z",
+        "termination_reason": "VEHICLE_LEFT",
+        "duration_sec": 60,
+    }
+    pipeline.pending_events = [_make_upd(i) for i in range(MAX_PENDING_EVENTS + 20)] + [
+        important_event
+    ]
+    reporter.fail_on_calls = {reporter.call_count + 1}
+    worker.process_once(now_mono=3.0, now_utc="2026-12-24T00:00:03Z")
+
+    assert len(pipeline.pending_events) == MAX_PENDING_EVENTS
+    assert pipeline.pending_events[-1]["event_id"] == "end-keep"
+    assert pipeline.pending_events[0]["event_id"] == "upd-0021"
+
+
+def test_worker_sync_config_resets_engine_on_source_change_and_defers_version_update() -> None:
+    config_v1 = {
+        "config_version": 1,
+        "settings": {
+            "debounce_occupied_sec": 1,
+            "debounce_empty_sec": 1,
+            "grace_period_sec": 1,
+            "default_violation_threshold_sec": 5,
+            "camera_offline_timeout_sec": 10,
+            "bottom_band_ratio": 0.25,
+            "ttl_days": 14,
+        },
+        "cameras": [
+            {
+                "camera_id": "cam-1",
+                "lot_id": "default-lot",
+                "name": "Cam 1",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "clip_a.avi",
+                "loop_enabled": True,
+                "enabled": True,
+                "zones": [
+                    {
+                        "zone_id": "slot-1",
+                        "label": "A1",
+                        "zone_type": "PARKING_SLOT",
+                        "polygon": [[0.10, 0.70], [0.65, 0.70], [0.65, 0.95], [0.10, 0.95]],
+                        "violation_threshold_sec": None,
+                    }
+                ],
+            }
+        ],
+    }
+
+    reporter = _CaptureReporter(config_v1)
+    worker = CVWorkerApp(
+        reporter=reporter,  # type: ignore[arg-type]
+        detector=_FakeDetector(),
+        reader_factory=_DummyReader,  # type: ignore[arg-type]
+    )
+    worker.sync_config(now_mono=0.0, now_utc="2026-12-24T00:00:00Z")
+    pipeline = worker._pipelines["cam-1"]
+    frame = np.full((120, 160, 3), 128, dtype=np.uint8)
+    for t in (1.0, 2.5):
+        pipeline.reader.buffer.put(
+            CapturedFrame(
+                camera_id="cam-1",
+                frame_bgr=frame,
+                captured_mono=t,
+                captured_utc=f"2026-12-24T00:00:0{int(t)}Z",
+                frame_seq=int(t),
+            )
+        )
+        worker.process_once(now_mono=t, now_utc=f"2026-12-24T00:00:0{int(t)}Z")
+    assert pipeline.engine.get_slot_statuses() == {"slot-1": "OCCUPIED"}
+    assert pipeline.last_frame_at is not None
+    assert pipeline.fps > 0.0
+
+    # Invalid config_v2 must leave self._config_version unchanged at 1.
+    bad_v2 = {
+        **config_v1,
+        "config_version": 2,
+        "cameras": [
+            {
+                **config_v1["cameras"][0],
+                "zones": [
+                    {
+                        "zone_id": "slot-bad",
+                        "label": "Bad",
+                        "zone_type": "PARKING_SLOT",
+                        "polygon": [[0.1, 0.1], [0.2, 0.2]],
+                        "violation_threshold_sec": None,
+                    }
+                ],
+            }
+        ],
+    }
+    reporter._config = bad_v2
+    try:
+        worker.sync_config(now_mono=3.0, now_utc="2026-12-24T00:00:03Z")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for invalid polygon")
+    assert worker._config_version == 1
+
+    # Changing source_uri resets engine, fps, timestamps, and pending_events.
+    pipeline.pending_events.append({"event_id": "stale", "event_type": "STREAM_ERROR"})
+    config_v3 = {
+        **config_v1,
+        "config_version": 3,
+        "cameras": [
+            {
+                **config_v1["cameras"][0],
+                "source_uri": "clip_b.avi",
+            }
+        ],
+    }
+    reporter._config = config_v3
+    worker.sync_config(now_mono=4.0, now_utc="2026-12-24T00:00:04Z")
+
+    assert worker._config_version == 3
+    assert pipeline.engine.get_slot_statuses() == {"slot-1": "UNKNOWN"}
+    assert pipeline.last_frame_at is None
+    assert pipeline.last_processed_mono is None
+    assert pipeline.fps == 0.0
+    assert pipeline.pending_events == []
+
+
+def test_resolve_worker_id_falls_back_when_env_empty() -> None:
+    empty_fallback = resolve_worker_id({"APP_WORKER_ID": ""})
+    ws_fallback = resolve_worker_id({"APP_WORKER_ID": "   "})
+    assert empty_fallback.startswith("wrk-") and len(empty_fallback) > 4
+    assert ws_fallback.startswith("wrk-") and len(ws_fallback) > 4
+    assert resolve_worker_id({"APP_WORKER_ID": "  wrk-fixed  "}) == "wrk-fixed"

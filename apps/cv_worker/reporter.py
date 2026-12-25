@@ -28,6 +28,7 @@ class WorkerReporter:
             headers={WORKER_TOKEN_HEADER: worker_token},
             timeout=timeout_sec,
             transport=transport,
+            trust_env=False,
         )
 
     def fetch_config(self) -> dict[str, Any]:

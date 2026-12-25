@@ -61,9 +61,7 @@ def select_execution_providers(
 ) -> tuple[list[str], ExecutionProviderName]:
     """Select ONNX Runtime execution providers in priority order with CPU fallback."""
     providers = (
-        ort.get_available_providers()
-        if available_providers is None
-        else list(available_providers)
+        ort.get_available_providers() if available_providers is None else list(available_providers)
     )
     available_set = set(providers)
     selected = [provider for provider, _ in _PROVIDER_PRIORITY if provider in available_set]
@@ -79,12 +77,23 @@ def letterbox_bgr(
     frame_bgr: np.ndarray,
     input_size: int = 640,
 ) -> tuple[np.ndarray, float, tuple[float, float]]:
-    """Resize BGR frame preserving aspect ratio, pad to square, and convert to NCHW float32."""
-    if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
-        raise ValueError(f"Expected HxWx3 BGR frame, got shape {frame_bgr.shape}.")
-    orig_h, orig_w = frame_bgr.shape[:2]
-    if orig_h <= 0 or orig_w <= 0:
-        raise ValueError("Frame dimensions must be strictly positive.")
+    """Resize image frame preserving aspect ratio, pad to square, and convert to NCHW float32."""
+    if frame_bgr.ndim == 2:
+        orig_h, orig_w = frame_bgr.shape
+        if orig_h <= 0 or orig_w <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+        frame_bgr = cv2.cvtColor(frame_bgr, cv2.COLOR_GRAY2BGR)
+    elif frame_bgr.ndim == 3 and frame_bgr.shape[2] == 4:
+        orig_h, orig_w = frame_bgr.shape[:2]
+        if orig_h <= 0 or orig_w <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+        frame_bgr = cv2.cvtColor(frame_bgr, cv2.COLOR_BGRA2BGR)
+    elif frame_bgr.ndim == 3 and frame_bgr.shape[2] == 3:
+        orig_h, orig_w = frame_bgr.shape[:2]
+        if orig_h <= 0 or orig_w <= 0:
+            raise ValueError("Frame dimensions must be strictly positive.")
+    else:
+        raise ValueError(f"Expected HxW, HxWx3, or HxWx4 image frame, got shape {frame_bgr.shape}.")
     if input_size <= 0:
         raise ValueError(f"input_size must be positive, got {input_size}.")
 
@@ -93,9 +102,7 @@ def letterbox_bgr(
     new_h = max(1, int(round(orig_h * scale)))
 
     if new_w != orig_w or new_h != orig_h:
-        interpolation = (
-            cv2.INTER_AREA if (new_w < orig_w or new_h < orig_h) else cv2.INTER_LINEAR
-        )
+        interpolation = cv2.INTER_AREA if (new_w < orig_w or new_h < orig_h) else cv2.INTER_LINEAR
         resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=interpolation)
     else:
         resized = frame_bgr
@@ -356,6 +363,7 @@ class OnnxYoloDetector:
         input_meta = session.get_inputs()[0]
         self._session: ort.InferenceSession | None = session
         self._input_name: str = input_meta.name
+        self._input_is_fp16: bool = getattr(input_meta, "type", "") == "tensor(float16)"
         self._input_size: int = (
             int(input_size)
             if input_size is not None
@@ -369,6 +377,8 @@ class OnnxYoloDetector:
 
     def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
         blob, scale, pad_xy = letterbox_bgr(frame_bgr, input_size=self._input_size)
+        if self._input_is_fp16:
+            blob = blob.astype(np.float16)
         with self._lock:
             if self._session is None:
                 raise RuntimeError("OnnxYoloDetector session has been closed.")

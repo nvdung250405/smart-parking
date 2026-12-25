@@ -215,3 +215,63 @@ def test_process_frame_detections_integrates_spatial_and_state_engine() -> None:
         "slot-2": "OCCUPIED",
     }
     assert engine.get_slot_statuses() == {"slot-1": "OCCUPIED", "slot-2": "OCCUPIED"}
+
+
+def test_eof_loop_reset_followed_by_stall_still_triggers_offline_timeout() -> None:
+    engine = CameraStateEngine("cam-1", EngineSettings(), _default_zones()[:1])
+    _step(engine, 0.0, slot_1=True)
+    _step(engine, 5.0, slot_1=True)
+
+    engine.handle_eof_loop_reset(10.0, _utc_at(10))
+
+    assert engine.check_offline_timeout(20.0, _utc_at(20)) is None
+    offline = engine.check_offline_timeout(20.1, _utc_at(20))
+    assert offline is not None
+
+
+def test_backward_ntp_clock_jump_clamps_violation_timestamps_monotonically() -> None:
+    zone = _default_zones()[2]
+    engine = CameraStateEngine("cam-1", EngineSettings(), [zone])
+
+    started_utc = "2026-12-24T03:05:00Z"
+    jumped_back_open_utc = "2026-12-24T03:04:00Z"
+    jumped_back_last_seen_utc = "2026-12-24T03:03:30Z"
+    jumped_back_end_utc = "2026-12-24T03:03:40Z"
+
+    engine.process_observations({"np-1": _obs("np-1", True)}, now_mono=0.0, now_utc=started_utc)
+    opened_step = engine.process_observations(
+        {"np-1": _obs("np-1", True)},
+        now_mono=60.0,
+        now_utc=jumped_back_open_utc,
+    )
+    assert len(opened_step.violations_opened) == 1
+    opened = opened_step.violations_opened[0]
+    assert opened.started_at == started_utc
+    assert opened.detected_at >= opened.started_at
+    assert opened.detected_at == started_utc
+
+    engine.process_observations(
+        {"np-1": _obs("np-1", True)},
+        now_mono=70.0,
+        now_utc=jumped_back_last_seen_utc,
+    )
+    ended_step = engine.process_observations(
+        {"np-1": _obs("np-1", False)},
+        now_mono=76.0,
+        now_utc=jumped_back_end_utc,
+    )
+    assert len(ended_step.violations_ended) == 1
+    ended = ended_step.violations_ended[0]
+    assert ended.ended_at >= opened.started_at
+    assert ended.ended_at == started_utc
+
+    engine.process_observations({"np-1": _obs("np-1", True)}, now_mono=100.0, now_utc=started_utc)
+    opened2 = engine.process_observations(
+        {"np-1": _obs("np-1", True)},
+        now_mono=160.0,
+        now_utc=jumped_back_open_utc,
+    ).violations_opened[0]
+    offline = engine.check_offline_timeout(175.0, jumped_back_end_utc)
+    assert offline is not None
+    assert len(offline.violations_ended) == 1
+    assert offline.violations_ended[0].ended_at >= opened2.started_at
