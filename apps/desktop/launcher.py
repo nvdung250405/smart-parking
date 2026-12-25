@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -21,6 +22,9 @@ ENV_APP_PORT = "APP_PORT"
 ENV_APP_LAUNCH_TOKEN = "APP_LAUNCH_TOKEN"
 ENV_APP_SHUTDOWN_TOKEN = "APP_SHUTDOWN_TOKEN"
 ENV_APP_DB_PATH = "APP_DB_PATH"
+ENV_APP_ENV_FILE = "APP_ENV_FILE"
+ENV_APP_MODEL_PATH = "APP_MODEL_PATH"
+ENV_APP_WORKER_TOKEN = "APP_WORKER_TOKEN"
 
 DESKTOP_SEAM_ENV_VARS = (
     ENV_APP_HOST,
@@ -29,17 +33,168 @@ DESKTOP_SEAM_ENV_VARS = (
     ENV_APP_SHUTDOWN_TOKEN,
     ENV_APP_DB_PATH,
 )
+FORBIDDEN_DOTENV_KEYS = frozenset(
+    {
+        ENV_APP_LAUNCH_TOKEN,
+        ENV_APP_SHUTDOWN_TOKEN,
+        ENV_APP_WORKER_TOKEN,
+    }
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _SHUTDOWN_HEADER = "X-Shutdown-Token"
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PORT_RE = re.compile(r"^\d+$")
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
+
+
+def _parse_dotenv_value(raw_value: str, *, lineno: int, env_path: Path) -> str:
+    stripped = raw_value.strip()
+    if not stripped or stripped.startswith("#"):
+        return ""
+
+    quote = stripped[0]
+    if quote == "'":
+        end_idx = stripped.find("'", 1)
+        if end_idx == -1:
+            raise ValueError(f"Unclosed single quote on line {lineno} in {env_path}.")
+        tail = stripped[end_idx + 1 :].strip()
+        if tail and not tail.startswith("#"):
+            raise ValueError(f"Unexpected trailing characters on line {lineno} in {env_path}.")
+        return stripped[1:end_idx]
+
+    if quote == '"':
+        chars: list[str] = []
+        idx = 1
+        closed = False
+        while idx < len(stripped):
+            ch = stripped[idx]
+            if ch == "\\" and idx + 1 < len(stripped) and stripped[idx + 1] == '"':
+                chars.append('"')
+                idx += 2
+                continue
+            if ch == '"':
+                closed = True
+                idx += 1
+                break
+            chars.append(ch)
+            idx += 1
+        if not closed:
+            raise ValueError(f"Unclosed double quote on line {lineno} in {env_path}.")
+        tail = stripped[idx:].strip()
+        if tail and not tail.startswith("#"):
+            raise ValueError(f"Unexpected trailing characters on line {lineno} in {env_path}.")
+        return "".join(chars)
+
+    return re.split(r"\s+#", stripped, maxsplit=1)[0].rstrip()
+
+
+def parse_env_file(env_path: Path) -> dict[str, str]:
+    """Parse a .env file without mutating os.environ and ignore session token keys."""
+    parsed: dict[str, str] = {}
+    text = env_path.read_text(encoding="utf-8-sig")
+
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith(("export ", "export\t")):
+            stripped = re.sub(r"^export\s+", "", stripped, count=1)
+        if "=" not in stripped:
+            raise ValueError(f"Invalid syntax on line {lineno} in {env_path}: missing '='.")
+
+        raw_key, raw_value = stripped.split("=", 1)
+        key = raw_key.strip()
+        if not _ENV_KEY_RE.fullmatch(key):
+            raise ValueError(
+                f"Invalid environment variable key {key!r} on line {lineno} in {env_path}."
+            )
+        if key in FORBIDDEN_DOTENV_KEYS:
+            print(
+                f"Warning: Ignoring forbidden session token key '{key}' in {env_path.name}.",
+                file=sys.stderr,
+            )
+            continue
+
+        parsed[key] = _parse_dotenv_value(raw_value, lineno=lineno, env_path=env_path)
+
+    return parsed
+
+
+def load_launcher_env(
+    base_env: Mapping[str, str] | None = None,
+    *,
+    default_env_path: Path | None = None,
+) -> dict[str, str]:
+    """Merge launcher environment with precedence shell/base_env > .env file."""
+    merged = dict(os.environ if base_env is None else base_env)
+    explicit_raw = merged.get(ENV_APP_ENV_FILE, "").strip()
+
+    if explicit_raw:
+        env_path = resolve_repo_path(explicit_raw, REPO_ROOT / ".env")
+        if not env_path.is_file():
+            raise FileNotFoundError(f"Configured {ENV_APP_ENV_FILE} does not exist: {env_path}")
+        dotenv_values = parse_env_file(env_path)
+    else:
+        candidate = (REPO_ROOT / ".env") if default_env_path is None else default_env_path
+        dotenv_values = parse_env_file(candidate) if candidate.is_file() else {}
+
+    for key, value in dotenv_values.items():
+        if key in FORBIDDEN_DOTENV_KEYS:
+            continue
+        if key not in merged:
+            merged[key] = value
+
+    return merged
+
+
+def resolve_host_and_local_host(effective_env: Mapping[str, str]) -> tuple[str, str]:
+    """Resolve bind host for uvicorn/APP_HOST and local URL host for loopback probes."""
+    raw_host = effective_env.get(ENV_APP_HOST, "").strip()
+    bind_host = raw_host or "127.0.0.1"
+    if bind_host.lower() in _WILDCARD_HOSTS:
+        return (bind_host, "127.0.0.1")
+    if ":" in bind_host and not (bind_host.startswith("[") and bind_host.endswith("]")):
+        return (bind_host, f"[{bind_host}]")
+    return (bind_host, bind_host)
 
 
 def find_free_port(host: str = "127.0.0.1") -> int:
     """Bind an ephemeral loopback port and return the assigned port number."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
+    bare_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    family = socket.AF_INET6 if ":" in bare_host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.bind((bare_host, 0))
         sock.listen(1)
         return int(sock.getsockname()[1])
+
+
+def resolve_port(effective_env: Mapping[str, str], local_host: str = "127.0.0.1") -> int:
+    """Resolve explicit APP_PORT (1..65535) or allocate a free port on local_host."""
+    raw_port = effective_env.get(ENV_APP_PORT, "").strip()
+    if not raw_port:
+        return find_free_port(local_host)
+    if not _PORT_RE.fullmatch(raw_port):
+        raise ValueError(
+            f"Invalid {ENV_APP_PORT} value {raw_port!r}: expected an integer in 1..65535."
+        )
+    port = int(raw_port)
+    if not (1 <= port <= 65535):
+        raise ValueError(
+            f"Invalid {ENV_APP_PORT} value {raw_port!r}: expected an integer in 1..65535."
+        )
+    return port
+
+
+def resolve_repo_path(raw_value: str, default_path: Path) -> Path:
+    """Resolve user path; relative paths are resolved against REPO_ROOT."""
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return default_path
+    candidate = Path(cleaned).expanduser()
+    if not candidate.is_absolute():
+        candidate = REPO_ROOT / candidate
+    return candidate.resolve()
 
 
 def build_backend_env(
@@ -202,20 +357,44 @@ def _wait_for_interrupt(backend_proc: subprocess.Popen[bytes] | subprocess.Popen
 
 def main() -> int:
     """Launch backend, open Browser App-Mode Shell, and clean up on exit."""
-    host = "127.0.0.1"
-    port = find_free_port(host)
+    try:
+        effective_env = load_launcher_env()
+        bind_host, url_host = resolve_host_and_local_host(effective_env)
+        port = resolve_port(effective_env, url_host)
+        db_path = resolve_repo_path(
+            effective_env.get(ENV_APP_DB_PATH, ""),
+            REPO_ROOT / "data" / "parking.db",
+        )
+        raw_model_path = effective_env.get(ENV_APP_MODEL_PATH, "").strip()
+        if raw_model_path:
+            effective_env[ENV_APP_MODEL_PATH] = str(
+                resolve_repo_path(raw_model_path, REPO_ROOT / "models" / "yolo.onnx")
+            )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+
+    effective_env.pop(ENV_APP_WORKER_TOKEN, None)
     launch_token = secrets.token_urlsafe(32)
     shutdown_token = secrets.token_urlsafe(32)
-    db_path_raw = os.environ.get(ENV_APP_DB_PATH, "").strip()
-    db_path = Path(db_path_raw).expanduser() if db_path_raw else REPO_ROOT / "data" / "parking.db"
-    base_url = f"http://{host}:{port}"
+    base_url = f"http://{url_host}:{port}"
+    uvicorn_host = (
+        "0.0.0.0"
+        if bind_host == "*"
+        else (
+            bind_host[1:-1]
+            if bind_host.startswith("[") and bind_host.endswith("]")
+            else bind_host
+        )
+    )
 
     env = build_backend_env(
-        host=host,
+        host=bind_host,
         port=port,
         launch_token=launch_token,
         shutdown_token=shutdown_token,
         db_path=db_path,
+        base_env=effective_env,
     )
     cmd = [
         sys.executable,
@@ -224,7 +403,7 @@ def main() -> int:
         "apps.backend.main:create_app",
         "--factory",
         "--host",
-        host,
+        uvicorn_host,
         "--port",
         str(port),
     ]

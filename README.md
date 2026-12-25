@@ -9,7 +9,7 @@
 | [docs/README.md](docs/README.md) | Điểm vào, bản đồ tài liệu và quy ước quản trị thay đổi |
 | [docs/spec.md](docs/spec.md) | Đặc tả PRD + SRS + Business Rules (`BR-01`–`BR-07`, `FR-01`–`FR-06`, `NFR-01`–`NFR-08`) |
 | [docs/architecture.md](docs/architecture.md) | Kiến trúc tổng thể, `Desktop Shell Seam`, `AI Sandwich`, `STRIDE` và fitness functions |
-| [docs/adr/](docs/adr/) | 5 quyết định kiến trúc đã chốt (`ADR-0001`–`ADR-0005`) |
+| [docs/adr/](docs/adr/) | 6 quyết định kiến trúc đã chốt (`ADR-0001`–`ADR-0006`) |
 | [docs/contracts/](docs/contracts/) | 3 hợp đồng gốc: [schema.sql](docs/contracts/schema.sql), [cv-pipeline.schema.json](docs/contracts/cv-pipeline.schema.json), [openapi.yaml](docs/contracts/openapi.yaml) |
 
 Quy ước dành cho lập trình viên và AI coding agent xem tại [AGENTS.md](AGENTS.md) và `.agents/rules/`.
@@ -52,6 +52,23 @@ python -m pip install -e ".[dev]"
 ```
 
 *(Khi bắt đầu cài phần thị giác máy tính, cài thêm extra `.[cv]`.)*
+
+## Khởi chạy nhanh (Windows)
+
+```powershell
+# 1. (Tùy chọn) Tạo cấu hình cục bộ từ mẫu (không commit .env)
+Copy-Item .env.example .env
+
+# 2. Khởi chạy 1 lệnh (tự kiểm tra .venv, build Frontend nếu thiếu, nạp .env)
+.\start.ps1
+
+# Tùy chọn nâng cao: dùng file cấu hình riêng hoặc ép build lại Frontend
+.\start.ps1 -EnvFile .env.lan -BuildFrontend
+```
+
+- Sau khi cài editable (`pip install -e ".[dev,cv]"`), có thể gọi trực tiếp entrypoint `.\.venv\Scripts\smart-parking.exe` (hoặc `smart-parking` khi đã kích hoạt `.venv`).
+- **Thứ tự ưu tiên cấu hình:** biến môi trường shell `>` tệp `.env` `>` giá trị mặc định.
+- **Bảo mật phiên:** không đặt `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_WORKER_TOKEN` vào `.env` (launcher/backend luôn sinh mới mỗi phiên và bỏ qua nếu có). Chi tiết xem tại [docs/runbook.md](docs/runbook.md).
 
 ## Cổng kiểm định bắt buộc
 

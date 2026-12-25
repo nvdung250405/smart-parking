@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -11,12 +12,21 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from apps.desktop.launcher import (
     DESKTOP_SEAM_ENV_VARS,
+    ENV_APP_ENV_FILE,
+    FORBIDDEN_DOTENV_KEYS,
     build_backend_env,
     find_free_port,
     is_early_browser_exit,
+    load_launcher_env,
+    parse_env_file,
     request_backend_shutdown,
+    resolve_host_and_local_host,
+    resolve_port,
+    resolve_repo_path,
     stop_backend_process,
     wait_for_ready,
 )
@@ -52,6 +62,119 @@ def test_build_backend_env_sets_all_seam_vars(tmp_path: Path) -> None:
 def test_is_early_browser_exit_thresholds() -> None:
     assert is_early_browser_exit(0.5) is True
     assert is_early_browser_exit(3.5) is False
+
+
+def test_parse_env_file_handles_bom_quotes_comments_and_blocks_tokens(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    env_file = tmp_path / "sample.env"
+    env_content = "\n".join(
+        [
+            "# top comment",
+            "",
+            "APP_HOST=0.0.0.0 # inline comment",
+            "export APP_PORT=8123   # port comment",
+            'APP_MODEL_PATH="D:\\models\\yolo#v11.onnx" # keep hash inside double quotes',
+            "APP_ALLOWED_HOSTS='192.168.0.107,parking#local' # keep hash inside single quotes",
+            "APP_WORKER_INPUT_SIZE=   # empty with comment",
+            "APP_LAUNCH_TOKEN=secret-launch-do-not-leak",
+            "APP_SHUTDOWN_TOKEN=secret-shutdown-do-not-leak",
+            "APP_WORKER_TOKEN=secret-worker-do-not-leak",
+        ]
+    )
+    env_file.write_bytes(b"\xef\xbb\xbf" + env_content.encode("utf-8"))
+
+    parsed = parse_env_file(env_file)
+    captured = capsys.readouterr()
+
+    assert parsed == {
+        "APP_HOST": "0.0.0.0",
+        "APP_PORT": "8123",
+        "APP_MODEL_PATH": r"D:\models\yolo#v11.onnx",
+        "APP_ALLOWED_HOSTS": "192.168.0.107,parking#local",
+        "APP_WORKER_INPUT_SIZE": "",
+    }
+    for forbidden in FORBIDDEN_DOTENV_KEYS:
+        assert forbidden not in parsed
+        assert forbidden in captured.err
+    assert "secret-launch-do-not-leak" not in captured.err
+    assert "secret-shutdown-do-not-leak" not in captured.err
+    assert "secret-worker-do-not-leak" not in captured.err
+
+
+def test_load_launcher_env_precedence_missing_files_and_immutability(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "APP_HOST=0.0.0.0",
+                "APP_PORT=8100",
+                "APP_DB_PATH=data/from_dotenv.db",
+                "APP_LAUNCH_TOKEN=blocked",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    os_env_before = dict(os.environ)
+    merged = load_launcher_env(
+        base_env={"APP_HOST": "127.0.0.1"},
+        default_env_path=env_file,
+    )
+    assert merged["APP_HOST"] == "127.0.0.1"
+    assert merged["APP_PORT"] == "8100"
+    assert merged["APP_DB_PATH"] == "data/from_dotenv.db"
+    assert "APP_LAUNCH_TOKEN" not in merged
+    assert dict(os.environ) == os_env_before
+
+    missing_default = load_launcher_env(
+        base_env={"APP_HOST": "127.0.0.1"},
+        default_env_path=tmp_path / "does_not_exist.env",
+    )
+    assert missing_default == {"APP_HOST": "127.0.0.1"}
+
+    explicit_file = tmp_path / "custom.env"
+    explicit_file.write_text("APP_PORT=8200\n", encoding="utf-8")
+    loaded_explicit = load_launcher_env(
+        base_env={ENV_APP_ENV_FILE: str(explicit_file)},
+        default_env_path=env_file,
+    )
+    assert loaded_explicit["APP_PORT"] == "8200"
+    assert "APP_DB_PATH" not in loaded_explicit
+
+    with pytest.raises(FileNotFoundError):
+        load_launcher_env(
+            base_env={ENV_APP_ENV_FILE: str(tmp_path / "missing.env")},
+            default_env_path=env_file,
+        )
+
+
+def test_resolve_host_port_and_repo_path(tmp_path: Path) -> None:
+    assert resolve_host_and_local_host({}) == ("127.0.0.1", "127.0.0.1")
+    assert resolve_host_and_local_host({"APP_HOST": "0.0.0.0"}) == ("0.0.0.0", "127.0.0.1")
+    assert resolve_host_and_local_host({"APP_HOST": "::"}) == ("::", "127.0.0.1")
+    assert resolve_host_and_local_host({"APP_HOST": "::1"}) == ("::1", "[::1]")
+    assert resolve_host_and_local_host({"APP_HOST": "192.168.0.107"}) == (
+        "192.168.0.107",
+        "192.168.0.107",
+    )
+
+    auto_port = resolve_port({}, "127.0.0.1")
+    assert 1 <= auto_port <= 65535
+    assert resolve_port({"APP_PORT": "8123"}, "127.0.0.1") == 8123
+
+    for bad_port in ("0", "70000", "-1", "abc", "8000.5"):
+        with pytest.raises(ValueError):
+            resolve_port({"APP_PORT": bad_port}, "127.0.0.1")
+
+    default_path = REPO_ROOT / "data" / "parking.db"
+    assert resolve_repo_path("", default_path) == default_path
+    assert resolve_repo_path("data/custom.db", default_path) == (
+        REPO_ROOT / "data" / "custom.db"
+    ).resolve()
+    abs_target = (tmp_path / "abs.db").resolve()
+    assert resolve_repo_path(str(abs_target), default_path) == abs_target
 
 
 def test_wait_for_ready_succeeds_with_db_ready_response() -> None:

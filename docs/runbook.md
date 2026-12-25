@@ -55,17 +55,25 @@ Kết quả build nằm tại `apps/frontend/dist/` và được `backend/` ph�
 
 ## 3. Khởi chạy & Tắt sạch
 
-### 3.1. Chạy ứng dụng tiêu chuẩn (Desktop Shell Seam)
+### 3.1. Chạy ứng dụng tiêu chuẩn (1 lệnh qua `start.ps1` & `.env`)
 
-```powershell
-# (Tùy chọn) Chỉ định đường dẫn mô hình ONNX nếu không đặt ở models/yolo.onnx
-$env:APP_MODEL_PATH = "D:\path\to\yolo.onnx"
-.\.venv\Scripts\python.exe -m apps.desktop.launcher
-```
-
-- Launcher (`apps/desktop/launcher.py`) tự chọn cổng trống trên `127.0.0.1`, sinh `APP_LAUNCH_TOKEN` / `APP_SHUTDOWN_TOKEN`, poll `GET /api/health/ready` và mở cửa sổ `Browser App-Mode Shell`.
+1. **(Tùy chọn) Tạo tệp `.env` cục bộ từ mẫu chuẩn:**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   Sửa `.env` để tùy biến `APP_HOST`, `APP_PORT`, `APP_DB_PATH`, `APP_MODEL_PATH`, `APP_WORKER_INPUT_SIZE`, `APP_ALLOWED_HOSTS`, `APP_EXTERNAL_API_KEY` hoặc `APP_WORKER_SPAWN_ENABLED`.
+   - **Thứ tự ưu tiên cấu hình:** biến môi trường shell `>` tệp `.env` `>` giá trị mặc định.
+   - **Bảo mật phiên:** tuyệt đối **không** đặt `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_WORKER_TOKEN` vào `.env`; launcher/backend luôn tự sinh ngẫu nhiên mỗi phiên và bỏ qua nếu phát hiện trong `.env`.
+   - Tệp `.env` chỉ được nạp trong `apps/desktop/launcher.py` (không nạp trong `backend/` hay `cv_worker/` để tránh nhiễm môi trường `pytest`/`soak_test.py`).
+2. **Khởi chạy bằng 1 lệnh trên Windows (PowerShell):**
+   ```powershell
+   .\start.ps1
+   ```
+   - Tự kiểm tra `.venv`, tự build `apps/frontend/dist/` nếu thiếu (hoặc ép build lại bằng `.\start.ps1 -BuildFrontend`), hỗ trợ chọn tệp cấu hình riêng (`.\start.ps1 -EnvFile .env.lan`).
+   - Có thể chạy trực tiếp entrypoint sau khi cài editable (`pip install -e ".[dev,cv]"`): `.\.venv\Scripts\smart-parking.exe` hoặc `.\.venv\Scripts\python.exe -m apps.desktop.launcher`.
+- Launcher (`apps/desktop/launcher.py`) tôn trọng `APP_HOST` (mặc định `127.0.0.1`) và `APP_PORT` (để trống = tự chọn cổng trống), sinh `APP_LAUNCH_TOKEN` / `APP_SHUTDOWN_TOKEN`, poll `GET /api/health/ready` và mở cửa sổ `Browser App-Mode Shell`.
 - Khi không khai báo `APP_MODEL_PATH`, `apps/cv_worker/worker.py` tự tìm `models/yolo.onnx`. Nếu tệp không tồn tại, worker rơi về `NullDetector` (CPU) kèm cảnh báo log.
-- Các biến môi trường `Desktop Shell Seam` chuẩn: `APP_HOST`, `APP_PORT`, `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_DB_PATH` (tùy chọn `APP_WORKER_INPUT_SIZE`, `APP_WORKER_SPAWN_ENABLED`).
+- Các biến môi trường `Desktop Shell Seam` chuẩn: `APP_HOST`, `APP_PORT`, `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_DB_PATH` (tùy chọn `APP_ENV_FILE`, `APP_WORKER_INPUT_SIZE`, `APP_WORKER_SPAWN_ENABLED`).
 - `APP_WORKER_INPUT_SIZE` là biến **tùy chọn**: khi bỏ trống hoặc không đặt, `cv_worker/` tự suy diễn kích thước đầu vào hình vuông tĩnh từ tensor đầu vào của `models/yolo.onnx` (ví dụ tự nhận `960` với `yolo11s@960` theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md)); chỉ đặt khi cần ghi đè tường minh.
 
 ### 3.2. Tắt sạch (Graceful Shutdown)
@@ -83,7 +91,7 @@ Chỉ bật khi thực sự cần chia sẻ trạng thái chỗ trống trên m�
    $env:APP_HOST = "0.0.0.0"   # Chỉ dùng khi truy vấn từ thiết bị LAN
    $env:APP_ALLOWED_HOSTS = "<ip-lan-cua-may-chu>"   # Ví dụ: 192.168.0.107
    ```
-   > **Bảo vệ DNS Rebinding (`NFR-06`):** Bắt buộc khai báo tường minh IP/hostname LAN trong `APP_ALLOWED_HOSTS` (phân tách bằng dấu phẩy); tuyệt đối **không** dùng wildcard `*`.
+   > **Bảo vệ DNS Rebinding (`NFR-06`):** Bắt buộc khai báo tường minh IP/hostname LAN trong `APP_ALLOWED_HOSTS` (phân tách bằng dấu phẩy); tuyệt đối **không** dùng wildcard `*`. Có thể lưu các biến trên (`APP_HOST=0.0.0.0`, `APP_PORT=8000`, `APP_ALLOWED_HOSTS`, `APP_EXTERNAL_API_KEY`) vào tệp riêng (ví dụ `.env.lan`, không commit) rồi chạy `.\start.ps1 -EnvFile .env.lan`.
 2. Bật `lan_readonly_enabled = true` trong màn hình **Camera & System Health** (hoặc `PATCH /api/v1/system/settings`).
 3. Ứng dụng ngoài chỉ được gọi 3 endpoint chỉ đọc `FR-05` kèm header `X-API-Key`; mọi thao tác ghi hoặc đường dẫn UI từ IP ngoài `127.0.0.1` đều bị từ chối (`403`).
 
