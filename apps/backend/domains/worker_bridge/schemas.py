@@ -78,6 +78,12 @@ class ViolationOpenedEvent(BaseModel):
     duration_sec: StrictIntGe0
     snapshot: AnonymizedSnapshotPayload
 
+    @model_validator(mode="after")
+    def validate_timestamps(self) -> ViolationOpenedEvent:
+        if self.detected_at < self.started_at:
+            raise ValueError("detected_at must be greater than or equal to started_at.")
+        return self
+
 
 class ViolationUpdatedEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Path, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ...core.errors import AppError
-from .repository import CameraRepository
+from .repository import CameraMutationEvents, CameraRepository
 from .schemas import CameraCreateRequest, CameraListResponse, CameraResponse, CameraUpdateRequest
 
 router = APIRouter(prefix="/api/v1/cameras", tags=["Cameras"])
@@ -17,6 +17,31 @@ router = APIRouter(prefix="/api/v1/cameras", tags=["Cameras"])
 
 def _repo(request: Request) -> CameraRepository:
     return CameraRepository(request.app.state.db)
+
+
+def _publish_camera_events(request: Request, events: CameraMutationEvents) -> None:
+    event_bus = request.app.state.event_bus
+    if events.reset_slots_event is not None:
+        event_bus.publish(
+            "slot_states_updated",
+            events.reset_slots_event,
+            lot_id=events.lot_id,
+            camera_id=events.camera_id,
+        )
+    for vio in events.closed_violations:
+        event_bus.publish(
+            "violation_ended",
+            vio,
+            lot_id=events.lot_id,
+            camera_id=events.camera_id,
+        )
+    if events.connectivity_change is not None:
+        event_bus.publish(
+            "camera_connectivity_changed",
+            events.connectivity_change,
+            lot_id=events.lot_id,
+            camera_id=events.camera_id,
+        )
 
 
 @router.get("", operation_id="list_cameras", response_model=CameraListResponse)
@@ -55,9 +80,10 @@ async def update_camera(
     payload: CameraUpdateRequest,
 ) -> dict[str, Any]:
     cam_id = camera_id.strip()
-    updated = _repo(request).update_camera(cam_id, payload)
+    updated, events = _repo(request).update_camera(cam_id, payload)
     if updated["enabled"] is False:
         request.app.state.frame_buffer.clear_camera(cam_id)
+    _publish_camera_events(request, events)
     request.app.state.supervisor.ensure_worker_state()
     return updated
 
@@ -68,8 +94,9 @@ async def delete_camera(
     camera_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> Response:
     cam_id = camera_id.strip()
-    _repo(request).delete_camera(cam_id)
+    events = _repo(request).delete_camera(cam_id)
     request.app.state.frame_buffer.clear_camera(cam_id)
+    _publish_camera_events(request, events)
     request.app.state.supervisor.ensure_worker_state()
     return Response(status_code=204)
 
@@ -117,8 +144,20 @@ async def stream_camera_mjpeg(
             error_code="SERVICE_UNAVAILABLE",
             message="Camera is disabled.",
         )
+    db = request.app.state.db
     frame_buffer = request.app.state.frame_buffer
     shutdown_event = request.app.state.shutdown_event
+
+    def _is_camera_active() -> bool:
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM cameras
+                WHERE camera_id = ? AND enabled = 1 AND deleted_at IS NULL
+                """,
+                (cam_id,),
+            ).fetchone()
+        return row is not None
 
     async def _generator() -> AsyncIterator[bytes]:
         last_seq = 0
@@ -137,6 +176,8 @@ async def stream_camera_mjpeg(
                     timeout_sec=1.0,
                 )
                 if next_entry is None:
+                    if shutdown_event.is_set() or not _is_camera_active():
+                        break
                     continue
                 last_seq, frame = next_entry
                 yield _format_mjpeg_part(frame)

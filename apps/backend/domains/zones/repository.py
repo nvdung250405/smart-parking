@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
 from ...core.db import DatabaseManager
 from ...core.errors import AppError
-from ...core.time_utils import utc_now_iso
+from ...core.time_utils import compute_duration_sec, utc_now_iso
 from .geometry import validate_normalized_polygon
 from .schemas import ZoneCreateRequest, ZoneUpdateRequest
+
+
+@dataclass(frozen=True)
+class ZoneDeleteResult:
+    lot_id: str
+    camera_id: str
+    closed_violations: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _validate_threshold(zone_type: str, value: Any) -> int | None:
@@ -262,12 +270,12 @@ class ZoneRepository:
                 raise RuntimeError("Updated zone could not be loaded.")
             return _row_to_zone(row)
 
-    def delete_zone(self, zone_id: str) -> None:
+    def delete_zone(self, zone_id: str) -> ZoneDeleteResult:
         now = utc_now_iso()
         with self._db.write_transaction() as conn:
             current = conn.execute(
                 """
-                SELECT z.zone_id
+                SELECT z.zone_id, z.camera_id, c.lot_id
                 FROM zones AS z
                 INNER JOIN cameras AS c ON c.camera_id = z.camera_id
                 WHERE z.zone_id = ? AND z.deleted_at IS NULL AND c.deleted_at IS NULL
@@ -281,6 +289,46 @@ class ZoneRepository:
                     message="Zone not found.",
                 )
 
+            lot_id = str(current["lot_id"])
+            camera_id = str(current["camera_id"])
+            open_violations = conn.execute(
+                """
+                SELECT violation_id, camera_id, zone_id, started_at, duration_sec
+                FROM violations
+                WHERE zone_id = ? AND ended_at IS NULL
+                """,
+                (zone_id,),
+            ).fetchall()
+            closed_violations: list[dict[str, Any]] = []
+            for vio in open_violations:
+                ended_at = max(str(vio["started_at"]), now)
+                new_duration = compute_duration_sec(
+                    str(vio["started_at"]),
+                    ended_at,
+                    int(vio["duration_sec"]),
+                )
+                conn.execute(
+                    """
+                    UPDATE violations
+                    SET ended_at = ?,
+                        termination_reason = 'CAMERA_OFFLINE',
+                        duration_sec = ?,
+                        updated_at = ?
+                    WHERE violation_id = ? AND ended_at IS NULL
+                    """,
+                    (ended_at, new_duration, now, vio["violation_id"]),
+                )
+                closed_violations.append(
+                    {
+                        "violation_id": str(vio["violation_id"]),
+                        "camera_id": vio["camera_id"],
+                        "zone_id": vio["zone_id"],
+                        "ended_at": ended_at,
+                        "termination_reason": "CAMERA_OFFLINE",
+                        "duration_sec": new_duration,
+                    }
+                )
+
             conn.execute(
                 """
                 UPDATE zones
@@ -291,3 +339,8 @@ class ZoneRepository:
                 (now, now, zone_id),
             )
             self._db.bump_config_version(conn, now)
+            return ZoneDeleteResult(
+                lot_id=lot_id,
+                camera_id=camera_id,
+                closed_violations=closed_violations,
+            )

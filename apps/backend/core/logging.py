@@ -10,7 +10,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 LOGGER_NAME = "smart_parking.backend"
-_RTSP_CREDENTIAL_PATTERN = re.compile(r"(?i)(rtsps?://[^:/?#\s]+):([^\s/?#]+)@")
+_RTSP_CREDENTIAL_PATTERN = re.compile(r"(?i)(rtsps?://[^:/\s]*):([^\s/]+)@")
 
 
 def mask_sensitive_text(text: str, secrets_to_mask: Iterable[str] = ()) -> str:

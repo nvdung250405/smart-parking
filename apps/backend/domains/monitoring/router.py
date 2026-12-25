@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
@@ -16,6 +17,8 @@ from .repository import MonitoringRepository
 from .schemas import CameraSlotsResponse, LotOccupancySummary, LotSlotsResponse, SlotStatus
 
 router = APIRouter(prefix="/api/v1", tags=["Monitoring & External"])
+_SSE_HEARTBEAT_INTERVAL_SEC = 15.0
+_SSE_POLL_INTERVAL_SEC = 0.25
 
 
 def _repo(request: Request) -> MonitoringRepository:
@@ -109,14 +112,24 @@ async def stream_monitoring_events(
             camera_id=resolved_camera_id,
         ) as queue:
             yield _format_sse("heartbeat", {"server_time": utc_now_iso()})
+            last_heartbeat = time.monotonic()
             while not shutdown_event.is_set():
                 if await request.is_disconnected():
                     break
-                try:
-                    event_name, data = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    yield _format_sse(event_name, data)
-                except TimeoutError:
+                remaining = _SSE_HEARTBEAT_INTERVAL_SEC - (time.monotonic() - last_heartbeat)
+                if remaining <= 0.0:
                     yield _format_sse("heartbeat", {"server_time": utc_now_iso()})
+                    last_heartbeat = time.monotonic()
+                    continue
+                wait_sec = min(_SSE_POLL_INTERVAL_SEC, remaining)
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=wait_sec)
+                except TimeoutError:
+                    continue
+                if item is None:
+                    break
+                event_name, data = item
+                yield _format_sse(event_name, data)
 
     return StreamingResponse(
         _generator(),

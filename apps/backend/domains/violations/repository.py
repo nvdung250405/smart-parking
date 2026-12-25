@@ -146,9 +146,7 @@ class ViolationRepository:
             params.append(time_to)
         if cursor is not None:
             c_started_at, c_violation_id = decode_violation_cursor(cursor)
-            conditions.append(
-                "(v.started_at < ? OR (v.started_at = ? AND v.violation_id < ?))"
-            )
+            conditions.append("(v.started_at < ? OR (v.started_at = ? AND v.violation_id < ?))")
             params.extend([c_started_at, c_started_at, c_violation_id])
 
         sql = _SELECT_VIOLATION_SQL

@@ -3,14 +3,120 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
 from ...core.db import DatabaseManager
 from ...core.errors import AppError
-from ...core.time_utils import utc_now_iso
+from ...core.time_utils import compute_duration_sec, utc_now_iso
 from .schemas import CameraCreateRequest, CameraUpdateRequest
 from .validators import mask_source_uri, validate_source_uri
+
+
+@dataclass(frozen=True)
+class CameraMutationEvents:
+    lot_id: str
+    camera_id: str
+    connectivity_change: dict[str, Any] | None = None
+    closed_violations: list[dict[str, Any]] = field(default_factory=list)
+    reset_slots_event: dict[str, Any] | None = None
+
+
+def _close_open_violations_in_tx(
+    conn: sqlite3.Connection,
+    *,
+    camera_id: str,
+    last_frame_at: str | None,
+    now: str,
+) -> list[dict[str, Any]]:
+    open_violations = conn.execute(
+        """
+        SELECT violation_id, zone_id, started_at, duration_sec
+        FROM violations
+        WHERE camera_id = ? AND ended_at IS NULL
+        """,
+        (camera_id,),
+    ).fetchall()
+    base_ended_at = last_frame_at if last_frame_at is not None else now
+    closed: list[dict[str, Any]] = []
+    for vio in open_violations:
+        ended_at = max(str(vio["started_at"]), str(base_ended_at))
+        new_duration = compute_duration_sec(
+            str(vio["started_at"]),
+            ended_at,
+            int(vio["duration_sec"]),
+        )
+        conn.execute(
+            """
+            UPDATE violations
+            SET ended_at = ?,
+                termination_reason = 'CAMERA_OFFLINE',
+                duration_sec = ?,
+                updated_at = ?
+            WHERE violation_id = ? AND ended_at IS NULL
+            """,
+            (ended_at, new_duration, now, vio["violation_id"]),
+        )
+        closed.append(
+            {
+                "violation_id": str(vio["violation_id"]),
+                "camera_id": camera_id,
+                "zone_id": vio["zone_id"],
+                "ended_at": ended_at,
+                "termination_reason": "CAMERA_OFFLINE",
+                "duration_sec": new_duration,
+            }
+        )
+    return closed
+
+
+def _reset_camera_slots_in_tx(
+    conn: sqlite3.Connection,
+    *,
+    camera_id: str,
+    now: str,
+) -> dict[str, Any] | None:
+    slot_rows = conn.execute(
+        """
+        SELECT zone_id
+        FROM zones
+        WHERE camera_id = ?
+          AND deleted_at IS NULL
+          AND zone_type = 'PARKING_SLOT'
+        """,
+        (camera_id,),
+    ).fetchall()
+    if not slot_rows:
+        return None
+    conn.execute(
+        """
+        UPDATE slot_states
+        SET status = 'UNKNOWN',
+            confidence = NULL,
+            updated_at = ?
+        WHERE zone_id IN (
+            SELECT zone_id FROM zones
+            WHERE camera_id = ?
+              AND deleted_at IS NULL
+              AND zone_type = 'PARKING_SLOT'
+        )
+        """,
+        (now, camera_id),
+    )
+    return {
+        "camera_id": camera_id,
+        "updated_at": now,
+        "slots": [
+            {
+                "zone_id": str(s["zone_id"]),
+                "status": "UNKNOWN",
+                "confidence": None,
+                "updated_at": now,
+            }
+            for s in slot_rows
+        ],
+    }
 
 
 def _row_to_camera(row: sqlite3.Row) -> dict[str, Any]:
@@ -145,7 +251,11 @@ class CameraRepository:
                 raise RuntimeError("Inserted camera could not be loaded.")
             return _row_to_camera(row)
 
-    def update_camera(self, camera_id: str, payload: CameraUpdateRequest) -> dict[str, Any]:
+    def update_camera(
+        self,
+        camera_id: str,
+        payload: CameraUpdateRequest,
+    ) -> tuple[dict[str, Any], CameraMutationEvents]:
         fields = payload.model_fields_set
         now = utc_now_iso()
 
@@ -153,7 +263,7 @@ class CameraRepository:
             current = conn.execute(
                 """
                 SELECT camera_id, lot_id, name, source_type, source_uri, loop_enabled,
-                       enabled, connectivity
+                       enabled, connectivity, last_frame_at
                 FROM cameras
                 WHERE camera_id = ? AND deleted_at IS NULL
                 """,
@@ -165,6 +275,11 @@ class CameraRepository:
                     error_code="NOT_FOUND",
                     message="Camera not found.",
                 )
+
+            lot_id = str(current["lot_id"])
+            prev_enabled = int(current["enabled"])
+            prev_connectivity = str(current["connectivity"])
+            last_frame_at = current["last_frame_at"]
 
             new_name = (
                 payload.name.strip()
@@ -187,12 +302,8 @@ class CameraRepository:
                 if "loop_enabled" in fields
                 else int(current["loop_enabled"])
             )
-            new_enabled = (
-                (1 if payload.enabled else 0)
-                if "enabled" in fields
-                else int(current["enabled"])
-            )
-            new_connectivity = "OFFLINE" if new_enabled == 0 else str(current["connectivity"])
+            new_enabled = (1 if payload.enabled else 0) if "enabled" in fields else prev_enabled
+            new_connectivity = "OFFLINE" if new_enabled == 0 else prev_connectivity
 
             try:
                 conn.execute(
@@ -221,6 +332,27 @@ class CameraRepository:
             except sqlite3.IntegrityError as exc:
                 raise _duplicate_camera_error(new_name) from exc
 
+            closed_violations: list[dict[str, Any]] = []
+            reset_slots_event: dict[str, Any] | None = None
+            connectivity_change: dict[str, Any] | None = None
+            if new_enabled == 0:
+                closed_violations = _close_open_violations_in_tx(
+                    conn,
+                    camera_id=camera_id,
+                    last_frame_at=last_frame_at,
+                    now=now,
+                )
+                reset_slots = _reset_camera_slots_in_tx(conn, camera_id=camera_id, now=now)
+                if prev_enabled == 1:
+                    reset_slots_event = reset_slots
+                if prev_connectivity == "ONLINE":
+                    connectivity_change = {
+                        "camera_id": camera_id,
+                        "previous_connectivity": "ONLINE",
+                        "new_connectivity": "OFFLINE",
+                        "occurred_at": now,
+                    }
+
             self._db.bump_config_version(conn, now)
             row = conn.execute(
                 """
@@ -234,13 +366,26 @@ class CameraRepository:
             ).fetchone()
             if row is None:
                 raise RuntimeError("Updated camera could not be loaded.")
-            return _row_to_camera(row)
+            return (
+                _row_to_camera(row),
+                CameraMutationEvents(
+                    lot_id=lot_id,
+                    camera_id=camera_id,
+                    connectivity_change=connectivity_change,
+                    closed_violations=closed_violations,
+                    reset_slots_event=reset_slots_event,
+                ),
+            )
 
-    def delete_camera(self, camera_id: str) -> None:
+    def delete_camera(self, camera_id: str) -> CameraMutationEvents:
         now = utc_now_iso()
         with self._db.write_transaction() as conn:
             current = conn.execute(
-                "SELECT camera_id FROM cameras WHERE camera_id = ? AND deleted_at IS NULL",
+                """
+                SELECT camera_id, lot_id, connectivity, last_frame_at
+                FROM cameras
+                WHERE camera_id = ? AND deleted_at IS NULL
+                """,
                 (camera_id,),
             ).fetchone()
             if current is None:
@@ -250,18 +395,17 @@ class CameraRepository:
                     message="Camera not found.",
                 )
 
-            conn.execute(
-                """
-                UPDATE slot_states
-                SET status = 'UNKNOWN',
-                    confidence = NULL,
-                    updated_at = ?
-                WHERE zone_id IN (
-                    SELECT zone_id FROM zones WHERE camera_id = ? AND deleted_at IS NULL
-                )
-                """,
-                (now, camera_id),
+            lot_id = str(current["lot_id"])
+            prev_connectivity = str(current["connectivity"])
+            last_frame_at = current["last_frame_at"]
+
+            closed_violations = _close_open_violations_in_tx(
+                conn,
+                camera_id=camera_id,
+                last_frame_at=last_frame_at,
+                now=now,
             )
+            reset_slots_event = _reset_camera_slots_in_tx(conn, camera_id=camera_id, now=now)
             conn.execute(
                 """
                 UPDATE zones
@@ -283,3 +427,21 @@ class CameraRepository:
                 (now, now, camera_id),
             )
             self._db.bump_config_version(conn, now)
+
+            connectivity_change = (
+                {
+                    "camera_id": camera_id,
+                    "previous_connectivity": "ONLINE",
+                    "new_connectivity": "OFFLINE",
+                    "occurred_at": now,
+                }
+                if prev_connectivity == "ONLINE"
+                else None
+            )
+            return CameraMutationEvents(
+                lot_id=lot_id,
+                camera_id=camera_id,
+                connectivity_change=connectivity_change,
+                closed_violations=closed_violations,
+                reset_slots_event=reset_slots_event,
+            )

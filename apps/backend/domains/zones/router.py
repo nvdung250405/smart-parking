@@ -72,5 +72,12 @@ async def delete_zone(
     request: Request,
     zone_id: Annotated[str, Path(min_length=1, pattern=r"\S")],
 ) -> Response:
-    _repo(request).delete_zone(zone_id.strip())
+    result = _repo(request).delete_zone(zone_id.strip())
+    for vio in result.closed_violations:
+        request.app.state.event_bus.publish(
+            "violation_ended",
+            vio,
+            lot_id=result.lot_id,
+            camera_id=result.camera_id,
+        )
     return Response(status_code=204)

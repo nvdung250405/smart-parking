@@ -11,7 +11,6 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -19,7 +18,7 @@ from .config import REPO_ROOT, AppSettings
 from .db import DatabaseManager
 from .event_bus import EventBus
 from .frame_buffer import FrameBuffer
-from .time_utils import utc_now_iso
+from .time_utils import compute_duration_sec, utc_now_iso
 
 ExecutionProviderOrNone = Literal["CUDA", "OPENVINO", "CPU", "NONE"]
 WorkerStatus = Literal["READY", "NO_CAMERAS", "DEGRADED"]
@@ -30,21 +29,6 @@ class _CameraRuntimeMetrics:
     fps: float = 0.0
     inference_ms: float = 0.0
     last_heartbeat_mono: float | None = None
-
-
-def _parse_utc_epoch(ts: str) -> float | None:
-    try:
-        return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
-def _compute_duration_sec(started_at: str, ended_at: str, fallback: int) -> int:
-    start_s = _parse_utc_epoch(started_at)
-    end_s = _parse_utc_epoch(ended_at)
-    if start_s is None or end_s is None:
-        return max(0, fallback)
-    return max(0, fallback, int(end_s - start_s))
 
 
 class WorkerSupervisor:
@@ -77,6 +61,8 @@ class WorkerSupervisor:
         self._proc: subprocess.Popen[bytes] | None = None
         self._worker_id: str | None = None
         self._worker_rss_mb: float | None = None
+        self._worker_started_mono: float | None = None
+        self._worker_last_heartbeat_mono: float | None = None
         self._execution_provider: ExecutionProviderOrNone = "NONE"
         self._camera_metrics: dict[str, _CameraRuntimeMetrics] = {}
         self._restart_timestamps: deque[float] = deque()
@@ -128,10 +114,13 @@ class WorkerSupervisor:
 
     def _build_worker_env(self, worker_id: str) -> dict[str, str]:
         env = dict(os.environ)
-        raw_host = self._settings.host.strip().lower()
-        worker_backend_host = (
-            "127.0.0.1" if raw_host in ("0.0.0.0", "::", "[::]", "") else self._settings.host
-        )
+        raw_host = self._settings.host.strip()
+        if raw_host.lower() in ("0.0.0.0", "::", "[::]", "*", ""):
+            worker_backend_host = "127.0.0.1"
+        elif ":" in raw_host and not (raw_host.startswith("[") and raw_host.endswith("]")):
+            worker_backend_host = f"[{raw_host}]"
+        else:
+            worker_backend_host = raw_host
         env["APP_BACKEND_URL"] = f"http://{worker_backend_host}:{self._settings.port}"
         env["APP_WORKER_TOKEN"] = self._settings.worker_token
         env["APP_WORKER_ID"] = worker_id
@@ -148,12 +137,15 @@ class WorkerSupervisor:
 
         if is_restart:
             if len(self._restart_timestamps) >= self._max_restarts_per_minute:
+                was_degraded = self._degraded
                 self._degraded = True
-                self._pending_restart = False
-                self._logger.warning(
-                    "Worker restart limit reached (%d/min); staying DEGRADED",
-                    self._max_restarts_per_minute,
-                )
+                self._pending_restart = True
+                if not was_degraded:
+                    self._logger.warning(
+                        "Worker restart limit reached (%d/min); "
+                        "staying DEGRADED until window expires",
+                        self._max_restarts_per_minute,
+                    )
                 return False
             if now_mono < self._next_restart_allowed_mono:
                 return False
@@ -165,8 +157,21 @@ class WorkerSupervisor:
         else:
             cmd = [sys.executable, "-m", "apps.cv_worker.worker"]
 
-        self._proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env)
+        except OSError as exc:
+            self._logger.error(
+                "Failed to spawn cv_worker type=%s error=%s",
+                type(exc).__name__,
+                exc,
+            )
+            self._degraded = True
+            return False
+
+        self._proc = proc
         self._worker_id = worker_id
+        self._worker_started_mono = now_mono
+        self._worker_last_heartbeat_mono = None
         self._degraded = False
         self._pending_restart = False
         if is_restart:
@@ -184,6 +189,8 @@ class WorkerSupervisor:
             self._proc = None
             self._worker_id = None
             self._worker_rss_mb = None
+            self._worker_started_mono = None
+            self._worker_last_heartbeat_mono = None
             self._execution_provider = "NONE"
 
         if proc is None or proc.poll() is not None:
@@ -217,6 +224,11 @@ class WorkerSupervisor:
             if not alive and self._settings.worker_spawn_enabled and not self._stopping:
                 self._spawn_worker_locked(current_mono, is_restart=bool(self._restart_timestamps))
 
+    def record_worker_heartbeat(self, now_mono: float | None = None) -> None:
+        current_mono = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            self._worker_last_heartbeat_mono = current_mono
+
     def record_camera_heartbeat(
         self,
         camera_id: str,
@@ -232,6 +244,7 @@ class WorkerSupervisor:
             provider if provider in ("CUDA", "OPENVINO", "CPU") else "NONE"
         )
         with self._lock:
+            self._worker_last_heartbeat_mono = current_mono
             self._execution_provider = valid_provider
             self._worker_rss_mb = float(worker_rss_mb)
             self._camera_metrics[camera_id] = _CameraRuntimeMetrics(
@@ -293,6 +306,7 @@ class WorkerSupervisor:
         timeout_sec = self._get_offline_timeout_sec()
 
         worker_died = False
+        worker_hung = False
         dead_pid: int | None = None
         with self._lock:
             if self._proc is not None and self._proc.poll() is not None:
@@ -301,6 +315,9 @@ class WorkerSupervisor:
                 self._proc = None
                 self._worker_id = None
                 self._worker_rss_mb = None
+                self._worker_started_mono = None
+                self._worker_last_heartbeat_mono = None
+                self._execution_provider = "NONE"
 
         if not self._db.db_path.is_file():
             return {"worker_died": worker_died, "cameras_offlined": [], "restarted": False}
@@ -313,6 +330,30 @@ class WorkerSupervisor:
                 WHERE deleted_at IS NULL AND enabled = 1
                 """
             ).fetchall()
+
+        if not worker_died and len(active_rows) > 0:
+            hung_pid: int | None = None
+            with self._lock:
+                if self._proc is not None and self._proc.poll() is None:
+                    last_hb = (
+                        self._worker_last_heartbeat_mono
+                        if self._worker_last_heartbeat_mono is not None
+                        else self._worker_started_mono
+                    )
+                    if last_hb is not None and (current_mono - last_hb) > max(timeout_sec, 10.0):
+                        hung_pid = self._proc.pid
+            if hung_pid is not None:
+                self._logger.warning(
+                    "cv_worker pid=%s hung (no heartbeat within %.1fs); terminating",
+                    hung_pid,
+                    max(timeout_sec, 10.0),
+                )
+                self._stop_worker_process()
+                worker_died = True
+                worker_hung = True
+                dead_pid = hung_pid
+                with self._lock:
+                    self._pending_restart = True
 
         cameras_to_offline: list[tuple[str, str, str, str | None]] = []
         with self._lock:
@@ -345,6 +386,11 @@ class WorkerSupervisor:
         if cameras_to_offline or worker_died:
             with self._db.write_transaction() as conn:
                 if worker_died:
+                    restart_msg = (
+                        f"cv_worker hung (no heartbeat); restarted (pid={dead_pid})"
+                        if worker_hung
+                        else f"cv_worker exited unexpectedly (pid={dead_pid})"
+                    )
                     conn.execute(
                         """
                         INSERT INTO camera_status_logs (
@@ -352,7 +398,7 @@ class WorkerSupervisor:
                             new_connectivity, message, occurred_at
                         ) VALUES (NULL, 'WORKER_RESTART', NULL, NULL, ?, ?)
                         """,
-                        (f"cv_worker exited unexpectedly (pid={dead_pid})", current_utc),
+                        (restart_msg, current_utc),
                     )
 
                 for camera_id, lot_id, prev_conn, last_frame_at in cameras_to_offline:
@@ -425,7 +471,7 @@ class WorkerSupervisor:
                     base_ended_at = last_frame_at if last_frame_at is not None else current_utc
                     for vio in open_violations:
                         ended_at = max(str(vio["started_at"]), str(base_ended_at))
-                        new_duration = _compute_duration_sec(
+                        new_duration = compute_duration_sec(
                             str(vio["started_at"]),
                             ended_at,
                             int(vio["duration_sec"]),
@@ -457,7 +503,7 @@ class WorkerSupervisor:
                             )
                         )
 
-                    if prev_conn == "ONLINE" or worker_died:
+                    if prev_conn == "ONLINE":
                         conn.execute(
                             """
                             INSERT INTO camera_status_logs (
@@ -472,19 +518,19 @@ class WorkerSupervisor:
                                 current_utc,
                             ),
                         )
-                    pending_sse.append(
-                        (
-                            "camera_connectivity_changed",
-                            {
-                                "camera_id": camera_id,
-                                "previous_connectivity": prev_conn,
-                                "new_connectivity": "OFFLINE",
-                                "occurred_at": current_utc,
-                            },
-                            lot_id,
-                            camera_id,
+                        pending_sse.append(
+                            (
+                                "camera_connectivity_changed",
+                                {
+                                    "camera_id": camera_id,
+                                    "previous_connectivity": prev_conn,
+                                    "new_connectivity": "OFFLINE",
+                                    "occurred_at": current_utc,
+                                },
+                                lot_id,
+                                camera_id,
+                            )
                         )
-                    )
 
             for camera_id in offlined_ids:
                 self._frame_buffer.clear_camera(camera_id)
@@ -530,4 +576,5 @@ class WorkerSupervisor:
 
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+        self._event_bus.close_all()
         self._stop_worker_process()

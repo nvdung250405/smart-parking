@@ -280,6 +280,37 @@ def test_mask_sensitive_text_masks_rtsp_and_tokens() -> None:
     assert "abc123" not in masked
     assert "rtsp://admin:***@192.168.1.5:554/stream" in masked
 
+    assert mask_sensitive_text("rtsp://:secret@10.0.0.5/live") == "rtsp://:***@10.0.0.5/live"
+    assert mask_sensitive_text("rtsp://user:p#ss@10.0.0.5/live") == "rtsp://user:***@10.0.0.5/live"
+    assert mask_sensitive_text("rtsp://user:p?ss@10.0.0.5/live") == "rtsp://user:***@10.0.0.5/live"
+    assert mask_sensitive_text("rtsp://10.0.0.5:554/live") == "rtsp://10.0.0.5:554/live"
+
+
+def test_app_error_masks_rtsp_credentials_and_allows_ipv4_mapped_loopback(tmp_path: Path) -> None:
+    from apps.backend.core.errors import AppError
+    from apps.backend.core.security import LOOPBACK_CLIENTS
+
+    assert "::ffff:127.0.0.1" in LOOPBACK_CLIENTS
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    @app.get("/_test_app_err")
+    async def app_err() -> None:
+        raise AppError(
+            status_code=400,
+            error_code="BAD_REQUEST",
+            message="Failed to open rtsp://:hiddenpass@10.0.0.8/stream",
+        )
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        resp = client.get("/_test_app_err")
+        assert resp.status_code == 400
+        body = resp.json()
+        _validate_openapi_schema("ErrorResponse", body)
+        assert "hiddenpass" not in body["message"]
+        assert "rtsp://:***@10.0.0.8/stream" in body["message"]
+
 
 def test_backend_logger_formats_utc_and_closes_handlers_on_shutdown(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
