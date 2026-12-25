@@ -5,8 +5,11 @@ from __future__ import annotations
 import builtins
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
+import numpy as np
+import onnxruntime as ort
 import pytest
 
 from training.eval_nfr import (
@@ -16,7 +19,7 @@ from training.eval_nfr import (
     compute_violation_metrics,
     evaluate_manifest,
 )
-from training.export_onnx import export_pt_to_onnx
+from training.export_onnx import export_pt_to_onnx, verify_onnx_model
 from training.synthetic_fixture import generate_synthetic_parking_video
 
 
@@ -197,3 +200,107 @@ def test_generate_synthetic_parking_video_produces_readable_720p_avi(tmp_path: P
         assert frame_count == 8
     finally:
         cap.release()
+
+
+def test_evaluate_manifest_empty_manifest_fails_instead_of_false_pass(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "empty.json"
+    out_md = tmp_path / "empty.md"
+    manifest_path.write_text("{}", encoding="utf-8")
+
+    report = evaluate_manifest(manifest_path, output_md=out_md)
+    assert report["empty_manifest"] is True
+    assert report["overall_slots_meet_minimum"] is False
+    assert report["overall_meets_minimum"] is False
+    assert report["eval_config"]["conf_threshold"] == pytest.approx(0.25)
+    assert report["eval_config"]["strip_height_ratio"] == pytest.approx(0.35)
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Overall minimum met: **FAIL**" in md_text
+    assert "Eval config:" in md_text
+
+
+def test_compute_violation_metrics_zero_gt_with_fp_and_temporal_iou() -> None:
+    fp_only = compute_violation_metrics(
+        [],
+        [ViolationInterval("np-1", 10.0, 75.0), ViolationInterval("np-2", 20.0, 90.0)],
+    )
+    assert fp_only.gt_count == 0
+    assert fp_only.pred_count == 2
+    assert fp_only.tp == 0
+    assert fp_only.fp == 2
+    assert fp_only.meets_minimum is False
+
+    gt = [ViolationInterval("np-1", 0.0, 100.0)]
+    low_iou = compute_violation_metrics(
+        gt,
+        [ViolationInterval("np-1", 75.0, 125.0)],
+        iou_time_min=0.5,
+        start_tolerance_sec=0.0,
+    )
+    assert low_iou.tp == 0
+    assert low_iou.fp == 1
+    assert low_iou.fn == 1
+
+    high_iou = compute_violation_metrics(
+        gt,
+        [ViolationInterval("np-1", 25.0, 125.0)],
+        iou_time_min=0.5,
+        start_tolerance_sec=0.0,
+    )
+    assert high_iou.tp == 1
+    assert high_iou.fp == 0
+    assert high_iou.fn == 0
+
+
+def test_verify_onnx_model_infers_static_960_and_rejects_invalid_shapes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_onnx = tmp_path / "yolo.onnx"
+    fake_onnx.write_bytes(b"fake-onnx")
+    seen_shapes: list[tuple[int, ...]] = []
+
+    class _FakeSession960:
+        def __init__(self, path: str, providers: list[str] | None = None) -> None:
+            self.path = path
+            self.providers = providers
+
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name="images", shape=[1, 3, 960, 960])]
+
+        def run(
+            self,
+            output_names: object,
+            feed: dict[str, np.ndarray],
+        ) -> list[np.ndarray]:
+            blob = feed["images"]
+            seen_shapes.append(tuple(blob.shape))
+            return [np.zeros((1, 84, 16), dtype=np.float32)]
+
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession960)
+    result = verify_onnx_model(fake_onnx, input_size=None)
+    assert result["compatible"] is True
+    assert result["resolved_input_size"] == 960
+    assert result["input_shape"] == [1, 3, 960, 960]
+    assert seen_shapes == [(1, 3, 960, 960)]
+
+    class _BadRankSession:
+        def __init__(self, path: str, providers: list[str] | None = None) -> None:
+            pass
+
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name="images", shape=[3, 640, 640])]
+
+    monkeypatch.setattr(ort, "InferenceSession", _BadRankSession)
+    with pytest.raises(ValueError, match="rank-4"):
+        verify_onnx_model(fake_onnx)
+
+    class _BadChannelSession:
+        def __init__(self, path: str, providers: list[str] | None = None) -> None:
+            pass
+
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name="images", shape=[1, 1, 640, 640])]
+
+    monkeypatch.setattr(ort, "InferenceSession", _BadChannelSession)
+    with pytest.raises(ValueError, match="3 input channels"):
+        verify_onnx_model(fake_onnx)
