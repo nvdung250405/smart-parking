@@ -394,300 +394,337 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
             </div>
           ) : null}
 
-          <div className="settings-grid">
-            <div className="field-group">
-              <label className="field-label" htmlFor="setting-ttl-days">
-                Thời gian lưu ảnh bằng chứng (TTL, ngày)
-              </label>
-              <input
-                id="setting-ttl-days"
-                name="ttl_days"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.ttl_days}
-                aria-invalid={Boolean(fieldErrors.ttl_days)}
-                aria-describedby={
-                  fieldErrors.ttl_days
-                    ? "setting-ttl-days-error setting-ttl-days-hint"
-                    : "setting-ttl-days-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("ttl_days", event.target.value);
-                }}
-              />
-              <span id="setting-ttl-days-hint" className="field-hint">
-                Số nguyên từ 7 đến 30 ngày.
-              </span>
-              <FieldError
-                id="setting-ttl-days-error"
-                message={fieldErrors.ttl_days}
-              />
-            </div>
+          <div className="settings-sections">
+            <fieldset className="settings-section">
+              <legend className="settings-section__legend">
+                Nhận diện &amp; Cảnh báo vi phạm
+              </legend>
+              <div className="settings-grid">
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-debounce-occupied"
+                  >
+                    Debounce chuyển sang có xe (giây)
+                  </label>
+                  <input
+                    id="setting-debounce-occupied"
+                    name="debounce_occupied_sec"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.debounce_occupied_sec}
+                    aria-invalid={Boolean(fieldErrors.debounce_occupied_sec)}
+                    aria-describedby={
+                      fieldErrors.debounce_occupied_sec
+                        ? "setting-debounce-occupied-error setting-debounce-occupied-hint"
+                        : "setting-debounce-occupied-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField(
+                        "debounce_occupied_sec",
+                        event.target.value,
+                      );
+                    }}
+                  />
+                  <span
+                    id="setting-debounce-occupied-hint"
+                    className="field-hint"
+                  >
+                    Tối thiểu 1 giây.
+                  </span>
+                  <FieldError
+                    id="setting-debounce-occupied-error"
+                    message={fieldErrors.debounce_occupied_sec}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label className="field-label" htmlFor="setting-snapshot-quota">
-                Hạn mức dung lượng ảnh (MB)
-              </label>
-              <input
-                id="setting-snapshot-quota"
-                name="snapshot_quota_mb"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.snapshot_quota_mb}
-                aria-invalid={Boolean(fieldErrors.snapshot_quota_mb)}
-                aria-describedby={
-                  fieldErrors.snapshot_quota_mb
-                    ? "setting-snapshot-quota-error setting-snapshot-quota-hint"
-                    : "setting-snapshot-quota-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("snapshot_quota_mb", event.target.value);
-                }}
-              />
-              <span id="setting-snapshot-quota-hint" className="field-hint">
-                Tối thiểu 50 MB (dọn theo cơ chế FIFO khi vượt hạn mức).
-              </span>
-              <FieldError
-                id="setting-snapshot-quota-error"
-                message={fieldErrors.snapshot_quota_mb}
-              />
-            </div>
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-debounce-empty"
+                  >
+                    Debounce chuyển sang trống (giây)
+                  </label>
+                  <input
+                    id="setting-debounce-empty"
+                    name="debounce_empty_sec"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.debounce_empty_sec}
+                    aria-invalid={Boolean(fieldErrors.debounce_empty_sec)}
+                    aria-describedby={
+                      fieldErrors.debounce_empty_sec
+                        ? "setting-debounce-empty-error setting-debounce-empty-hint"
+                        : "setting-debounce-empty-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField("debounce_empty_sec", event.target.value);
+                    }}
+                  />
+                  <span id="setting-debounce-empty-hint" className="field-hint">
+                    Tối thiểu 1 giây.
+                  </span>
+                  <FieldError
+                    id="setting-debounce-empty-error"
+                    message={fieldErrors.debounce_empty_sec}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label
-                className="field-label"
-                htmlFor="setting-debounce-occupied"
-              >
-                Debounce chuyển sang có xe (giây)
-              </label>
-              <input
-                id="setting-debounce-occupied"
-                name="debounce_occupied_sec"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.debounce_occupied_sec}
-                aria-invalid={Boolean(fieldErrors.debounce_occupied_sec)}
-                aria-describedby={
-                  fieldErrors.debounce_occupied_sec
-                    ? "setting-debounce-occupied-error setting-debounce-occupied-hint"
-                    : "setting-debounce-occupied-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("debounce_occupied_sec", event.target.value);
-                }}
-              />
-              <span id="setting-debounce-occupied-hint" className="field-hint">
-                Tối thiểu 1 giây.
-              </span>
-              <FieldError
-                id="setting-debounce-occupied-error"
-                message={fieldErrors.debounce_occupied_sec}
-              />
-            </div>
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-default-violation-threshold"
+                  >
+                    Ngưỡng vi phạm mặc định (giây)
+                  </label>
+                  <input
+                    id="setting-default-violation-threshold"
+                    name="default_violation_threshold_sec"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.default_violation_threshold_sec}
+                    aria-invalid={Boolean(
+                      fieldErrors.default_violation_threshold_sec,
+                    )}
+                    aria-describedby={
+                      fieldErrors.default_violation_threshold_sec
+                        ? "setting-default-violation-threshold-error setting-default-violation-threshold-hint"
+                        : "setting-default-violation-threshold-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField(
+                        "default_violation_threshold_sec",
+                        event.target.value,
+                      );
+                    }}
+                  />
+                  <span
+                    id="setting-default-violation-threshold-hint"
+                    className="field-hint"
+                  >
+                    Tối thiểu 5 giây.
+                  </span>
+                  <FieldError
+                    id="setting-default-violation-threshold-error"
+                    message={fieldErrors.default_violation_threshold_sec}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label className="field-label" htmlFor="setting-debounce-empty">
-                Debounce chuyển sang trống (giây)
-              </label>
-              <input
-                id="setting-debounce-empty"
-                name="debounce_empty_sec"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.debounce_empty_sec}
-                aria-invalid={Boolean(fieldErrors.debounce_empty_sec)}
-                aria-describedby={
-                  fieldErrors.debounce_empty_sec
-                    ? "setting-debounce-empty-error setting-debounce-empty-hint"
-                    : "setting-debounce-empty-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("debounce_empty_sec", event.target.value);
-                }}
-              />
-              <span id="setting-debounce-empty-hint" className="field-hint">
-                Tối thiểu 1 giây.
-              </span>
-              <FieldError
-                id="setting-debounce-empty-error"
-                message={fieldErrors.debounce_empty_sec}
-              />
-            </div>
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-grace-period"
+                  >
+                    Thời gian ân hạn vi phạm (giây)
+                  </label>
+                  <input
+                    id="setting-grace-period"
+                    name="grace_period_sec"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.grace_period_sec}
+                    aria-invalid={Boolean(fieldErrors.grace_period_sec)}
+                    aria-describedby={
+                      fieldErrors.grace_period_sec
+                        ? "setting-grace-period-error setting-grace-period-hint"
+                        : "setting-grace-period-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField("grace_period_sec", event.target.value);
+                    }}
+                  />
+                  <span id="setting-grace-period-hint" className="field-hint">
+                    Lớn hơn hoặc bằng 0 giây.
+                  </span>
+                  <FieldError
+                    id="setting-grace-period-error"
+                    message={fieldErrors.grace_period_sec}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label className="field-label" htmlFor="setting-grace-period">
-                Thời gian ân hạn vi phạm (giây)
-              </label>
-              <input
-                id="setting-grace-period"
-                name="grace_period_sec"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.grace_period_sec}
-                aria-invalid={Boolean(fieldErrors.grace_period_sec)}
-                aria-describedby={
-                  fieldErrors.grace_period_sec
-                    ? "setting-grace-period-error setting-grace-period-hint"
-                    : "setting-grace-period-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("grace_period_sec", event.target.value);
-                }}
-              />
-              <span id="setting-grace-period-hint" className="field-hint">
-                Lớn hơn hoặc bằng 0 giây.
-              </span>
-              <FieldError
-                id="setting-grace-period-error"
-                message={fieldErrors.grace_period_sec}
-              />
-            </div>
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-camera-offline-timeout"
+                  >
+                    Thời gian chờ mất tín hiệu camera (giây)
+                  </label>
+                  <input
+                    id="setting-camera-offline-timeout"
+                    name="camera_offline_timeout_sec"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.camera_offline_timeout_sec}
+                    aria-invalid={Boolean(
+                      fieldErrors.camera_offline_timeout_sec,
+                    )}
+                    aria-describedby={
+                      fieldErrors.camera_offline_timeout_sec
+                        ? "setting-camera-offline-timeout-error setting-camera-offline-timeout-hint"
+                        : "setting-camera-offline-timeout-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField(
+                        "camera_offline_timeout_sec",
+                        event.target.value,
+                      );
+                    }}
+                  />
+                  <span
+                    id="setting-camera-offline-timeout-hint"
+                    className="field-hint"
+                  >
+                    Tối thiểu 5 giây.
+                  </span>
+                  <FieldError
+                    id="setting-camera-offline-timeout-error"
+                    message={fieldErrors.camera_offline_timeout_sec}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label
-                className="field-label"
-                htmlFor="setting-default-violation-threshold"
-              >
-                Ngưỡng vi phạm mặc định (giây)
-              </label>
-              <input
-                id="setting-default-violation-threshold"
-                name="default_violation_threshold_sec"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.default_violation_threshold_sec}
-                aria-invalid={Boolean(
-                  fieldErrors.default_violation_threshold_sec,
-                )}
-                aria-describedby={
-                  fieldErrors.default_violation_threshold_sec
-                    ? "setting-default-violation-threshold-error setting-default-violation-threshold-hint"
-                    : "setting-default-violation-threshold-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField(
-                    "default_violation_threshold_sec",
-                    event.target.value,
-                  );
-                }}
-              />
-              <span
-                id="setting-default-violation-threshold-hint"
-                className="field-hint"
-              >
-                Tối thiểu 5 giây.
-              </span>
-              <FieldError
-                id="setting-default-violation-threshold-error"
-                message={fieldErrors.default_violation_threshold_sec}
-              />
-            </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="setting-bottom-band">
+                    Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)
+                  </label>
+                  <input
+                    id="setting-bottom-band"
+                    name="bottom_band_ratio"
+                    type="number"
+                    step="0.05"
+                    className="field-input tabular-nums"
+                    value={draft.bottom_band_ratio}
+                    aria-invalid={Boolean(fieldErrors.bottom_band_ratio)}
+                    aria-describedby={
+                      fieldErrors.bottom_band_ratio
+                        ? "setting-bottom-band-error setting-bottom-band-hint"
+                        : "setting-bottom-band-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField("bottom_band_ratio", event.target.value);
+                    }}
+                  />
+                  <span id="setting-bottom-band-hint" className="field-hint">
+                    Giá trị trong khoảng (0, 1].
+                  </span>
+                  <FieldError
+                    id="setting-bottom-band-error"
+                    message={fieldErrors.bottom_band_ratio}
+                  />
+                </div>
+              </div>
+            </fieldset>
 
-            <div className="field-group">
-              <label
-                className="field-label"
-                htmlFor="setting-camera-offline-timeout"
-              >
-                Thời gian chờ mất tín hiệu camera (giây)
-              </label>
-              <input
-                id="setting-camera-offline-timeout"
-                name="camera_offline_timeout_sec"
-                type="number"
-                step="1"
-                className="field-input"
-                value={draft.camera_offline_timeout_sec}
-                aria-invalid={Boolean(fieldErrors.camera_offline_timeout_sec)}
-                aria-describedby={
-                  fieldErrors.camera_offline_timeout_sec
-                    ? "setting-camera-offline-timeout-error setting-camera-offline-timeout-hint"
-                    : "setting-camera-offline-timeout-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField(
-                    "camera_offline_timeout_sec",
-                    event.target.value,
-                  );
-                }}
-              />
-              <span
-                id="setting-camera-offline-timeout-hint"
-                className="field-hint"
-              >
-                Tối thiểu 5 giây.
-              </span>
-              <FieldError
-                id="setting-camera-offline-timeout-error"
-                message={fieldErrors.camera_offline_timeout_sec}
-              />
-            </div>
+            <fieldset className="settings-section">
+              <legend className="settings-section__legend">
+                Lưu trữ ảnh bằng chứng &amp; Quyền riêng tư
+              </legend>
+              <div className="settings-grid">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="setting-ttl-days">
+                    Thời gian lưu ảnh bằng chứng (TTL, ngày)
+                  </label>
+                  <input
+                    id="setting-ttl-days"
+                    name="ttl_days"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.ttl_days}
+                    aria-invalid={Boolean(fieldErrors.ttl_days)}
+                    aria-describedby={
+                      fieldErrors.ttl_days
+                        ? "setting-ttl-days-error setting-ttl-days-hint"
+                        : "setting-ttl-days-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField("ttl_days", event.target.value);
+                    }}
+                  />
+                  <span id="setting-ttl-days-hint" className="field-hint">
+                    Số nguyên từ 7 đến 30 ngày.
+                  </span>
+                  <FieldError
+                    id="setting-ttl-days-error"
+                    message={fieldErrors.ttl_days}
+                  />
+                </div>
 
-            <div className="field-group">
-              <label className="field-label" htmlFor="setting-bottom-band">
-                Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)
-              </label>
-              <input
-                id="setting-bottom-band"
-                name="bottom_band_ratio"
-                type="number"
-                step="0.05"
-                className="field-input"
-                value={draft.bottom_band_ratio}
-                aria-invalid={Boolean(fieldErrors.bottom_band_ratio)}
-                aria-describedby={
-                  fieldErrors.bottom_band_ratio
-                    ? "setting-bottom-band-error setting-bottom-band-hint"
-                    : "setting-bottom-band-hint"
-                }
-                onChange={(event) => {
-                  updateDraftField("bottom_band_ratio", event.target.value);
-                }}
-              />
-              <span id="setting-bottom-band-hint" className="field-hint">
-                Giá trị trong khoảng (0, 1].
-              </span>
-              <FieldError
-                id="setting-bottom-band-error"
-                message={fieldErrors.bottom_band_ratio}
-              />
-            </div>
+                <div className="field-group">
+                  <label
+                    className="field-label"
+                    htmlFor="setting-snapshot-quota"
+                  >
+                    Hạn mức dung lượng ảnh (MB)
+                  </label>
+                  <input
+                    id="setting-snapshot-quota"
+                    name="snapshot_quota_mb"
+                    type="number"
+                    step="1"
+                    className="field-input tabular-nums"
+                    value={draft.snapshot_quota_mb}
+                    aria-invalid={Boolean(fieldErrors.snapshot_quota_mb)}
+                    aria-describedby={
+                      fieldErrors.snapshot_quota_mb
+                        ? "setting-snapshot-quota-error setting-snapshot-quota-hint"
+                        : "setting-snapshot-quota-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField("snapshot_quota_mb", event.target.value);
+                    }}
+                  />
+                  <span id="setting-snapshot-quota-hint" className="field-hint">
+                    Tối thiểu 50 MB (dọn theo cơ chế FIFO khi vượt hạn mức).
+                  </span>
+                  <FieldError
+                    id="setting-snapshot-quota-error"
+                    message={fieldErrors.snapshot_quota_mb}
+                  />
+                </div>
+              </div>
+            </fieldset>
 
-            <div className="field-group">
-              <label className="checkbox-row">
-                <input
-                  id="setting-lan-readonly"
-                  name="lan_readonly_enabled"
-                  type="checkbox"
-                  checked={draft.lan_readonly_enabled}
-                  aria-invalid={Boolean(fieldErrors.lan_readonly_enabled)}
-                  aria-describedby={
-                    fieldErrors.lan_readonly_enabled
-                      ? "setting-lan-readonly-error setting-lan-readonly-hint"
-                      : "setting-lan-readonly-hint"
-                  }
-                  onChange={(event) => {
-                    updateDraftField(
-                      "lan_readonly_enabled",
-                      event.target.checked,
-                    );
-                  }}
+            <fieldset className="settings-section">
+              <legend className="settings-section__legend">
+                Chia sẻ chỉ đọc qua mạng LAN
+              </legend>
+              <div className="settings-lan-box">
+                <label className="checkbox-row">
+                  <input
+                    id="setting-lan-readonly"
+                    name="lan_readonly_enabled"
+                    type="checkbox"
+                    checked={draft.lan_readonly_enabled}
+                    aria-invalid={Boolean(fieldErrors.lan_readonly_enabled)}
+                    aria-describedby={
+                      fieldErrors.lan_readonly_enabled
+                        ? "setting-lan-readonly-error setting-lan-readonly-hint"
+                        : "setting-lan-readonly-hint"
+                    }
+                    onChange={(event) => {
+                      updateDraftField(
+                        "lan_readonly_enabled",
+                        event.target.checked,
+                      );
+                    }}
+                  />
+                  <span>Cho phép xem chỉ đọc qua mạng LAN</span>
+                </label>
+                <span id="setting-lan-readonly-hint" className="field-hint">
+                  Khi bật, các máy khác trong mạng nội bộ chỉ có thể xem trạng
+                  thái ô đỗ (không thể cấu hình hoặc xử lý vi phạm).
+                </span>
+                <FieldError
+                  id="setting-lan-readonly-error"
+                  message={fieldErrors.lan_readonly_enabled}
                 />
-                <span>Cho phép xem chỉ đọc qua mạng LAN</span>
-              </label>
-              <span id="setting-lan-readonly-hint" className="field-hint">
-                Khi bật, các máy khác trong LAN chỉ có thể xem trạng thái ô đỗ.
-              </span>
-              <FieldError
-                id="setting-lan-readonly-error"
-                message={fieldErrors.lan_readonly_enabled}
-              />
-            </div>
+              </div>
+            </fieldset>
           </div>
 
           <div className="settings-form__footer">

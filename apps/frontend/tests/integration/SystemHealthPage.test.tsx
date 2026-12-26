@@ -706,4 +706,85 @@ describe("SystemHealthPage", () => {
     expect(uriInput).toHaveAttribute("aria-invalid", "true");
     expect(postCount).toBe(0);
   });
+
+  it("renders exactly 4 balanced KPI cards, promotes RSS when worker_pid is null, and shows camera error inline only when present", async () => {
+    const user = userEvent.setup();
+    const camerasWithError: CameraListResponse = {
+      items: [
+        makeCameras().items[0]!,
+        {
+          camera_id: "cam-2",
+          lot_id: "default-lot",
+          name: "Cổng B",
+          source_type: "VIDEO_FILE",
+          source_uri_masked:
+            "D:\\workspace\\smart-parking\\data\\stage-b\\videos\\targu_mures_seq02.mp4",
+          loop_enabled: true,
+          enabled: true,
+          connectivity: "OFFLINE",
+          last_frame_at: null,
+          last_heartbeat_at: null,
+          last_error_message: "RTSP handshake timed out",
+          created_at: "2026-05-01T08:00:00Z",
+          updated_at: "2026-05-01T10:00:00Z",
+        },
+      ],
+    };
+
+    mockDefaultApi((method, url) => {
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(
+          makeHealth({
+            worker_pid: null,
+            worker_rss_mb: 318.8,
+          }),
+        );
+      }
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(camerasWithError);
+      }
+      return undefined;
+    });
+
+    const { container } = render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    const kpiSection = await screen.findByRole("region", {
+      name: "Chỉ số sức khỏe hệ thống",
+    });
+    expect(within(kpiSection).getAllByRole("article")).toHaveLength(4);
+    expect(within(kpiSection).getByText("318.8 MB")).toBeInTheDocument();
+    expect(
+      within(kpiSection).getByText("PID: — · Bộ nhớ RSS"),
+    ).toBeInTheDocument();
+
+    const cameraSection = screen.getByRole("region", {
+      name: "Quản lý camera",
+    });
+    const rows = within(cameraSection).getAllByRole("row");
+    // 1 header row + 2 camera rows
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]!).getAllByRole("columnheader")).toHaveLength(6);
+
+    // Row 1 (Cổng A): lastError === null -> no inline error element
+    expect(rows[1]!.querySelector(".camera-error-inline")).toBeNull();
+
+    // Row 2 (Cổng B): lastError !== null -> inline error rendered under source path
+    const errorInline = rows[2]!.querySelector(".camera-error-inline");
+    expect(errorInline).not.toBeNull();
+    expect(errorInline).toHaveTextContent("RTSP handshake timed out");
+
+    // Verify 3 titled sections in SettingsForm
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+    const fieldsets = container.querySelectorAll("fieldset.settings-section");
+    expect(fieldsets).toHaveLength(3);
+    expect(
+      screen.getByText("Nhận diện & Cảnh báo vi phạm"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Lưu trữ ảnh bằng chứng & Quyền riêng tư"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Chia sẻ chỉ đọc qua mạng LAN"),
+    ).toBeInTheDocument();
+  });
 });

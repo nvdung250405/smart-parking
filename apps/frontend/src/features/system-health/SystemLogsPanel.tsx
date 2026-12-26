@@ -196,6 +196,20 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
           variant="empty"
           title="Chưa có bản ghi nhật ký phù hợp"
           description="Không tìm thấy sự kiện nào khớp với bộ lọc hiện tại."
+          action={
+            cameraId || eventType ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setCameraId("");
+                  setEventType("");
+                }}
+              >
+                Xóa bộ lọc
+              </button>
+            ) : undefined
+          }
         />
       ) : null}
 
@@ -219,7 +233,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
                     : "Hệ thống";
                   return (
                     <tr key={entry.log_id}>
-                      <td className="tabular-nums">
+                      <td className="tabular-nums logs-time-cell">
                         {formatLocalTime(entry.occurred_at)}
                       </td>
                       <td>{camLabel}</td>

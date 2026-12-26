@@ -1,4 +1,11 @@
-import { Pentagon } from "lucide-react";
+import {
+  AlertTriangle,
+  Pause,
+  Pencil,
+  Pentagon,
+  Play,
+  Trash2,
+} from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   createCamera,
@@ -52,6 +59,22 @@ const EMPTY_FORM: CameraFormState = {
   loopEnabled: false,
   enabled: true,
 };
+
+function formatSourcePathDisplay(
+  maskedUri: string,
+  sourceType: SourceType,
+): string {
+  if (sourceType !== "VIDEO_FILE" || maskedUri.length <= 42) {
+    return maskedUri;
+  }
+  const sep = maskedUri.includes("\\") ? "\\" : "/";
+  const parts = maskedUri.split(/[\\/]+/).filter(Boolean);
+  if (parts.length >= 3) {
+    const tail = parts.slice(-2).join(sep);
+    return `…${sep}${tail}`;
+  }
+  return maskedUri;
+}
 
 function validateCameraForm(
   form: CameraFormState,
@@ -535,8 +558,8 @@ export function CameraManager({
                 clearFieldError("source_uri");
               }}
             >
-              <option value="RTSP">RTSP</option>
-              <option value="VIDEO_FILE">VIDEO_FILE</option>
+              <option value="RTSP">Luồng RTSP</option>
+              <option value="VIDEO_FILE">Tệp video cục bộ</option>
             </select>
             <FieldError
               id="camera-source-type-error"
@@ -582,7 +605,9 @@ export function CameraManager({
           </div>
 
           <div className="camera-form__full camera-form__checkboxes">
-            <label className="checkbox-row">
+            <label
+              className={`checkbox-row${form.sourceType === "RTSP" ? " checkbox-row--muted" : ""}`}
+            >
               <input
                 type="checkbox"
                 checked={form.loopEnabled}
@@ -593,7 +618,7 @@ export function CameraManager({
                   }));
                 }}
               />
-              <span>Lặp lại tệp video (loop_enabled)</span>
+              <span>Tự động lặp lại tệp video khi phát hết</span>
             </label>
 
             <label className="checkbox-row">
@@ -679,18 +704,21 @@ export function CameraManager({
 
       {!loading && !error && cameras.length > 0 ? (
         <div className="data-table-wrap">
-          <table className="data-table">
+          <table className="data-table camera-table">
             <thead>
               <tr>
-                <th scope="col">Camera</th>
-                <th scope="col">Loại</th>
-                <th scope="col">Nguồn (đã che)</th>
+                <th scope="col">Camera &amp; Nguồn</th>
                 <th scope="col">Kết nối</th>
-                <th scope="col">FPS</th>
-                <th scope="col">Inference (ms)</th>
-                <th scope="col">Khung hình cuối</th>
-                <th scope="col">Lỗi gần nhất</th>
-                <th scope="col">Thao tác</th>
+                <th scope="col" className="camera-num-cell">
+                  FPS
+                </th>
+                <th scope="col" className="camera-num-cell">
+                  Độ trễ (ms)
+                </th>
+                <th scope="col">Khung cuối</th>
+                <th scope="col" className="camera-actions-head">
+                  Thao tác
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -699,60 +727,89 @@ export function CameraManager({
                 const lastFrameAt = health?.last_frame_at ?? cam.last_frame_at;
                 const lastError =
                   health?.last_error_message ?? cam.last_error_message;
+                const isEnabling = enablingCameraIds.has(cam.camera_id);
                 return (
                   <tr key={cam.camera_id}>
-                    <td>
-                      <div>{cam.name}</div>
-                      {!cam.enabled ? (
-                        <span className="camera-disabled-label">
-                          (Đang tạm tắt)
+                    <td className="camera-source-cell">
+                      <div className="camera-cell__head">
+                        <span className="camera-cell__name">{cam.name}</span>
+                        <span
+                          className="camera-type-pill"
+                          title={cam.source_type}
+                        >
+                          {cam.source_type === "VIDEO_FILE"
+                            ? "Tệp video"
+                            : "RTSP"}
                         </span>
+                        {!cam.enabled ? (
+                          <span className="camera-disabled-label">
+                            (Đang tạm tắt)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="camera-source-path mono"
+                        title={cam.source_uri_masked}
+                      >
+                        {formatSourcePathDisplay(
+                          cam.source_uri_masked,
+                          cam.source_type,
+                        )}
+                      </div>
+                      {lastError !== null ? (
+                        <div className="camera-error-inline" role="note">
+                          <AlertTriangle size={13} aria-hidden="true" />
+                          <span>{lastError}</span>
+                        </div>
                       ) : null}
                     </td>
-                    <td className="mono">{cam.source_type}</td>
-                    <td className="mono">{cam.source_uri_masked}</td>
-                    <td>
+                    <td className="camera-connectivity-cell">
                       <ConnectivityBadge
                         connectivity={health?.connectivity ?? cam.connectivity}
                       />
                     </td>
-                    <td className="mono tabular-nums">
+                    <td className="mono tabular-nums camera-num-cell">
                       {health ? health.fps.toFixed(1) : "—"}
                     </td>
-                    <td className="mono tabular-nums">
-                      {health ? health.inference_ms.toFixed(1) : "—"}
+                    <td className="mono tabular-nums camera-num-cell">
+                      {health ? `${health.inference_ms.toFixed(1)} ms` : "—"}
                     </td>
-                    <td className="tabular-nums">
+                    <td className="tabular-nums camera-time-cell">
                       {formatLocalTime(lastFrameAt)}
                     </td>
-                    <td className="camera-error-cell">{lastError ?? "—"}</td>
-                    <td>
+                    <td className="camera-actions-cell">
                       <div className="camera-actions">
                         {onEditZones ? (
                           <button
                             type="button"
-                            className="btn btn--sm"
+                            className="btn btn--sm camera-action-zone-btn"
+                            aria-label="Thiết kế vùng"
+                            title="Thiết kế vùng"
                             onClick={() => {
                               onEditZones(cam.camera_id);
                             }}
                           >
                             <Pentagon size={13} aria-hidden="true" />
-                            <span>Thiết kế vùng</span>
+                            <span>Vùng</span>
                           </button>
                         ) : null}
                         <button
                           type="button"
-                          className="btn btn--sm"
+                          className="btn btn--sm camera-action-icon-btn"
+                          aria-label="Sửa"
+                          title="Sửa camera"
                           onClick={() => {
                             openEditForm(cam);
                           }}
                         >
-                          Sửa
+                          <Pencil size={14} aria-hidden="true" />
                         </button>
                         {cam.enabled ? (
                           <button
                             type="button"
-                            className="btn btn--sm"
+                            className="btn btn--sm camera-action-icon-btn"
+                            aria-label="Tạm tắt"
+                            title="Tạm tắt camera"
                             onClick={() => {
                               setConfirmAction({
                                 kind: "disable",
@@ -760,25 +817,27 @@ export function CameraManager({
                               });
                             }}
                           >
-                            Tạm tắt
+                            <Pause size={14} aria-hidden="true" />
                           </button>
                         ) : (
                           <button
                             type="button"
-                            className="btn btn--sm"
-                            disabled={enablingCameraIds.has(cam.camera_id)}
+                            className="btn btn--sm camera-action-icon-btn"
+                            aria-label={isEnabling ? "Đang bật…" : "Bật lại"}
+                            title="Bật lại camera"
+                            disabled={isEnabling}
                             onClick={() => {
                               void handleEnableCamera(cam);
                             }}
                           >
-                            {enablingCameraIds.has(cam.camera_id)
-                              ? "Đang bật…"
-                              : "Bật lại"}
+                            <Play size={14} aria-hidden="true" />
                           </button>
                         )}
                         <button
                           type="button"
-                          className="btn btn--sm btn--danger"
+                          className="btn btn--sm camera-action-icon-btn btn--danger-ghost"
+                          aria-label="Xóa"
+                          title="Xóa camera"
                           onClick={() => {
                             setConfirmAction({
                               kind: "delete",
@@ -786,7 +845,7 @@ export function CameraManager({
                             });
                           }}
                         >
-                          Xóa
+                          <Trash2 size={14} aria-hidden="true" />
                         </button>
                       </div>
                     </td>
