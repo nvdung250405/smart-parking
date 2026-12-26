@@ -6,6 +6,7 @@ import signal
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,55 @@ def _schedule_soft_shutdown() -> None:
     timer.start()
 
 
+def _prune_camera_status_logs(
+    db: DatabaseManager,
+    *,
+    max_rows: int = 10_000,
+    max_age_days: int = 30,
+    now_utc: str | None = None,
+) -> int:
+    """Prune camera_status_logs older than max_age_days or exceeding max_rows newest rows."""
+    if not db.db_path.is_file():
+        return 0
+    current_utc = utc_now_iso() if now_utc is None else now_utc
+    cutoff_dt = datetime.strptime(current_utc, "%Y-%m-%dT%H:%M:%SZ") - timedelta(
+        days=max(1, max_age_days)
+    )
+    cutoff_utc = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    safe_max_rows = max(0, int(max_rows))
+
+    with db.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_rows,
+                COALESCE(SUM(CASE WHEN occurred_at < ? THEN 1 ELSE 0 END), 0) AS expired_rows
+            FROM camera_status_logs
+            """,
+            (cutoff_utc,),
+        ).fetchone()
+    if row is None:
+        return 0
+    if int(row["expired_rows"]) == 0 and int(row["total_rows"]) <= safe_max_rows:
+        return 0
+
+    with db.write_transaction() as conn:
+        deleted = conn.execute(
+            """
+            DELETE FROM camera_status_logs
+            WHERE occurred_at < ?
+               OR log_id NOT IN (
+                   SELECT log_id
+                   FROM camera_status_logs
+                   ORDER BY occurred_at DESC, log_id DESC
+                   LIMIT ?
+               )
+            """,
+            (cutoff_utc, safe_max_rows),
+        ).rowcount
+    return max(0, int(deleted))
+
+
 def _run_storage_cleanup(
     db: DatabaseManager,
     snapshot_storage: SnapshotStorage,
@@ -78,6 +128,7 @@ def _run_storage_cleanup(
     quota_mb = int(row["snapshot_quota_mb"]) if row is not None else 500
     snapshot_storage.enforce_quota(db, quota_mb, now_utc, logger)
     snapshot_storage.sweep_orphan_files(db)
+    _prune_camera_status_logs(db, now_utc=now_utc)
 
 
 def _resolve_static_asset(dist_dir: Path, requested_path: str) -> Path | None:

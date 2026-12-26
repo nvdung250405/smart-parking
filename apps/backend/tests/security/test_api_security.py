@@ -500,3 +500,174 @@ def test_app_error_masks_session_secrets_and_api_key(tmp_path: Path) -> None:
             settings.external_api_key,
         ):
             assert secret not in resp.text
+
+
+def test_supervisor_worker_env_strips_admin_secrets(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    import logging
+
+    from apps.backend.core.db import DatabaseManager
+    from apps.backend.core.event_bus import EventBus
+    from apps.backend.core.frame_buffer import FrameBuffer
+    from apps.backend.core.supervisor import WorkerSupervisor
+
+    monkeypatch.setenv("APP_LAUNCH_TOKEN", "env-launch-secret")
+    monkeypatch.setenv("APP_SHUTDOWN_TOKEN", "env-shutdown-secret")
+    monkeypatch.setenv("APP_EXTERNAL_API_KEY", "env-api-key-secret")
+    monkeypatch.setenv("app_launch_token", "env-launch-lower-secret")
+
+    settings = _make_settings(tmp_path)
+    supervisor = WorkerSupervisor(
+        db=DatabaseManager(settings.db_path),
+        settings=settings,
+        frame_buffer=FrameBuffer(),
+        event_bus=EventBus(),
+        logger=logging.getLogger("test.worker_env_isolation"),
+    )
+    worker_env = supervisor._build_worker_env("wrk-sec-test")
+    upper_keys = {k.upper() for k in worker_env}
+
+    assert "APP_LAUNCH_TOKEN" not in upper_keys
+    assert "APP_SHUTDOWN_TOKEN" not in upper_keys
+    assert "APP_EXTERNAL_API_KEY" not in upper_keys
+    assert worker_env["APP_WORKER_TOKEN"] == settings.worker_token
+    assert worker_env["APP_WORKER_ID"] == "wrk-sec-test"
+    assert worker_env["APP_BACKEND_URL"] == "http://127.0.0.1:8000"
+    assert worker_env["APP_PARENT_PID"].isdigit()
+
+
+def test_launch_token_expires_after_ttl(tmp_path: Path) -> None:
+    from apps.backend.core.security import LocalSessionManager
+
+    manager = LocalSessionManager(
+        launch_token="ttl-launch-token",
+        shutdown_token="ttl-shutdown-token",
+        worker_token="ttl-worker-token",
+        launch_token_ttl_sec=0.05,
+    )
+    time.sleep(0.08)
+    assert manager.redeem_launch_token("ttl-launch-token") is None
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+    app.state.session_manager._launch_token_ttl_sec = 0.05
+    app.state.session_manager._created_mono = time.monotonic() - 1.0
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        resp = client.get(
+            "/__launch",
+            params={"t": settings.launch_token},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 401
+        _assert_security_headers(resp.headers)
+        _validate_openapi_schema("ErrorResponse", resp.json())
+        assert resp.json()["error_code"] == "UNAUTHORIZED"
+
+
+def test_api_v1_mutating_body_size_limit_rejects_oversized_content_length_and_chunked(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import json
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, on_shutdown_request=lambda: None)
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        launch = client.get(
+            "/__launch",
+            params={"t": settings.launch_token},
+            follow_redirects=False,
+        )
+        assert launch.status_code == 302
+        session_cookie = client.cookies.get("sp_session")
+        assert session_cookie
+
+        oversized_payload = json.dumps(
+            {
+                "name": "Big Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "a.mp4",
+                "pad": "x" * (257 * 1024),
+            }
+        ).encode("utf-8")
+
+        resp = client.post(
+            "/api/v1/cameras",
+            headers={
+                "Origin": "http://127.0.0.1:8000",
+                "Content-Type": "application/json",
+            },
+            content=oversized_payload,
+        )
+        assert resp.status_code == 413
+        _assert_security_headers(resp.headers)
+        body = resp.json()
+        _validate_openapi_schema("ErrorResponse", body)
+        assert body["error_code"] == "PAYLOAD_TOO_LARGE"
+
+        # Chunked body (no Content-Length header) exceeding 256 KB must also return 413.
+        async def _send_chunked_oversized() -> tuple[int, dict[str, str], dict[str, Any]]:
+            status_code = 0
+            resp_headers: dict[str, str] = {}
+            resp_chunks: list[bytes] = []
+            chunks = [
+                oversized_payload[: 128 * 1024],
+                oversized_payload[128 * 1024 : 256 * 1024],
+                oversized_payload[256 * 1024 :],
+            ]
+            idx = 0
+
+            async def receive() -> dict[str, Any]:
+                nonlocal idx
+                if idx < len(chunks):
+                    chunk = chunks[idx]
+                    idx += 1
+                    return {
+                        "type": "http.request",
+                        "body": chunk,
+                        "more_body": idx < len(chunks),
+                    }
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message: dict[str, Any]) -> None:
+                nonlocal status_code
+                if message["type"] == "http.response.start":
+                    status_code = int(message["status"])
+                    resp_headers.update(
+                        {
+                            k.decode("latin-1").lower(): v.decode("latin-1")
+                            for k, v in message["headers"]
+                        }
+                    )
+                elif message["type"] == "http.response.body":
+                    resp_chunks.append(message.get("body", b""))
+
+            scope: dict[str, Any] = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/api/v1/cameras",
+                "raw_path": b"/api/v1/cameras",
+                "query_string": b"",
+                "headers": [
+                    (b"host", b"127.0.0.1:8000"),
+                    (b"origin", b"http://127.0.0.1:8000"),
+                    (b"content-type", b"application/json"),
+                    (b"cookie", f"sp_session={session_cookie}".encode("latin-1")),
+                ],
+                "client": ("127.0.0.1", 50000),
+                "server": ("127.0.0.1", 8000),
+            }
+            await app(scope, receive, send)
+            return status_code, resp_headers, json.loads(b"".join(resp_chunks).decode("utf-8"))
+
+        chunked_status, chunked_headers, chunked_body = asyncio.run(_send_chunked_oversized())
+        assert chunked_status == 413
+        _assert_security_headers(chunked_headers)
+        _validate_openapi_schema("ErrorResponse", chunked_body)
+        assert chunked_body["error_code"] == "PAYLOAD_TOO_LARGE"

@@ -6,6 +6,7 @@ import hmac
 import re
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from http.cookies import SimpleCookie
 from uuid import uuid4
@@ -22,6 +23,9 @@ WORKER_TOKEN_HEADER = "X-Worker-Token"
 EXTERNAL_API_KEY_HEADER = "X-API-Key"
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"})
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+MAX_API_BODY_BYTES = 256 * 1024
+MAX_WORKER_EVENTS_BODY_BYTES = 16 * 1024 * 1024
+DEFAULT_LAUNCH_TOKEN_TTL_SEC = 120.0
 
 _LAN_READONLY_PATH_PATTERNS = (
     re.compile(r"^/api/v1/lots/[^/]+/summary$"),
@@ -38,10 +42,13 @@ class LocalSessionManager:
         launch_token: str,
         shutdown_token: str,
         worker_token: str = "",
+        launch_token_ttl_sec: float = DEFAULT_LAUNCH_TOKEN_TTL_SEC,
     ) -> None:
         self._launch_token = launch_token
         self._shutdown_token = shutdown_token
         self._worker_token = worker_token
+        self._launch_token_ttl_sec = float(launch_token_ttl_sec)
+        self._created_mono = time.monotonic()
         self._launch_token_redeemed = False
         self._sessions: set[str] = set()
         self._lock = threading.Lock()
@@ -51,6 +58,11 @@ class LocalSessionManager:
         if not token:
             return None
         with self._lock:
+            if (
+                self._launch_token_ttl_sec > 0.0
+                and (time.monotonic() - self._created_mono) > self._launch_token_ttl_sec
+            ):
+                return None
             matches = hmac.compare_digest(token, self._launch_token)
             if not matches or self._launch_token_redeemed:
                 return None
@@ -116,6 +128,16 @@ def _is_lan_readonly_path(path: str) -> bool:
 
 def _is_internal_worker_path(path: str) -> bool:
     return path == "/__internal/worker" or path.startswith("/__internal/worker/")
+
+
+def _resolve_max_body_bytes(method: str, path: str) -> int | None:
+    if method not in MUTATING_METHODS:
+        return None
+    if _is_api_v1_path(path):
+        return MAX_API_BODY_BYTES
+    if path == "/__internal/worker/events":
+        return MAX_WORKER_EVENTS_BODY_BYTES
+    return None
 
 
 class LocalSecurityMiddleware:
@@ -211,10 +233,69 @@ class LocalSecurityMiddleware:
                 await reject(403, "FORBIDDEN_ORIGIN", "Origin header does not match local host.")
                 return
 
+        max_body_bytes = _resolve_max_body_bytes(method, path)
+        effective_receive: Receive = receive
+        if max_body_bytes is not None:
+            raw_content_length = _get_header(raw_headers, "content-length")
+            if raw_content_length is not None:
+                try:
+                    declared_length = int(raw_content_length.strip())
+                except ValueError:
+                    declared_length = -1
+                if declared_length > max_body_bytes:
+                    await reject(
+                        413,
+                        "PAYLOAD_TOO_LARGE",
+                        f"Request body exceeds {max_body_bytes} bytes limit.",
+                    )
+                    return
+
+            chunks: list[bytes] = []
+            received_bytes = 0
+            disconnected = False
+            while True:
+                message = await receive()
+                msg_type = message["type"]
+                if msg_type == "http.disconnect":
+                    disconnected = True
+                    break
+                if msg_type == "http.request":
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        received_bytes += len(chunk)
+                        if received_bytes > max_body_bytes:
+                            await reject(
+                                413,
+                                "PAYLOAD_TOO_LARGE",
+                                f"Request body exceeds {max_body_bytes} bytes limit.",
+                            )
+                            return
+                        chunks.append(chunk)
+                    if not message.get("more_body", False):
+                        break
+
+            buffered_body = b"".join(chunks)
+            body_sent = False
+
+            async def replay_receive() -> Message:
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    if disconnected:
+                        return {"type": "http.disconnect"}
+                    return {
+                        "type": "http.request",
+                        "body": buffered_body,
+                        "more_body": False,
+                    }
+                return await receive()
+
+            effective_receive = replay_receive
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 apply_security_headers(headers, request_id)
             await send(message)
 
-        await self.app(scope, receive, send_with_headers)
+        await self.app(scope, effective_receive, send_with_headers)

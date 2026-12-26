@@ -909,16 +909,48 @@ def _build_detector_from_env() -> ObjectDetector:
     return NullDetector(provider="CPU")
 
 
+class _WorkerSecretMaskingFormatter(logging.Formatter):
+    """Logging formatter that redacts RTSP credentials and worker tokens from all log output."""
+
+    def __init__(
+        self,
+        fmt: str | None = None,
+        datefmt: str | None = None,
+        *,
+        worker_token: str = "",
+    ) -> None:
+        super().__init__(fmt=fmt, datefmt=datefmt)
+        self.converter = time.gmtime
+        self._worker_token = worker_token.strip()
+
+    def format(self, record: logging.LogRecord) -> str:
+        rendered = super().format(record)
+        masked = mask_sensitive_text(rendered)
+        if self._worker_token:
+            masked = masked.replace(self._worker_token, "***")
+        return masked
+
+
+def _configure_worker_logging(worker_token: str = "") -> logging.Handler:
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        _WorkerSecretMaskingFormatter(
+            fmt="%(asctime)sZ %(levelname)s %(name)s %(message)s",
+            worker_token=worker_token,
+        )
+    )
+    root_logger = logging.getLogger()
+    root_logger.handlers.clear()
+    root_logger.setLevel(logging.INFO)
+    root_logger.addHandler(handler)
+    return handler
+
+
 def main() -> int:
     """Entry point for the isolated CV worker process spawned by WorkerSupervisor."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)sZ %(levelname)s %(name)s %(message)s",
-    )
-    logging.Formatter.converter = time.gmtime
-
     backend_url = os.environ.get("APP_BACKEND_URL", "http://127.0.0.1:8000").strip()
     worker_token = os.environ.get("APP_WORKER_TOKEN", "").strip()
+    _configure_worker_logging(worker_token=worker_token)
     worker_id = resolve_worker_id()
     parent_pid_raw = os.environ.get("APP_PARENT_PID", "").strip()
     parent_pid = int(parent_pid_raw) if parent_pid_raw.isdigit() else None

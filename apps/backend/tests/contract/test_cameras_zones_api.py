@@ -660,3 +660,96 @@ def test_read_your_writes_on_source_change_polygon_edit_and_quota_reduction(
         assert Path(p2).exists()
         assert client.get("/api/v1/snapshots/snap-q-1/image").status_code == 410
         assert client.get("/api/v1/snapshots/snap-q-2/image").status_code == 200
+
+
+def test_camera_and_zone_input_length_and_polygon_vertex_bounds(tmp_path: Path) -> None:
+    import math
+
+    app, raw_client = _authenticated_client(tmp_path)
+    with raw_client as client:
+        _login(client, app)
+
+        too_long_name = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "name": "C" * 129,
+                "source_type": "VIDEO_FILE",
+                "source_uri": "ok.mp4",
+            },
+        )
+        assert too_long_name.status_code == 422
+        _validate("ErrorResponse", too_long_name.json())
+        assert too_long_name.json()["error_code"] == "VALIDATION_ERROR"
+
+        too_long_lot = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "lot_id": "L" * 65,
+                "name": "Valid Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "ok.mp4",
+            },
+        )
+        assert too_long_lot.status_code == 422
+        _validate("ErrorResponse", too_long_lot.json())
+        assert too_long_lot.json()["error_code"] == "VALIDATION_ERROR"
+
+        too_long_uri = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "name": "Valid Cam 2",
+                "source_type": "VIDEO_FILE",
+                "source_uri": ("a" * 1021) + ".mp4",
+            },
+        )
+        assert too_long_uri.status_code == 422
+        _validate("ErrorResponse", too_long_uri.json())
+        assert too_long_uri.json()["error_code"] == "VALIDATION_ERROR"
+
+        cam_id = client.post(
+            "/api/v1/cameras",
+            headers=ORIGIN_HEADER,
+            json={
+                "name": "Bounds Cam",
+                "source_type": "VIDEO_FILE",
+                "source_uri": "bounds.mp4",
+            },
+        ).json()["camera_id"]
+
+        too_long_label = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "Z" * 65,
+                "zone_type": "PARKING_SLOT",
+                "polygon": [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3]],
+                "violation_threshold_sec": None,
+            },
+        )
+        assert too_long_label.status_code == 422
+        _validate("ErrorResponse", too_long_label.json())
+        assert too_long_label.json()["error_code"] == "VALIDATION_ERROR"
+
+        poly_65 = [
+            [
+                round(0.5 + 0.35 * math.cos(2.0 * math.pi * i / 65), 6),
+                round(0.5 + 0.35 * math.sin(2.0 * math.pi * i / 65), 6),
+            ]
+            for i in range(65)
+        ]
+        too_many_vertices = client.post(
+            f"/api/v1/cameras/{cam_id}/zones",
+            headers=ORIGIN_HEADER,
+            json={
+                "label": "Poly65",
+                "zone_type": "PARKING_SLOT",
+                "polygon": poly_65,
+                "violation_threshold_sec": None,
+            },
+        )
+        assert too_many_vertices.status_code == 422
+        _validate("ErrorResponse", too_many_vertices.json())
+        assert too_many_vertices.json()["error_code"] == "INVALID_POLYGON"

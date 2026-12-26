@@ -88,6 +88,7 @@ def test_letterbox_bgr_shape_dtype_range_and_padding() -> None:
 
     assert blob.shape == (1, 3, 640, 640)
     assert blob.dtype == np.float32
+    assert blob.flags["C_CONTIGUOUS"] is True
     assert float(blob.min()) >= 0.0
     assert float(blob.max()) <= 1.0
     assert scale == pytest.approx(1.0)
@@ -531,8 +532,14 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
         type = "tensor(float16)"
 
     class _FakeSession:
-        def __init__(self, _model_path: str, providers: list[str]) -> None:
+        def __init__(
+            self,
+            _model_path: str,
+            providers: list[str],
+            sess_options: object = None,
+        ) -> None:
             self._providers = providers
+            self._sess_options = sess_options
 
         def get_providers(self) -> list[str]:
             return ["CPUExecutionProvider"]
@@ -550,8 +557,14 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
         "apps.cv_worker.detector.select_execution_providers",
         lambda: (["CPUExecutionProvider"], "CPU"),
     )
+    monkeypatch.setenv("APP_WORKER_INTRA_THREADS", "4")
 
     detector = OnnxYoloDetector(model_path=tmp_path / "fp16.onnx")  # type: ignore[operator]
+    assert detector._session is not None
+    sess_opts = detector._session._sess_options  # type: ignore[attr-defined]
+    assert sess_opts is not None
+    assert sess_opts.inter_op_num_threads == 1
+    assert sess_opts.intra_op_num_threads == 4
     frame = np.zeros((360, 640, 3), dtype=np.uint8)
     result = detector.detect(frame)
 
@@ -604,7 +617,13 @@ def test_onnx_yolo_detector_falls_back_to_cpu_on_cuda_error_and_rejects_detect_a
         type = "tensor(float32)"
 
     class _FallbackSession:
-        def __init__(self, _model_path: str, providers: list[str]) -> None:
+        def __init__(
+            self,
+            _model_path: str,
+            providers: list[str],
+            sess_options: object = None,
+        ) -> None:
+            self._sess_options = sess_options
             attempted_providers.append(list(providers))
             if "CUDAExecutionProvider" in providers:
                 raise RuntimeError("CUDA driver unavailable")

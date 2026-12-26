@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Sequence
@@ -123,9 +124,12 @@ def letterbox_bgr(
         cv2.BORDER_CONSTANT,
         value=_LETTERBOX_PAD_VALUE,
     )
-    rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
-    chw = np.transpose(rgb, (2, 0, 1)).astype(np.float32) / 255.0
-    blob = np.ascontiguousarray(chw[np.newaxis, ...])
+    blob = cv2.dnn.blobFromImage(
+        padded,
+        scalefactor=1.0 / 255.0,
+        swapRB=True,
+        crop=False,
+    )
     return (blob, float(scale), (float(left), float(top)))
 
 
@@ -312,6 +316,22 @@ def _infer_static_square_input_size(
     return default
 
 
+def _build_session_options() -> ort.SessionOptions:
+    """Build tuned ONNX Runtime SessionOptions with optional intra-op thread override."""
+    sess_options = ort.SessionOptions()
+    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    sess_options.inter_op_num_threads = 1
+    raw_intra = os.environ.get("APP_WORKER_INTRA_THREADS", "").strip()
+    if raw_intra:
+        try:
+            intra_threads = int(raw_intra)
+            if intra_threads > 0:
+                sess_options.intra_op_num_threads = intra_threads
+        except ValueError:
+            pass
+    return sess_options
+
+
 class OnnxYoloDetector:
     """Thread-safe YOLOv8/v11 detector backed by a single ONNX Runtime session."""
 
@@ -334,11 +354,16 @@ class OnnxYoloDetector:
         self._iou_threshold = float(iou_threshold)
         self._lock = threading.Lock()
 
+        sess_options = _build_session_options()
         providers, selected_provider = select_execution_providers()
         session: ort.InferenceSession | None = None
         if selected_provider != "CPU":
             try:
-                session = ort.InferenceSession(str(self._model_path), providers=providers)
+                session = ort.InferenceSession(
+                    str(self._model_path),
+                    sess_options=sess_options,
+                    providers=providers,
+                )
             except Exception as exc:
                 logger.warning(
                     "Failed to initialize ONNX Runtime with provider %s (%s); falling back to CPU.",
@@ -347,12 +372,14 @@ class OnnxYoloDetector:
                 )
                 session = ort.InferenceSession(
                     str(self._model_path),
+                    sess_options=sess_options,
                     providers=["CPUExecutionProvider"],
                 )
                 selected_provider = "CPU"
         else:
             session = ort.InferenceSession(
                 str(self._model_path),
+                sess_options=sess_options,
                 providers=["CPUExecutionProvider"],
             )
 

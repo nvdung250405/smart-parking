@@ -562,7 +562,10 @@ def main() -> int:
         launch_url = f"{base_url}/__launch?t={launch_token}"
         browser_exe = find_browser_executable()
         if browser_exe is None:
-            print("No Edge/Chrome executable found. Open this URL manually:")
+            print(
+                "No Edge/Chrome executable found. Open this URL manually "
+                "(single-use launch token valid for 120 seconds):"
+            )
             print(launch_url)
             print("Press Ctrl+C to stop Smart Parking.")
             _wait_for_interrupt(backend_proc, stop_event=stop_event)
@@ -583,7 +586,7 @@ def main() -> int:
         except OSError as exc:
             print(
                 f"Warning: Failed to launch browser ({type(exc).__name__}). "
-                "Open this URL manually:",
+                "Open this URL manually (single-use launch token valid for 120 seconds):",
                 file=sys.stderr,
             )
             shutil.rmtree(profile_dir, ignore_errors=True)

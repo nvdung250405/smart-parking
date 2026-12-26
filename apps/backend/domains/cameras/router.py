@@ -151,15 +151,7 @@ async def stream_camera_mjpeg(
     frame_buffer.acquire_viewer_slot(cam_id)
 
     def _is_camera_active() -> bool:
-        with db.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM cameras
-                WHERE camera_id = ? AND enabled = 1 AND deleted_at IS NULL
-                """,
-                (cam_id,),
-            ).fetchone()
-        return row is not None
+        return db.is_camera_enabled(cam_id) is True
 
     async def _generator() -> AsyncIterator[bytes]:
         last_seq = 0
