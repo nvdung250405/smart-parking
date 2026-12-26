@@ -254,7 +254,13 @@ describe("LiveMonitorPage", () => {
           return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
         }
         if (url.includes("/zones")) {
-          return Promise.resolve(makeJsonResponse(SAMPLE_NO_PARKING_ZONES));
+          return Promise.resolve(
+            makeJsonResponse(
+              url.includes("/cameras/cam-1/zones")
+                ? SAMPLE_NO_PARKING_ZONES
+                : { items: [] },
+            ),
+          );
         }
         if (url.includes("/cameras")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
@@ -753,7 +759,13 @@ describe("LiveMonitorPage", () => {
           return Promise.resolve(makeJsonResponse(SAMPLE_SLOTS));
         }
         if (url.includes("/zones")) {
-          return Promise.resolve(makeJsonResponse(SAMPLE_NO_PARKING_ZONES));
+          return Promise.resolve(
+            makeJsonResponse(
+              url.includes("/cameras/cam-1/zones")
+                ? SAMPLE_NO_PARKING_ZONES
+                : { items: [] },
+            ),
+          );
         }
         if (url.includes("/cameras")) {
           return Promise.resolve(makeJsonResponse(SAMPLE_CAMERAS));
@@ -1051,8 +1063,11 @@ describe("LiveMonitorPage", () => {
       screen.queryByRole("complementary", { name: "Cảnh báo vi phạm đang mở" }),
     ).not.toBeInTheDocument();
 
-    expect(screen.getByText("Đã đỗ 1/3 (33%)")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: /Phân bổ ô đỗ/ })).toBeInTheDocument();
+    expect(screen.queryByText("Tỷ lệ lấp đầy")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: /Phân bổ ô đỗ/ }),
+    ).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("kpi-occupied")).getByText("33%")).toBeInTheDocument();
 
     const focusBtn = within(cameraCard).getByRole("button", {
       name: "Phóng to khung camera",
@@ -1083,5 +1098,148 @@ describe("LiveMonitorPage", () => {
       await user.unhover(slotPoly);
       expect(screen.queryByTestId("polygon-datatip")).not.toBeInTheDocument();
     }
+  });
+
+  it("lists only ONLINE EMPTY slots in Available Slots Strip, supports bidirectional spotlight even when labels are hidden, and exits on Escape", async () => {
+    const user = userEvent.setup();
+    const multiCameras: CameraListResponse = {
+      items: [
+        ...SAMPLE_CAMERAS.items,
+        {
+          camera_id: "cam-offline",
+          lot_id: "default-lot",
+          name: "Camera Cổng B",
+          source_type: "RTSP",
+          source_uri_masked: "rtsp://***@192.168.1.11/stream",
+          loop_enabled: false,
+          enabled: true,
+          connectivity: "OFFLINE",
+          last_frame_at: null,
+          last_heartbeat_at: null,
+          last_error_message: "Timeout",
+          created_at: "2026-12-24T09:00:00Z",
+          updated_at: "2026-12-24T10:00:00Z",
+        },
+      ],
+    };
+    const multiSlots: LotSlotsResponse = {
+      ...SAMPLE_SLOTS,
+      items: [
+        ...SAMPLE_SLOTS.items,
+        {
+          zone_id: "z-offline-empty",
+          camera_id: "cam-offline",
+          label: "B-01",
+          polygon: [
+            [0.1, 0.1],
+            [0.3, 0.1],
+            [0.3, 0.4],
+            [0.1, 0.4],
+          ],
+          status: "EMPTY",
+          confidence: 0.9,
+          camera_connectivity: "OFFLINE",
+          updated_at: "2026-12-24T10:00:00Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/summary")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SUMMARY));
+        }
+        if (url.includes("/slots")) {
+          return Promise.resolve(makeJsonResponse(multiSlots));
+        }
+        if (url.includes("/zones")) {
+          return Promise.resolve(
+            makeJsonResponse(
+              url.includes("/cameras/cam-1/zones")
+                ? SAMPLE_NO_PARKING_ZONES
+                : { items: [] },
+            ),
+          );
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(multiCameras));
+        }
+        if (url.includes("/violations")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_VIOLATIONS));
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }),
+    );
+
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const strip = await screen.findByTestId("available-slots-strip");
+    const chipA01 = within(strip).getByTestId("empty-slot-chip-z-1");
+    expect(chipA01).toHaveTextContent("Camera Cổng A · A-01");
+    expect(
+      within(strip).queryByTestId("empty-slot-chip-z-offline-empty"),
+    ).not.toBeInTheDocument();
+
+    // Hide labels on Camera Cổng A first
+    const camACard = screen.getByTestId("camera-card-cam-1");
+    await user.click(within(camACard).getByRole("button", { name: "Ẩn nhãn" }));
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).queryByText("✓ A-01"),
+    ).not.toBeInTheDocument();
+
+    // Click chip -> activates spotlight, dims others, and forces label visible
+    await user.click(chipA01);
+    expect(chipA01).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("slot-overlay-z-1")).toHaveAttribute(
+      "data-spotlight",
+      "true",
+    );
+    expect(screen.getByTestId("slot-overlay-z-2")).toHaveAttribute(
+      "data-dimmed",
+      "true",
+    );
+    expect(
+      within(screen.getByTestId("slot-overlay-z-1")).getByText("✓ A-01"),
+    ).toBeInTheDocument();
+
+    // Escape exits spotlight cleanly
+    await user.keyboard("{Escape}");
+    expect(chipA01).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("slot-overlay-z-1")).not.toHaveAttribute(
+      "data-spotlight",
+    );
+    expect(screen.getByTestId("slot-overlay-z-2")).not.toHaveAttribute(
+      "data-dimmed",
+    );
+  });
+
+  it("toggles status highlight filter when clicking KPI Trống card", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const kpiEmpty = await screen.findByTestId("kpi-empty");
+    expect(kpiEmpty).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(kpiEmpty);
+    expect(kpiEmpty).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("slot-overlay-z-1")).not.toHaveAttribute(
+      "data-dimmed",
+    );
+    expect(screen.getByTestId("slot-overlay-z-2")).toHaveAttribute(
+      "data-dimmed",
+      "true",
+    );
+    expect(screen.getByTestId("slot-overlay-z-3")).toHaveAttribute(
+      "data-dimmed",
+      "true",
+    );
+
+    await user.click(kpiEmpty);
+    expect(kpiEmpty).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("slot-overlay-z-2")).not.toHaveAttribute(
+      "data-dimmed",
+    );
   });
 });

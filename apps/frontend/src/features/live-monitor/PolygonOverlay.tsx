@@ -16,6 +16,8 @@ export interface PolygonOverlayProps {
   noParkingZones?: readonly ZoneResponse[];
   cameraOffline: boolean;
   showLabels?: boolean;
+  statusFilter?: SlotStatus | null | undefined;
+  highlightedSlotId?: string | null | undefined;
   rect: PixelRect;
   containerSize: Size2D;
 }
@@ -69,6 +71,8 @@ export const PolygonOverlay = memo(function PolygonOverlay({
   noParkingZones = [],
   cameraOffline,
   showLabels = true,
+  statusFilter = null,
+  highlightedSlotId = null,
   rect,
   containerSize,
 }: PolygonOverlayProps) {
@@ -87,6 +91,8 @@ export const PolygonOverlay = memo(function PolygonOverlay({
       ? rect
       : { x: 0, y: 0, width: viewWidth, height: viewHeight };
 
+  const hasFocusMode = highlightedSlotId !== null || statusFilter !== null;
+
   return (
     <svg
       className="media-frame__overlay polygon-overlay"
@@ -100,6 +106,19 @@ export const PolygonOverlay = memo(function PolygonOverlay({
           ? "UNKNOWN"
           : slot.status;
         const style = getSlotStyle(effectiveStatus);
+        const isSpotlight =
+          highlightedSlotId !== null && slot.zone_id === highlightedSlotId;
+        const isMatched =
+          highlightedSlotId !== null
+            ? isSpotlight
+            : statusFilter !== null
+              ? effectiveStatus === statusFilter
+              : true;
+        const isDimmed = hasFocusMode && !isMatched;
+        const isEmphasized = hasFocusMode && isMatched;
+        const shouldShowLabel = showLabels ? !isDimmed : isEmphasized;
+        const enableHoverTip = !showLabels && !isEmphasized && !isDimmed;
+
         const points = slot.polygon
           .map((pt) => {
             const p = normalizedToPixel(pt, effectiveRect);
@@ -128,23 +147,39 @@ export const PolygonOverlay = memo(function PolygonOverlay({
             key={slot.zone_id}
             data-testid={`slot-overlay-${slot.zone_id}`}
             data-status={effectiveStatus}
+            data-spotlight={isSpotlight ? "true" : undefined}
+            data-dimmed={isDimmed ? "true" : undefined}
+            className={isDimmed ? "polygon-overlay__dimmed" : undefined}
           >
+            {isSpotlight ? (
+              <polygon
+                points={points}
+                fill="none"
+                stroke={style.stroke}
+                strokeWidth={7}
+                strokeLinejoin="round"
+                className="polygon-overlay__spotlight-ring"
+                pointerEvents="none"
+              />
+            ) : null}
             <polygon
               points={points}
               fill="none"
               stroke="var(--overlay-outline)"
-              strokeWidth={5}
+              strokeWidth={isEmphasized ? 6 : 5}
               strokeLinejoin="round"
             />
             <polygon
               points={points}
               fill={style.fill}
               stroke={style.stroke}
-              strokeWidth={2.5}
+              strokeWidth={isEmphasized ? 3.5 : 2.5}
               strokeLinejoin="round"
-              className={!showLabels ? "polygon-overlay__interactive" : undefined}
+              className={
+                enableHoverTip ? "polygon-overlay__interactive" : undefined
+              }
               onMouseEnter={
-                !showLabels
+                enableHoverTip
                   ? () => {
                       setHoveredTip({
                         x: center.x,
@@ -156,15 +191,17 @@ export const PolygonOverlay = memo(function PolygonOverlay({
                   : undefined
               }
               onMouseLeave={
-                !showLabels
+                enableHoverTip
                   ? () => {
                       setHoveredTip(null);
                     }
                   : undefined
               }
             />
-            {showLabels ? (
-              <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
+            {shouldShowLabel ? (
+              <g
+                transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
+              >
                 <rect
                   x={-pillWidth / 2}
                   y={-pillHeight / 2}
@@ -173,7 +210,7 @@ export const PolygonOverlay = memo(function PolygonOverlay({
                   rx={5}
                   className="overlay-label-bg"
                   stroke={style.stroke}
-                  strokeWidth={1}
+                  strokeWidth={isSpotlight ? 1.75 : 1}
                 />
                 <text
                   x={0}
@@ -212,11 +249,16 @@ export const PolygonOverlay = memo(function PolygonOverlay({
         );
         const labelText = `! ${zone.label}`;
         const pillWidth = estimatePillWidth(labelText);
+        const enableHoverTip = !showLabels && !hasFocusMode;
 
         return (
           <g
             key={zone.zone_id}
             data-testid={`noparking-overlay-${zone.zone_id}`}
+            data-dimmed={hasFocusMode ? "true" : undefined}
+            className={
+              hasFocusMode ? "polygon-overlay__noparking--dimmed" : undefined
+            }
           >
             <polygon
               points={points}
@@ -233,9 +275,11 @@ export const PolygonOverlay = memo(function PolygonOverlay({
               strokeWidth={2.5}
               strokeDasharray="8 5"
               strokeLinejoin="round"
-              className={!showLabels ? "polygon-overlay__interactive" : undefined}
+              className={
+                enableHoverTip ? "polygon-overlay__interactive" : undefined
+              }
               onMouseEnter={
-                !showLabels
+                enableHoverTip
                   ? () => {
                       setHoveredTip({
                         x: center.x,
@@ -247,15 +291,17 @@ export const PolygonOverlay = memo(function PolygonOverlay({
                   : undefined
               }
               onMouseLeave={
-                !showLabels
+                enableHoverTip
                   ? () => {
                       setHoveredTip(null);
                     }
                   : undefined
               }
             />
-            {showLabels ? (
-              <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
+            {showLabels && !hasFocusMode ? (
+              <g
+                transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
+              >
                 <rect
                   x={-pillWidth / 2}
                   y={-10}
@@ -279,7 +325,7 @@ export const PolygonOverlay = memo(function PolygonOverlay({
           </g>
         );
       })}
-      {!showLabels && hoveredTip
+      {!showLabels && !hasFocusMode && hoveredTip
         ? (() => {
             const tipWidth = estimatePillWidth(hoveredTip.text);
             const tipHeight = 22;

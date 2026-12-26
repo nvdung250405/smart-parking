@@ -15,6 +15,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { getCameraStreamUrl } from "../../api/client";
 import type {
   CameraResponse,
+  SlotStatus,
   SlotStatusDetail,
   ZoneResponse,
 } from "../../api/types";
@@ -50,15 +51,27 @@ export interface CameraFeedCardProps {
   slots: readonly SlotStatusDetail[];
   noParkingZones?: readonly ZoneResponse[];
   isFocused?: boolean | undefined;
+  statusFilter?: SlotStatus | null | undefined;
+  highlightedSlotId?: string | null | undefined;
+  spotlightSlotId?: string | null | undefined;
+  onHoverSlot?: ((zoneId: string | null) => void) | undefined;
+  onSelectSlot?: ((zoneId: string, cameraId: string) => void) | undefined;
   onToggleFocus?: ((cameraId: string) => void) | undefined;
   onEditZones?: ((cameraId: string) => void) | undefined;
 }
+
+const MAX_INLINE_EMPTY_CHIPS = 4;
 
 export const CameraFeedCard = memo(function CameraFeedCard({
   camera,
   slots,
   noParkingZones = EMPTY_ZONES,
   isFocused = false,
+  statusFilter = null,
+  highlightedSlotId = null,
+  spotlightSlotId = null,
+  onHoverSlot,
+  onSelectSlot,
   onToggleFocus,
   onEditZones,
 }: CameraFeedCardProps) {
@@ -153,22 +166,36 @@ export const CameraFeedCard = memo(function CameraFeedCard({
     };
   }, [streamActive, baseStreamUrl]);
 
-  const counts = useMemo(() => {
+  const { counts, emptySlotItems } = useMemo(() => {
     let empty = 0;
     let occupied = 0;
     let unknown = 0;
+    const emptyItems: SlotStatusDetail[] = [];
     for (const slot of slots) {
       const effectiveStatus = isOffline ? "UNKNOWN" : slot.status;
       if (effectiveStatus === "EMPTY") {
         empty += 1;
+        emptyItems.push(slot);
       } else if (effectiveStatus === "OCCUPIED") {
         occupied += 1;
       } else {
         unknown += 1;
       }
     }
-    return { empty, occupied, unknown };
+    emptyItems.sort((a, b) =>
+      a.label.localeCompare(b.label, "vi", { numeric: true }),
+    );
+    return {
+      counts: { empty, occupied, unknown },
+      emptySlotItems: emptyItems,
+    };
   }, [slots, isOffline]);
+
+  const visibleEmptyChips = emptySlotItems.slice(0, MAX_INLINE_EMPTY_CHIPS);
+  const remainingEmptyCount = Math.max(
+    0,
+    emptySlotItems.length - visibleEmptyChips.length,
+  );
 
   return (
     <article
@@ -333,6 +360,8 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           noParkingZones={noParkingZones}
           cameraOffline={isOffline}
           showLabels={showLabels}
+          statusFilter={statusFilter}
+          highlightedSlotId={highlightedSlotId}
           rect={mediaRect}
           containerSize={containerSize}
         />
@@ -345,6 +374,44 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             icon={<Check size={14} aria-hidden="true" />}
             label={`${counts.empty} Trống`}
           />
+          {visibleEmptyChips.length > 0 ? (
+            <div
+              className="camera-card__empty-chips"
+              role="group"
+              aria-label={`Ô trống tại ${camera.name}`}
+            >
+              {visibleEmptyChips.map((slot) => (
+                <button
+                  key={slot.zone_id}
+                  type="button"
+                  className="slot-chip slot-chip--compact"
+                  aria-pressed={spotlightSlotId === slot.zone_id}
+                  onMouseEnter={() => {
+                    onHoverSlot?.(slot.zone_id);
+                  }}
+                  onMouseLeave={() => {
+                    onHoverSlot?.(null);
+                  }}
+                  onFocus={() => {
+                    onHoverSlot?.(slot.zone_id);
+                  }}
+                  onBlur={() => {
+                    onHoverSlot?.(null);
+                  }}
+                  onClick={() => {
+                    onSelectSlot?.(slot.zone_id, camera.camera_id);
+                  }}
+                >
+                  {slot.label}
+                </button>
+              ))}
+              {remainingEmptyCount > 0 ? (
+                <span className="camera-card__empty-more tabular-nums">
+                  +{remainingEmptyCount}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <StatusBadge
             tone="occupied"
             icon={<CircleDot size={14} aria-hidden="true" />}

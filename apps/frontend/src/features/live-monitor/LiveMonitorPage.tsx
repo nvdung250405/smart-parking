@@ -10,10 +10,13 @@ import {
   PanelRightOpen,
   RefreshCw,
   Wifi,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SseConnectionState } from "../../api/sse";
 import type {
+  CameraResponse,
+  SlotStatus,
   SlotStatusDetail,
   ViolationResponse,
   ZoneResponse,
@@ -34,6 +37,13 @@ const EMPTY_ZONES: readonly ZoneResponse[] = [];
 export interface LiveMonitorPageProps {
   onNavigate: (target: AppNavigateTarget) => void;
   onOpenViolationsCountChange?: ((count: number) => void) | undefined;
+}
+
+interface EmptySlotChipItem {
+  zone_id: string;
+  camera_id: string;
+  camera_name: string;
+  label: string;
 }
 
 function SseStatusBadge({ state }: { state: SseConnectionState }) {
@@ -90,6 +100,9 @@ export function LiveMonitorPage({
     useState<ViolationResponse | null>(null);
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
   const [focusedCameraId, setFocusedCameraId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<SlotStatus | null>(null);
+  const [spotlightSlotId, setSpotlightSlotId] = useState<string | null>(null);
+  const [hoveredSlotId, setHoveredSlotId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!loading) {
@@ -106,9 +119,130 @@ export function LiveMonitorPage({
     }
   }, [cameras, focusedCameraId]);
 
+  useEffect(() => {
+    if (
+      spotlightSlotId !== null &&
+      !slots.some((slot) => slot.zone_id === spotlightSlotId)
+    ) {
+      setSpotlightSlotId(null);
+    }
+    if (
+      hoveredSlotId !== null &&
+      !slots.some((slot) => slot.zone_id === hoveredSlotId)
+    ) {
+      setHoveredSlotId(null);
+    }
+  }, [slots, spotlightSlotId, hoveredSlotId]);
+
+  useEffect(() => {
+    if (
+      selectedViolation !== null ||
+      (spotlightSlotId === null && statusFilter === null)
+    ) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
+      event.preventDefault();
+      setSpotlightSlotId(null);
+      setHoveredSlotId(null);
+      setStatusFilter(null);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [selectedViolation, spotlightSlotId, statusFilter]);
+
   const handleToggleCameraFocus = useCallback((cameraId: string) => {
     setFocusedCameraId((prev) => (prev === cameraId ? null : cameraId));
   }, []);
+
+  const handleClearFocusFilter = useCallback(() => {
+    setStatusFilter(null);
+    setSpotlightSlotId(null);
+    setHoveredSlotId(null);
+  }, []);
+
+  const handleToggleStatusFilter = useCallback((nextStatus: SlotStatus) => {
+    setSpotlightSlotId(null);
+    setHoveredSlotId(null);
+    setStatusFilter((prev) => (prev === nextStatus ? null : nextStatus));
+  }, []);
+
+  const handleToggleSpotlightSlot = useCallback(
+    (zoneId: string, cameraId: string) => {
+      setSpotlightSlotId((prev) => {
+        const next = prev === zoneId ? null : zoneId;
+        if (next !== null) {
+          const cards = document.querySelectorAll<HTMLElement>(
+            "[data-testid]",
+          );
+          const expectedTestId = `camera-card-${cameraId}`;
+          for (const card of cards) {
+            if (card.dataset.testid === expectedTestId) {
+              if (typeof card.scrollIntoView === "function") {
+                card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              }
+              break;
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleHoverSlot = useCallback((zoneId: string | null) => {
+    setHoveredSlotId(zoneId);
+  }, []);
+
+  const cameraById = useMemo(() => {
+    const map = new Map<string, CameraResponse>();
+    for (const camera of cameras) {
+      map.set(camera.camera_id, camera);
+    }
+    return map;
+  }, [cameras]);
+
+  const emptySlotsList = useMemo((): EmptySlotChipItem[] => {
+    const list: EmptySlotChipItem[] = [];
+    for (const slot of slots) {
+      const camera = cameraById.get(slot.camera_id);
+      if (
+        !camera ||
+        !camera.enabled ||
+        camera.connectivity !== "ONLINE" ||
+        slot.status !== "EMPTY"
+      ) {
+        continue;
+      }
+      list.push({
+        zone_id: slot.zone_id,
+        camera_id: slot.camera_id,
+        camera_name: camera.name,
+        label: slot.label,
+      });
+    }
+    list.sort((a, b) => {
+      const camCmp = a.camera_name.localeCompare(b.camera_name, "vi", {
+        numeric: true,
+      });
+      if (camCmp !== 0) {
+        return camCmp;
+      }
+      return a.label.localeCompare(b.label, "vi", { numeric: true });
+    });
+    return list;
+  }, [slots, cameraById]);
 
   const slotsByCamera = useMemo(() => {
     const map = new Map<string, SlotStatusDetail[]>();
@@ -169,13 +303,12 @@ export function LiveMonitorPage({
   const unknownSlots = summary?.unknown_slots ?? 0;
   const occupiedPct =
     totalSlots > 0 ? Math.round((occupiedSlots / totalSlots) * 100) : 0;
-  const emptyPct = totalSlots > 0 ? (emptySlots / totalSlots) * 100 : 0;
-  const occupiedBarPct =
-    totalSlots > 0 ? (occupiedSlots / totalSlots) * 100 : 0;
-  const unknownPct = totalSlots > 0 ? (unknownSlots / totalSlots) * 100 : 0;
   const hasAlerts = openViolations.length > 0;
   const isAlertsExpanded =
     hasAlerts || Boolean(actionError) || alertsDrawerOpen;
+  const highlightedSlotId = hoveredSlotId ?? spotlightSlotId;
+  const hasActiveFilter = statusFilter !== null || spotlightSlotId !== null;
+  const showCameraPrefix = cameras.length > 1;
 
   return (
     <div className="live-monitor">
@@ -246,81 +379,207 @@ export function LiveMonitorPage({
         <>
           <section className="kpi-band" aria-label="Thống kê trạng thái bãi đỗ">
             <div className="kpi-grid">
-              <article className="kpi-card kpi-card--total" data-testid="kpi-total">
-                <div className="kpi-card__title kpi-card__title--total">
+              <button
+                type="button"
+                className="kpi-card kpi-card--interactive kpi-card--total"
+                data-testid="kpi-total"
+                aria-pressed={!hasActiveFilter}
+                title="Xem tất cả các ô đỗ"
+                onClick={handleClearFocusFilter}
+              >
+                <span className="kpi-card__title kpi-card__title--total">
                   <LayoutGrid size={15} aria-hidden="true" />
                   <span>Tổng ô</span>
-                </div>
-                <div className="kpi-card__value kpi-card__value--total tabular-nums">
+                </span>
+                <span className="kpi-card__value kpi-card__value--total tabular-nums">
                   {totalSlots}
-                </div>
-              </article>
+                </span>
+              </button>
 
-              <article className="kpi-card kpi-card--empty" data-testid="kpi-empty">
-                <div className="kpi-card__title kpi-card__title--empty">
+              <button
+                type="button"
+                className="kpi-card kpi-card--interactive kpi-card--empty"
+                data-testid="kpi-empty"
+                aria-pressed={statusFilter === "EMPTY"}
+                title="Chỉ làm nổi bật các ô đang trống"
+                onClick={() => {
+                  handleToggleStatusFilter("EMPTY");
+                }}
+              >
+                <span className="kpi-card__title kpi-card__title--empty">
                   <Check size={15} aria-hidden="true" />
                   <span>Trống</span>
-                </div>
-                <div className="kpi-card__value kpi-card__value--empty tabular-nums">
+                </span>
+                <span className="kpi-card__value kpi-card__value--empty tabular-nums">
                   {emptySlots}
-                </div>
-              </article>
+                </span>
+              </button>
 
-              <article
-                className="kpi-card kpi-card--occupied"
+              <button
+                type="button"
+                className="kpi-card kpi-card--interactive kpi-card--occupied"
                 data-testid="kpi-occupied"
+                aria-pressed={statusFilter === "OCCUPIED"}
+                title="Chỉ làm nổi bật các ô đã đỗ"
+                onClick={() => {
+                  handleToggleStatusFilter("OCCUPIED");
+                }}
               >
-                <div className="kpi-card__title kpi-card__title--occupied">
+                <span className="kpi-card__title kpi-card__title--occupied">
                   <CircleDot size={15} aria-hidden="true" />
                   <span>Đã đỗ</span>
-                </div>
-                <div className="kpi-card__value kpi-card__value--occupied tabular-nums">
-                  {occupiedSlots}
-                </div>
-              </article>
+                </span>
+                <span className="kpi-card__value-group">
+                  <span className="kpi-card__value kpi-card__value--occupied tabular-nums">
+                    {occupiedSlots}
+                  </span>
+                  {totalSlots > 0 ? (
+                    <span className="kpi-card__pct tabular-nums">
+                      {occupiedPct}%
+                    </span>
+                  ) : null}
+                </span>
+              </button>
 
-              <article
-                className="kpi-card kpi-card--unknown"
+              <button
+                type="button"
+                className="kpi-card kpi-card--interactive kpi-card--unknown"
                 data-testid="kpi-unknown"
+                aria-pressed={statusFilter === "UNKNOWN"}
+                title="Chỉ làm nổi bật các ô không xác định"
+                onClick={() => {
+                  handleToggleStatusFilter("UNKNOWN");
+                }}
               >
-                <div className="kpi-card__title kpi-card__title--unknown">
+                <span className="kpi-card__title kpi-card__title--unknown">
                   <HelpCircle size={15} aria-hidden="true" />
                   <span>Không xác định</span>
-                </div>
-                <div className="kpi-card__value kpi-card__value--unknown tabular-nums">
+                </span>
+                <span className="kpi-card__value kpi-card__value--unknown tabular-nums">
                   {unknownSlots}
-                </div>
-              </article>
+                </span>
+              </button>
             </div>
 
             {totalSlots > 0 ? (
-              <div className="occupancy-summary">
-                <div className="occupancy-summary__meta">
-                  <span className="occupancy-summary__label">
-                    Tỷ lệ lấp đầy
-                  </span>
-                  <span className="occupancy-summary__value tabular-nums">
-                    Đã đỗ {occupiedSlots}/{totalSlots} ({occupiedPct}%)
-                  </span>
-                </div>
-                <div
-                  className="occupancy-bar"
-                  role="img"
-                  aria-label={`Phân bổ ô đỗ: ${occupiedSlots} đã đỗ (${occupiedPct}%), ${emptySlots} trống, ${unknownSlots} không xác định trên tổng ${totalSlots} ô.`}
-                >
-                  <span
-                    className="occupancy-bar__segment occupancy-bar__segment--occupied"
-                    style={{ width: `${occupiedBarPct}%` }}
-                  />
-                  <span
-                    className="occupancy-bar__segment occupancy-bar__segment--empty"
-                    style={{ width: `${emptyPct}%` }}
-                  />
-                  <span
-                    className="occupancy-bar__segment occupancy-bar__segment--unknown"
-                    style={{ width: `${unknownPct}%` }}
-                  />
-                </div>
+              <div
+                className="available-slots-strip"
+                data-testid="available-slots-strip"
+                role="region"
+                aria-label="Định vị ô đang trống"
+              >
+                {emptySlotsList.length > 0 ? (
+                  <>
+                    <span className="available-slots-strip__title">
+                      <Check size={15} aria-hidden="true" />
+                      <span>
+                        Ô đang trống (
+                        <span className="tabular-nums">
+                          {emptySlotsList.length}
+                        </span>
+                        ):
+                      </span>
+                    </span>
+                    <div
+                      className="available-slots-strip__chips"
+                      role="group"
+                      aria-label="Danh sách ô đang trống"
+                    >
+                      {emptySlotsList.map((item) => (
+                        <button
+                          key={item.zone_id}
+                          type="button"
+                          className="slot-chip"
+                          data-testid={`empty-slot-chip-${item.zone_id}`}
+                          aria-pressed={spotlightSlotId === item.zone_id}
+                          onMouseEnter={() => {
+                            setHoveredSlotId(item.zone_id);
+                          }}
+                          onMouseLeave={() => {
+                            setHoveredSlotId((prev) =>
+                              prev === item.zone_id ? null : prev,
+                            );
+                          }}
+                          onFocus={() => {
+                            setHoveredSlotId(item.zone_id);
+                          }}
+                          onBlur={() => {
+                            setHoveredSlotId((prev) =>
+                              prev === item.zone_id ? null : prev,
+                            );
+                          }}
+                          onClick={() => {
+                            handleToggleSpotlightSlot(
+                              item.zone_id,
+                              item.camera_id,
+                            );
+                          }}
+                        >
+                          {showCameraPrefix
+                            ? `${item.camera_name} · ${item.label}`
+                            : item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="available-slots-strip__actions">
+                      {hasActiveFilter ? (
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={handleClearFocusFilter}
+                        >
+                          <X size={13} aria-hidden="true" />
+                          <span>Bỏ lọc</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={`btn btn--sm${statusFilter === "EMPTY" ? " btn--primary" : ""}`}
+                        aria-pressed={statusFilter === "EMPTY"}
+                        onClick={() => {
+                          handleToggleStatusFilter("EMPTY");
+                        }}
+                      >
+                        Chỉ hiện ô trống
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="available-slots-strip__empty-msg">
+                      <CircleDot size={15} aria-hidden="true" />
+                      <span>
+                        Hiện không còn ô trống (
+                        <span className="tabular-nums">
+                          {occupiedSlots}/{totalSlots}
+                        </span>{" "}
+                        đã đỗ
+                        {unknownSlots > 0 ? (
+                          <>
+                            {" · "}
+                            <span className="tabular-nums">
+                              {unknownSlots}
+                            </span>{" "}
+                            không xác định
+                          </>
+                        ) : null}
+                        )
+                      </span>
+                    </span>
+                    {hasActiveFilter ? (
+                      <div className="available-slots-strip__actions">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={handleClearFocusFilter}
+                        >
+                          <X size={13} aria-hidden="true" />
+                          <span>Bỏ lọc</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </div>
             ) : null}
           </section>
@@ -395,6 +654,11 @@ export function LiveMonitorPage({
                     noParkingZonesByCamera.get(camera.camera_id) ?? EMPTY_ZONES
                   }
                   isFocused={focusedCameraId === camera.camera_id}
+                  statusFilter={statusFilter}
+                  highlightedSlotId={highlightedSlotId}
+                  spotlightSlotId={spotlightSlotId}
+                  onHoverSlot={handleHoverSlot}
+                  onSelectSlot={handleToggleSpotlightSlot}
                   onToggleFocus={handleToggleCameraFocus}
                   onEditZones={handleEditCameraZones}
                 />
@@ -437,101 +701,108 @@ export function LiveMonitorPage({
                   </div>
                 </div>
 
-              {actionError ? (
-                <div className="alert-banner alert-banner--error" role="alert">
-                  <AlertTriangle size={16} aria-hidden="true" />
-                  <span>{actionError}</span>
-                </div>
-              ) : null}
+                {actionError ? (
+                  <div className="alert-banner alert-banner--error" role="alert">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <span>{actionError}</span>
+                  </div>
+                ) : null}
 
-              {openViolations.length === 0 ? (
-                <p className="live-alerts__empty">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>Hiện không có cảnh báo vi phạm nào chưa xác nhận.</span>
-                </p>
-              ) : (
-                <ul className="live-alerts__list">
-                  {openViolations.map((violation) => {
-                    const isBusy = acknowledgingIds.has(violation.violation_id);
-                    return (
-                      <li
-                        key={violation.violation_id}
-                        className="live-alert-item"
-                        data-testid={`open-violation-${violation.violation_id}`}
-                      >
-                        <div className="live-alert-item__top">
-                          <div>
-                            <p className="live-alert-item__zone">
-                              <AlertTriangle size={14} aria-hidden="true" />
-                              <span>{violation.zone_label_snapshot}</span>
-                            </p>
-                            <p className="live-alert-item__camera">
-                              {violation.camera_name_snapshot}
-                            </p>
+                {openViolations.length === 0 ? (
+                  <p className="live-alerts__empty">
+                    <CheckCircle2 size={16} aria-hidden="true" />
+                    <span>
+                      Hiện không có cảnh báo vi phạm nào chưa xác nhận.
+                    </span>
+                  </p>
+                ) : (
+                  <ul className="live-alerts__list">
+                    {openViolations.map((violation) => {
+                      const isBusy = acknowledgingIds.has(
+                        violation.violation_id,
+                      );
+                      return (
+                        <li
+                          key={violation.violation_id}
+                          className="live-alert-item"
+                          data-testid={`open-violation-${violation.violation_id}`}
+                        >
+                          <div className="live-alert-item__top">
+                            <div>
+                              <p className="live-alert-item__zone">
+                                <AlertTriangle size={14} aria-hidden="true" />
+                                <span>{violation.zone_label_snapshot}</span>
+                              </p>
+                              <p className="live-alert-item__camera">
+                                {violation.camera_name_snapshot}
+                              </p>
+                            </div>
+                            <StatusBadge
+                              tone="violation"
+                              icon={
+                                <AlertTriangle size={14} aria-hidden="true" />
+                              }
+                              label={
+                                violation.termination_reason ===
+                                "CAMERA_OFFLINE"
+                                  ? "Mất tín hiệu"
+                                  : violation.ended_at
+                                    ? "Đã rời vùng"
+                                    : "Đang vi phạm"
+                              }
+                            />
                           </div>
-                          <StatusBadge
-                            tone="violation"
-                            icon={<AlertTriangle size={14} aria-hidden="true" />}
-                            label={
-                              violation.termination_reason === "CAMERA_OFFLINE"
-                                ? "Mất tín hiệu"
-                                : violation.ended_at
-                                  ? "Đã rời vùng"
-                                  : "Đang vi phạm"
-                            }
-                          />
-                        </div>
-                        <div className="live-alert-item__meta">
-                          <span>
-                            Thời lượng:{" "}
-                            <strong className="tabular-nums">
-                              {formatDuration(violation.duration_sec)}
-                            </strong>
-                          </span>
-                          {violation.termination_reason ? (
-                            <span className="field-hint">
-                              {violation.termination_reason === "VEHICLE_LEFT"
-                                ? "Xe đã rời đi"
-                                : "Camera mất kết nối"}
+                          <div className="live-alert-item__meta">
+                            <span>
+                              Thời lượng:{" "}
+                              <strong className="tabular-nums">
+                                {formatDuration(violation.duration_sec)}
+                              </strong>
                             </span>
-                          ) : null}
-                        </div>
-                        <div className="live-alert-item__actions">
-                          <button
-                            type="button"
-                            className="btn btn--sm"
-                            disabled={isBusy}
-                            onClick={() => {
-                              setSelectedViolation(violation);
-                            }}
-                          >
-                            Xem chi tiết
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn--sm btn--primary"
-                            disabled={isBusy}
-                            onClick={() => {
-                              void acknowledgeViolation(
-                                violation.violation_id,
-                              ).then((ok) => {
-                                if (ok) {
-                                  showToast({
-                                    tone: "success",
-                                    message: "Đã xác nhận cảnh báo vi phạm.",
-                                  });
-                                }
-                              });
-                            }}
-                          >
-                            {isBusy ? "Đang xác nhận…" : "Xác nhận"}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+                            {violation.termination_reason ? (
+                              <span className="field-hint">
+                                {violation.termination_reason === "VEHICLE_LEFT"
+                                  ? "Xe đã rời đi"
+                                  : "Camera mất kết nối"}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="live-alert-item__actions">
+                            <button
+                              type="button"
+                              className="btn btn--sm"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setSelectedViolation(violation);
+                              }}
+                            >
+                              Xem chi tiết
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--primary"
+                              disabled={isBusy}
+                              onClick={() => {
+                                void acknowledgeViolation(
+                                  violation.violation_id,
+                                ).then((ok) => {
+                                  if (ok) {
+                                    showToast({
+                                      tone: "success",
+                                      message: "Đã xác nhận cảnh báo vi phạm.",
+                                    });
+                                  }
+                                });
+                              }}
+                            >
+                              {isBusy ? "Đang xác nhận…" : "Xác nhận"}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </aside>
             ) : null}
           </div>
