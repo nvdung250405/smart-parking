@@ -16,6 +16,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 28px;
+  min-height: 28px;
   padding: 0.3125rem 0.75rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-full);
@@ -134,8 +136,8 @@
 }
 
 .violation-id-row__copy {
-  min-width: 1.75rem;
-  min-height: 1.75rem;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0.25rem;
   flex-shrink: 0;
 }

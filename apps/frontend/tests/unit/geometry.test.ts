@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { ZoneResponse } from "../../src/api/types";
 import {
   computeContainedMediaRect,
+  doPolygonsOverlap,
   duplicatePolygonOffset,
+  findOverlappingSlotLabels,
+  insetPolygon,
   normalizedToPixel,
   pixelToNormalized,
   translatePolygonClamped,
@@ -225,5 +229,178 @@ describe("duplicatePolygonOffset", () => {
       [0.97, 0.97],
       [0.77, 0.97],
     ]);
+  });
+});
+
+describe("insetPolygon", () => {
+  it("shrinks a quad uniformly toward its centroid while staying within [0, 1]", () => {
+    const shrunk = insetPolygon(
+      [
+        [0.1, 0.2],
+        [0.5, 0.2],
+        [0.5, 0.6],
+        [0.1, 0.6],
+      ],
+      0.06,
+    );
+    expect(shrunk).toEqual([
+      [0.112, 0.212],
+      [0.488, 0.212],
+      [0.488, 0.588],
+      [0.112, 0.588],
+    ]);
+    expect(validateNormalizedPolygon(shrunk)).toEqual({ valid: true, reason: null });
+  });
+
+  it("returns original copy when shrinking a tiny polygon would make it degenerate", () => {
+    const tiny = [
+      [0.5, 0.5],
+      [0.5001, 0.5],
+      [0.5, 0.5001],
+    ] as const;
+    const result = insetPolygon(tiny, 0.49);
+    expect(result).toEqual([
+      [0.5, 0.5],
+      [0.5001, 0.5],
+      [0.5, 0.5001],
+    ]);
+  });
+
+  it("returns a copy unchanged when fewer than 3 vertices or ratio is out of bounds", () => {
+    const twoPts = [
+      [0.1, 0.1],
+      [0.4, 0.4],
+    ] as const;
+    expect(insetPolygon(twoPts, 0.06)).toEqual([
+      [0.1, 0.1],
+      [0.4, 0.4],
+    ]);
+
+    const quad = [
+      [0.1, 0.1],
+      [0.4, 0.1],
+      [0.4, 0.4],
+      [0.1, 0.4],
+    ] as const;
+    expect(insetPolygon(quad, 0)).toEqual(quad);
+    expect(insetPolygon(quad, -0.1)).toEqual(quad);
+    expect(insetPolygon(quad, 0.5)).toEqual(quad);
+  });
+});
+
+describe("doPolygonsOverlap", () => {
+  const baseQuad = [
+    [0.1, 0.1],
+    [0.3, 0.1],
+    [0.3, 0.3],
+    [0.1, 0.3],
+  ] as const;
+
+  it("returns true for overlapping area, nested containment, shared edge, and shared vertex", () => {
+    // Area overlap
+    expect(
+      doPolygonsOverlap(baseQuad, [
+        [0.2, 0.2],
+        [0.4, 0.2],
+        [0.4, 0.4],
+        [0.2, 0.4],
+      ]),
+    ).toBe(true);
+
+    // Nested containment (inner inside outer)
+    expect(
+      doPolygonsOverlap(baseQuad, [
+        [0.15, 0.15],
+        [0.25, 0.15],
+        [0.25, 0.25],
+        [0.15, 0.25],
+      ]),
+    ).toBe(true);
+
+    // Shared edge (touching along x = 0.3)
+    expect(
+      doPolygonsOverlap(baseQuad, [
+        [0.3, 0.1],
+        [0.5, 0.1],
+        [0.5, 0.3],
+        [0.3, 0.3],
+      ]),
+    ).toBe(true);
+
+    // Shared single vertex (0.3, 0.3)
+    expect(
+      doPolygonsOverlap(baseQuad, [
+        [0.3, 0.3],
+        [0.5, 0.3],
+        [0.5, 0.5],
+        [0.3, 0.5],
+      ]),
+    ).toBe(true);
+  });
+
+  it("returns false for clearly separated polygons or invalid polygons", () => {
+    expect(
+      doPolygonsOverlap(baseQuad, [
+        [0.32, 0.1],
+        [0.52, 0.1],
+        [0.52, 0.3],
+        [0.32, 0.3],
+      ]),
+    ).toBe(false);
+    expect(doPolygonsOverlap([[0.1, 0.1], [0.2, 0.2]], baseQuad)).toBe(false);
+  });
+});
+
+describe("findOverlappingSlotLabels", () => {
+  const zones: readonly Pick<
+    ZoneResponse,
+    "zone_id" | "label" | "zone_type" | "polygon"
+  >[] = [
+    {
+      zone_id: "z-1",
+      label: "A-02",
+      zone_type: "PARKING_SLOT",
+      polygon: [
+        [0.1, 0.1],
+        [0.3, 0.1],
+        [0.3, 0.3],
+        [0.1, 0.3],
+      ],
+    },
+    {
+      zone_id: "z-2",
+      label: "A-01",
+      zone_type: "PARKING_SLOT",
+      polygon: [
+        [0.3, 0.1],
+        [0.5, 0.1],
+        [0.5, 0.3],
+        [0.3, 0.3],
+      ],
+    },
+    {
+      zone_id: "z-3",
+      label: "NP-01",
+      zone_type: "NO_PARKING",
+      polygon: [
+        [0.1, 0.1],
+        [0.5, 0.1],
+        [0.5, 0.4],
+        [0.1, 0.4],
+      ],
+    },
+  ];
+
+  it("reports sorted overlapping PARKING_SLOT labels while excluding excludeZoneId and NO_PARKING", () => {
+    const candidate = [
+      [0.2, 0.15],
+      [0.35, 0.15],
+      [0.35, 0.25],
+      [0.2, 0.25],
+    ] as const;
+
+    expect(findOverlappingSlotLabels(candidate, zones)).toEqual(["A-01", "A-02"]);
+    expect(findOverlappingSlotLabels(candidate, zones, "z-2")).toEqual(["A-02"]);
+    expect(findOverlappingSlotLabels([[0.1, 0.1], [0.2, 0.2]], zones)).toEqual([]);
   });
 });

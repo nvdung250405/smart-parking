@@ -118,7 +118,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 1.85rem;
+  min-width: 28px;
+  min-height: 28px;
   height: 1.85rem;
   padding: 0 0.4rem;
   border: 0;
@@ -170,6 +171,8 @@
 }
 
 .zone-canvas__tool-btn {
+  min-width: 28px;
+  min-height: 28px;
   height: 1.95rem;
   padding: 0.2rem 0.55rem;
   font-size: var(--text-xs);
@@ -487,8 +490,8 @@
   align-items: center;
   justify-content: center;
   padding: 0.15rem 0.3rem;
-  min-width: 1.45rem;
-  min-height: 1.45rem;
+  min-width: 28px;
+  min-height: 28px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background-color: var(--bg-surface);
@@ -507,6 +510,29 @@
 .zone-form__nudge-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.zone-form__overlap-warning {
+  align-items: flex-start;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.zone-form__overlap-icon {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.zone-form__quick-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.zone-form__inset-btn {
+  width: 100%;
 }
 
 .zone-form__actions {
@@ -573,7 +599,12 @@
 }
 
 .zone-list__filter-chip {
-  padding: 0.15rem 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0.15rem 0.55rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-full);
   background-color: var(--bg-surface);

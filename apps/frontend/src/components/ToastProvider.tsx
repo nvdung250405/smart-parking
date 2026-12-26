@@ -120,7 +120,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="toast-region" aria-label="Thông báo hệ thống">
+      <section className="toast-region" aria-label="Thông báo hệ thống">
         {toasts.map((toast) => {
           const isError = toast.tone === "error";
           return (
@@ -147,7 +147,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             </div>
           );
         })}
-      </div>
+      </section>
     </ToastContext.Provider>
   );
 }

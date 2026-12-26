@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Plus,
+  Shrink,
   X,
 } from "lucide-react";
 import { memo, useEffect, useState, type FormEvent } from "react";
@@ -36,6 +37,7 @@ export interface ZoneFormProps {
   deleting: boolean;
   createDisabled?: boolean;
   duplicateDisabled?: boolean;
+  overlappingSlotLabels?: readonly string[] | undefined;
   submitError: string | null;
   fieldErrors: Readonly<Record<string, string>>;
   onLabelChange: (value: string) => void;
@@ -43,6 +45,7 @@ export interface ZoneFormProps {
   onThresholdChange: (value: string) => void;
   onUpdateVertex: (index: number, point: NormalizedPoint) => void;
   onNudgeWholePolygon: (dx: number, dy: number) => void;
+  onInsetPolygon?: (() => void) | undefined;
   onRemoveVertex: (index: number) => void;
   onAddVertex: () => void;
   onDuplicateZone: () => void;
@@ -66,6 +69,7 @@ export const ZoneForm = memo(function ZoneForm({
   deleting,
   createDisabled = false,
   duplicateDisabled = false,
+  overlappingSlotLabels,
   submitError,
   fieldErrors,
   onLabelChange,
@@ -73,6 +77,7 @@ export const ZoneForm = memo(function ZoneForm({
   onThresholdChange,
   onUpdateVertex,
   onNudgeWholePolygon,
+  onInsetPolygon,
   onRemoveVertex,
   onAddVertex,
   onDuplicateZone,
@@ -581,6 +586,41 @@ export const ZoneForm = memo(function ZoneForm({
 
           <FieldError id="zone-polygon-error" message={polygonError} />
         </div>
+
+        {zoneType === "PARKING_SLOT" &&
+        overlappingSlotLabels &&
+        overlappingSlotLabels.length > 0 ? (
+          <div
+            className="alert-banner alert-banner--warning zone-form__overlap-warning"
+            role="status"
+          >
+            <AlertTriangle
+              size={16}
+              className="zone-form__overlap-icon"
+              aria-hidden="true"
+            />
+            <span>
+              Đa giác đang chạm hoặc chồng lấn với ô đỗ:{" "}
+              <strong>{overlappingSlotLabels.join(", ")}</strong>. Nên dùng
+              &quot;Thu gọn viền (-6%)&quot; để chừa khe đệm chống báo nhầm.
+            </span>
+          </div>
+        ) : null}
+
+        {onInsetPolygon ? (
+          <div className="zone-form__quick-tools">
+            <button
+              type="button"
+              className="btn btn--sm zone-form__inset-btn"
+              onClick={onInsetPolygon}
+              disabled={busy || polygon.length < 3}
+              title="Co nhẹ đa giác vào trong 6% để tạo khe đệm giữa các ô kề nhau, tránh báo nhầm do bbox xe lấn sang"
+            >
+              <Shrink size={14} aria-hidden="true" />
+              <span>Thu gọn viền (-6%)</span>
+            </button>
+          </div>
+        ) : null}
 
         {createDisabled ? (
           <p className="field-hint zone-form__empty-hint" role="status">
