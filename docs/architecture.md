@@ -2,7 +2,7 @@
 id: DOC-ARCH
 status: draft
 owner: nvdung
-updated: 2026-12-25
+updated: 2026-12-26
 inputs:
   - spec.md
 ---
@@ -223,6 +223,7 @@ Các chi tiết lược đồ sẽ được khóa ở bước tiếp theo thành
 | `ADR-0004` | Privacy-by-Design cho Snapshot (Che mờ trước ghi & TTL) | Accepted | [0004-privacy-by-design-snapshot-ttl.md](adr/0004-privacy-by-design-snapshot-ttl.md) | `BR-06`, `FR-04`, `NFR-07` |
 | `ADR-0005` | Hybrid Local Desktop App, Desktop Shell Seam & SQLite WAL | Accepted | [0005-hybrid-local-desktop-sqlite-wal.md](adr/0005-hybrid-local-desktop-sqlite-wal.md) | `FR-05`, `NFR-05`, `NFR-06`, `NFR-08` |
 | `ADR-0006` | Nâng cấp `yolo11s@960`, `cv2.INTER_AREA` & Tự suy diễn `input_size` | Accepted | [0006-yolo11s-960-inter-area.md](adr/0006-yolo11s-960-inter-area.md) | `BR-07`, `NFR-01`, `NFR-02`, `NFR-04`, `NFR-05`, `NFR-07` |
+| `ADR-0007` | Fine-tune `yolo11s@960` góc Top-Down (VisDrone + COCO Replay) & Model Card | Accepted | [0007-yolo11s-960-finetune-topdown.md](adr/0007-yolo11s-960-finetune-topdown.md) | `BR-01`, `BR-02`, `NFR-01`, `NFR-02`, `NFR-04`, `NFR-07` |
 
 ---
 
