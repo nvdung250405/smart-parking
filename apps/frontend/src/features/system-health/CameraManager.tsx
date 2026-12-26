@@ -52,6 +52,11 @@ type ConfirmAction =
   | { kind: "delete"; camera: CameraResponse }
   | { kind: "disable"; camera: CameraResponse };
 
+type PendingFormAction =
+  | { kind: "close" }
+  | { kind: "create" }
+  | { kind: "edit"; camera: CameraResponse };
+
 const EMPTY_FORM: CameraFormState = {
   name: "",
   sourceType: "RTSP",
@@ -166,6 +171,8 @@ export function CameraManager({
     null,
   );
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [pendingFormAction, setPendingFormAction] =
+    useState<PendingFormAction | null>(null);
   const [enablingCameraIds, setEnablingCameraIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -200,6 +207,7 @@ export function CameraManager({
       setForm(EMPTY_FORM);
       setFieldErrors({});
       setFormError(null);
+      setPendingFormAction(null);
     }
   }, [cameras, editingCamera, loading]);
 
@@ -215,7 +223,7 @@ export function CameraManager({
     };
   }, [onDirtyChange]);
 
-  const openCreateForm = (): void => {
+  const applyOpenCreateForm = (): void => {
     setEditingCamera(null);
     setForm(EMPTY_FORM);
     setFieldErrors({});
@@ -224,7 +232,7 @@ export function CameraManager({
     setFormOpen(true);
   };
 
-  const openEditForm = (camera: CameraResponse): void => {
+  const applyOpenEditForm = (camera: CameraResponse): void => {
     setEditingCamera(camera);
     setForm({
       name: camera.name,
@@ -239,14 +247,62 @@ export function CameraManager({
     setFormOpen(true);
   };
 
-  const closeForm = (): void => {
+  const applyCloseForm = (): void => {
     if (saving) {
       return;
     }
     setFormOpen(false);
     setEditingCamera(null);
+    setForm(EMPTY_FORM);
     setFieldErrors({});
     setFormError(null);
+  };
+
+  const openCreateForm = (): void => {
+    if (formDirty) {
+      setPendingFormAction({ kind: "create" });
+      return;
+    }
+    applyOpenCreateForm();
+  };
+
+  const openEditForm = (camera: CameraResponse): void => {
+    if (formOpen && editingCamera?.camera_id === camera.camera_id) {
+      return;
+    }
+    if (formDirty) {
+      setPendingFormAction({ kind: "edit", camera });
+      return;
+    }
+    applyOpenEditForm(camera);
+  };
+
+  const closeForm = (): void => {
+    if (saving) {
+      return;
+    }
+    if (formDirty) {
+      setPendingFormAction({ kind: "close" });
+      return;
+    }
+    applyCloseForm();
+  };
+
+  const handleConfirmDiscardForm = (): void => {
+    const action = pendingFormAction;
+    setPendingFormAction(null);
+    if (!action) {
+      return;
+    }
+    if (action.kind === "close") {
+      applyCloseForm();
+      return;
+    }
+    if (action.kind === "create") {
+      applyOpenCreateForm();
+      return;
+    }
+    applyOpenEditForm(action.camera);
   };
 
   const clearFieldError = (field: string): void => {
@@ -861,6 +917,7 @@ export function CameraManager({
         open={confirmAction !== null}
         title={dialogTitle}
         message={dialogMessage}
+        subject={confirmAction?.camera.name}
         confirmLabel={
           confirmAction?.kind === "delete" ? "Xác nhận xóa" : "Xác nhận tắt"
         }
@@ -874,6 +931,20 @@ export function CameraManager({
             setConfirmAction(null);
           }
         }}
+      />
+
+      <ConfirmDialog
+        open={pendingFormAction !== null}
+        title="Bỏ thông tin camera chưa lưu?"
+        message="Bạn đang có thay đổi chưa lưu trong biểu mẫu camera. Nếu tiếp tục, các thông tin vừa nhập sẽ bị hủy bỏ."
+        subject={editingCamera?.name || form.name.trim() || undefined}
+        confirmLabel="Bỏ thay đổi"
+        cancelLabel="Tiếp tục chỉnh sửa"
+        danger
+        onCancel={() => {
+          setPendingFormAction(null);
+        }}
+        onConfirm={handleConfirmDiscardForm}
       />
     </section>
   );

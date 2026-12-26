@@ -641,6 +641,7 @@ export function ZoneForm({
             ? `Bạn có chắc muốn xóa vùng "${selectedZone.label}"? Lịch sử vi phạm trước đây của vùng này vẫn được bảo toàn.`
             : ""
         }
+        subject={selectedZone?.label}
         confirmLabel="Xóa vùng"
         cancelLabel="Hủy"
         danger

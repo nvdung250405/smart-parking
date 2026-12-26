@@ -176,8 +176,10 @@ export function App() {
     };
   }, []);
 
+  const shouldGuardUnload = isRouteDirty || openViolationsCount > 0;
+
   useEffect(() => {
-    if (!isRouteDirty) {
+    if (!shouldGuardUnload) {
       return;
     }
     const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
@@ -188,7 +190,7 @@ export function App() {
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [isRouteDirty]);
+  }, [shouldGuardUnload]);
 
   const performNavigate = useCallback((nextLoc: AppLocation) => {
     setIsRouteDirty(false);

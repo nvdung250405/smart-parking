@@ -339,6 +339,8 @@ export function ViolationDetailModal({
         open={confirmResolveOpen}
         title="Xác nhận đã xử lý vi phạm?"
         message="Đánh dấu vi phạm này đã xử lý? Trạng thái đã xử lý không thể hoàn tác."
+        subject={`${violation.camera_name_snapshot} · ${violation.zone_label_snapshot}`}
+        tone="warning"
         confirmLabel="Đánh dấu đã xử lý"
         cancelLabel="Hủy"
         danger={false}

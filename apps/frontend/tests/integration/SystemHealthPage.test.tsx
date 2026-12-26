@@ -455,7 +455,7 @@ describe("SystemHealthPage", () => {
     }
   });
 
-  it("reports dirty state to parent when adding a camera in CameraManager", async () => {
+  it("reports dirty state and guards unsaved camera form dismissal with ConfirmDialog", async () => {
     const user = userEvent.setup();
     const onDirtyChange = vi.fn();
     mockDefaultApi();
@@ -465,8 +465,17 @@ describe("SystemHealthPage", () => {
     );
 
     const addBtn = await screen.findByRole("button", { name: "Thêm camera" });
-    await user.click(addBtn);
 
+    // Clean form closes immediately without ConfirmDialog
+    await user.click(addBtn);
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("form", { name: "Thêm camera mới" }),
+    ).not.toBeInTheDocument();
+
+    // Dirty form prompts ConfirmDialog before discarding
+    await user.click(addBtn);
     const nameInput = screen.getByLabelText("Tên camera");
     await user.type(nameInput, "Cổng phụ");
 
@@ -475,7 +484,30 @@ describe("SystemHealthPage", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "Hủy" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Bỏ thông tin camera chưa lưu?"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Cổng phụ")).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Tiếp tục chỉnh sửa" }),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("form", { name: "Thêm camera mới" }),
+    ).toBeInTheDocument();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    const dialog2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Bỏ thay đổi" }),
+    );
     await waitFor(() => {
+      expect(
+        screen.queryByRole("form", { name: "Thêm camera mới" }),
+      ).not.toBeInTheDocument();
       expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     });
   });
@@ -786,5 +818,59 @@ describe("SystemHealthPage", () => {
     expect(
       screen.getByText("Chia sẻ chỉ đọc qua mạng LAN"),
     ).toBeInTheDocument();
+  });
+
+  it("requires ConfirmDialog before resetting dirty settings in SettingsForm", async () => {
+    const user = userEvent.setup();
+    const onDirtyChange = vi.fn();
+    mockDefaultApi();
+
+    render(
+      <SystemHealthPage onNavigate={vi.fn()} onDirtyChange={onDirtyChange} />,
+    );
+
+    await user.click(
+      await screen.findByRole("tab", { name: /Cấu hình hệ thống/ }),
+    );
+
+    const ttlInput = (await screen.findByLabelText(
+      /Thời gian lưu ảnh bằng chứng/,
+    )) as HTMLInputElement;
+    const resetBtn = screen.getByRole("button", { name: "Khôi phục đã lưu" });
+    expect(resetBtn).toBeDisabled();
+
+    await user.clear(ttlInput);
+    await user.type(ttlInput, "20");
+    expect(ttlInput.value).toBe("20");
+    expect(resetBtn).toBeEnabled();
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    });
+
+    await user.click(resetBtn);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Khôi phục cấu hình đã lưu?"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Cấu hình v3")).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Giữ thay đổi" }),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(ttlInput.value).toBe("20");
+    expect(resetBtn).toBeEnabled();
+
+    await user.click(resetBtn);
+    const dialog2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Khôi phục" }),
+    );
+
+    await waitFor(() => {
+      expect(ttlInput.value).toBe("14");
+      expect(resetBtn).toBeDisabled();
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    });
   });
 });

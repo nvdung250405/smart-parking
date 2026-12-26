@@ -10,6 +10,7 @@ import type {
   SystemSettingsResponse,
   SystemSettingsUpdateRequest,
 } from "../../api/types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -192,6 +193,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const loadAbortRef = useRef<AbortController | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
@@ -747,7 +749,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 type="button"
                 className="btn"
                 disabled={saving || !isDirty}
-                onClick={handleReset}
+                onClick={() => {
+                  setConfirmResetOpen(true);
+                }}
               >
                 Khôi phục đã lưu
               </button>
@@ -762,6 +766,29 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
           </div>
         </form>
       ) : null}
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="Khôi phục cấu hình đã lưu?"
+        message="Mọi thay đổi cấu hình bạn vừa chỉnh sửa sẽ bị hủy bỏ và quay về phiên bản đã lưu gần nhất."
+        subject={
+          savedSettings ? `Cấu hình v${savedSettings.config_version}` : undefined
+        }
+        confirmLabel="Khôi phục"
+        cancelLabel="Giữ thay đổi"
+        danger
+        onCancel={() => {
+          setConfirmResetOpen(false);
+        }}
+        onConfirm={() => {
+          handleReset();
+          setConfirmResetOpen(false);
+          showToast({
+            tone: "info",
+            message: "Đã khôi phục cấu hình đã lưu.",
+          });
+        }}
+      />
     </section>
   );
 }
