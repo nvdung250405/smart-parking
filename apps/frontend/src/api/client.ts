@@ -103,6 +103,76 @@ function buildQuery(
   return text ? `?${text}` : "";
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const callerSignal = init.signal ?? undefined;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = (): void => {
+    controller.abort();
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise =
+    timeoutMs > 0
+      ? new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(
+              new ApiError(
+                408,
+                "REQUEST_TIMEOUT",
+                "Yêu cầu quá thời gian chờ. Vui lòng thử lại.",
+              ),
+            );
+          }, timeoutMs);
+        })
+      : null;
+
+  try {
+    const fetchPromise = fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+    if (timeoutPromise) {
+      void fetchPromise.catch(() => {});
+      return await Promise.race([fetchPromise, timeoutPromise]);
+    }
+    return await fetchPromise;
+  } catch (error: unknown) {
+    if (timedOut && !callerSignal?.aborted) {
+      throw new ApiError(
+        408,
+        "REQUEST_TIMEOUT",
+        "Yêu cầu quá thời gian chờ. Vui lòng thử lại.",
+      );
+    }
+    throw error;
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function requestJson<T>(
   path: string,
   options: {
@@ -126,7 +196,7 @@ async function requestJson<T>(
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, init);
+  const response = await fetchWithTimeout(path, init);
   if (!response.ok) {
     throw await parseApiError(response);
   }
@@ -157,7 +227,7 @@ async function requestVoid(
   if (options.signal !== undefined) {
     init.signal = options.signal;
   }
-  const response = await fetch(path, init);
+  const response = await fetchWithTimeout(path, init);
   if (!response.ok) {
     throw await parseApiError(response);
   }
@@ -398,6 +468,17 @@ export async function fetchProtectedImageBlob(
   url: string,
   signal?: AbortSignal,
 ): Promise<Blob> {
+  if (
+    !url.startsWith("/api/v1/") ||
+    url.startsWith("//") ||
+    url.includes("\\")
+  ) {
+    throw new ApiError(
+      400,
+      "INVALID_IMAGE_URL",
+      "Đường dẫn ảnh không hợp lệ.",
+    );
+  }
   const init: RequestInit = {
     method: "GET",
     credentials: "same-origin",
@@ -406,7 +487,7 @@ export async function fetchProtectedImageBlob(
   if (signal !== undefined) {
     init.signal = signal;
   }
-  const response = await fetch(url, init);
+  const response = await fetchWithTimeout(url, init);
   if (!response.ok) {
     throw await parseApiError(response);
   }

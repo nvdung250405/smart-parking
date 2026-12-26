@@ -216,6 +216,7 @@ export function EvidenceImage({
                 className="evidence-box__img"
                 src={state.objectUrl}
                 alt={alt}
+                decoding="async"
                 onError={() => {
                   setState({
                     kind: "error",
@@ -268,6 +269,7 @@ export function EvidenceImage({
                   className="evidence-lightbox__img"
                   src={state.objectUrl}
                   alt={alt}
+                  decoding="async"
                 />
                 <p className="evidence-lightbox__legend">
                   Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm

@@ -206,8 +206,12 @@ def create_app(
     def spa_index_page() -> Any:
         dist_index = resolved_settings.frontend_dist_dir / "index.html"
         if dist_index.is_file():
-            return FileResponse(dist_index)
-        return HTMLResponse(content=_PLACEHOLDER_HTML, status_code=200)
+            return FileResponse(dist_index, headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(
+            content=_PLACEHOLDER_HTML,
+            status_code=200,
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/assets/{asset_path:path}", include_in_schema=False)
     def spa_asset_file(asset_path: str) -> FileResponse:
@@ -221,7 +225,10 @@ def create_app(
                 error_code="NOT_FOUND",
                 message="Static asset not found.",
             )
-        return FileResponse(resolved)
+        return FileResponse(
+            resolved,
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     @app.get("/favicon.svg", include_in_schema=False)
     def spa_favicon() -> FileResponse:
@@ -232,7 +239,7 @@ def create_app(
                 error_code="NOT_FOUND",
                 message="Static asset not found.",
             )
-        return FileResponse(resolved)
+        return FileResponse(resolved, headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/api/health/live", operation_id="get_health_live")
     def get_health_live() -> dict[str, Any]:

@@ -632,6 +632,10 @@ export function CameraManager({
               type="text"
               className="field-input mono"
               value={form.sourceUri}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               aria-invalid={Boolean(fieldErrors.source_uri)}
               aria-describedby={
                 fieldErrors.source_uri

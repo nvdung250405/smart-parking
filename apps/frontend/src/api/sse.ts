@@ -42,38 +42,91 @@ const SSE_EVENT_NAMES: readonly SseEventName[] = [
   "heartbeat",
 ];
 
-function parseEventData(eventName: SseEventName, raw: string): QueuedSseEvent | null {
+export function parseEventData(
+  eventName: SseEventName,
+  raw: string,
+): QueuedSseEvent | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return null;
   }
+  const obj = parsed as Record<string, unknown>;
   switch (eventName) {
     case "slot_states_updated":
+      if (
+        typeof obj.camera_id !== "string" ||
+        typeof obj.updated_at !== "string" ||
+        !Array.isArray(obj.slots)
+      ) {
+        return null;
+      }
       return {
         event: eventName,
         data: parsed as SseSlotStatesUpdatedData,
       };
-    case "violation_opened":
+    case "violation_opened": {
+      const violation = obj.violation;
+      if (
+        typeof violation !== "object" ||
+        violation === null ||
+        Array.isArray(violation)
+      ) {
+        return null;
+      }
+      const v = violation as Record<string, unknown>;
+      if (
+        typeof v.violation_id !== "string" ||
+        typeof v.camera_id !== "string"
+      ) {
+        return null;
+      }
       return {
         event: eventName,
         data: parsed as SseViolationOpenedData,
       };
+    }
     case "violation_updated":
+      if (
+        typeof obj.violation_id !== "string" ||
+        typeof obj.camera_id !== "string" ||
+        typeof obj.duration_sec !== "number" ||
+        !Number.isFinite(obj.duration_sec) ||
+        typeof obj.updated_at !== "string"
+      ) {
+        return null;
+      }
       return {
         event: eventName,
         data: parsed as SseViolationUpdatedData,
       };
     case "violation_ended":
+      if (
+        typeof obj.violation_id !== "string" ||
+        typeof obj.camera_id !== "string" ||
+        typeof obj.ended_at !== "string" ||
+        typeof obj.duration_sec !== "number" ||
+        !Number.isFinite(obj.duration_sec)
+      ) {
+        return null;
+      }
       return {
         event: eventName,
         data: parsed as SseViolationEndedData,
       };
     case "camera_connectivity_changed":
+      if (
+        typeof obj.camera_id !== "string" ||
+        (obj.new_connectivity !== "ONLINE" &&
+          obj.new_connectivity !== "OFFLINE") ||
+        typeof obj.occurred_at !== "string"
+      ) {
+        return null;
+      }
       return {
         event: eventName,
         data: parsed as SseCameraConnectivityChangedData,
