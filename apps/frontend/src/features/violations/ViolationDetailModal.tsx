@@ -1,3 +1,4 @@
+import { CheckCircle2, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   getViolation,
@@ -9,11 +10,14 @@ import type {
   ViolationResponse,
   ViolationStatusUpdate,
 } from "../../api/types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
 import { isAbortError } from "../../lib/errors";
 import { formatDuration, formatLocalTime } from "../../lib/format";
 import { EvidenceImage } from "./EvidenceImage";
+import "./violations.css";
 
 export interface ViolationDetailModalProps {
   violation: ViolationResponse;
@@ -39,11 +43,13 @@ export function ViolationDetailModal({
   onClose,
   onUpdated,
 }: ViolationDetailModalProps) {
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const { showToast } = useToast();
   const abortRef = useRef<AbortController | null>(null);
   const [submittingStatus, setSubmittingStatus] =
     useState<ViolationStatusUpdate | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmResolveOpen, setConfirmResolveOpen] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -56,6 +62,8 @@ export function ViolationDetailModal({
     abortRef.current = null;
     setSubmittingStatus(null);
     setErrorMessage(null);
+    setConfirmResolveOpen(false);
+    setLightboxOpen(false);
   }, [violation.violation_id]);
 
   const handleTransition = async (
@@ -78,6 +86,13 @@ export function ViolationDetailModal({
         return;
       }
       onUpdated(updated);
+      showToast({
+        tone: "success",
+        message:
+          nextStatus === "ACKNOWLEDGED"
+            ? "Đã xác nhận vi phạm."
+            : "Đã đánh dấu vi phạm đã xử lý.",
+      });
     } catch (error: unknown) {
       if (controller.signal.aborted || isAbortError(error)) {
         return;
@@ -121,83 +136,140 @@ export function ViolationDetailModal({
     }
   };
 
+  const handleCopyId = async (): Promise<void> => {
+    try {
+      await navigator.clipboard?.writeText(violation.violation_id);
+      showToast({
+        tone: "success",
+        message: "Đã sao chép mã vi phạm.",
+      });
+    } catch {
+      showToast({
+        tone: "warning",
+        message: "Không thể sao chép tự động. Vui lòng chọn và sao chép thủ công.",
+      });
+    }
+  };
+
   const isBusy = submittingStatus !== null;
 
   return (
-    <Modal
-      open
-      variant="dialog"
-      wide
-      busy={isBusy}
-      title={`Chi tiết vi phạm — ${violation.zone_label_snapshot}`}
-      subtitle={`Camera: ${violation.camera_name_snapshot}`}
-      headerAccessory={<ViolationStatusBadge status={violation.status} />}
-      initialFocusRef={closeBtnRef}
-      onClose={onClose}
-    >
-      {errorMessage ? (
-        <div className="alert-banner alert-banner--error" role="alert">
-          {errorMessage}
-        </div>
-      ) : null}
+    <>
+      <Modal
+        open
+        variant="dialog"
+        wide
+        busy={isBusy}
+        blockEscapeClose={lightboxOpen || confirmResolveOpen}
+        title={
+          <>
+            Chi tiết vi phạm — <span>{violation.zone_label_snapshot}</span>
+          </>
+        }
+        subtitle={
+          <>
+            Camera: <span>{violation.camera_name_snapshot}</span>
+          </>
+        }
+        onClose={onClose}
+      >
+        {errorMessage ? (
+          <div className="alert-banner alert-banner--error" role="alert">
+            {errorMessage}
+          </div>
+        ) : null}
 
-      <dl className="violation-meta-grid">
-        <div className="violation-meta-item">
-          <dt>Camera</dt>
-          <dd>{violation.camera_name_snapshot}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Vùng cấm</dt>
-          <dd>{violation.zone_label_snapshot}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Bắt đầu</dt>
-          <dd>{formatLocalTime(violation.started_at)}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Phát hiện lúc</dt>
-          <dd>{formatLocalTime(violation.detected_at)}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Kết thúc</dt>
-          <dd>
-            {violation.ended_at
-              ? formatLocalTime(violation.ended_at)
-              : "Đang diễn ra"}
-          </dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Lý do kết thúc</dt>
-          <dd>{formatTerminationReason(violation.termination_reason)}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Thời lượng</dt>
-          <dd>{formatDuration(violation.duration_sec)}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Mã vi phạm</dt>
-          <dd className="mono">{violation.violation_id}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Xác nhận lúc</dt>
-          <dd>{formatLocalTime(violation.acknowledged_at)}</dd>
-        </div>
-        <div className="violation-meta-item">
-          <dt>Đóng lúc</dt>
-          <dd>{formatLocalTime(violation.resolved_at)}</dd>
-        </div>
-      </dl>
+        <div className="violation-modal__body">
+          <div className="violation-modal__evidence-col">
+            <EvidenceImage
+              snapshot={violation.snapshot}
+              alt={`Ảnh bằng chứng vi phạm tại ${violation.camera_name_snapshot} - ${violation.zone_label_snapshot}`}
+              onLightboxOpenChange={setLightboxOpen}
+            />
+          </div>
 
-      <EvidenceImage
-        snapshot={violation.snapshot}
-        alt={`Ảnh bằng chứng vi phạm tại ${violation.camera_name_snapshot} - ${violation.zone_label_snapshot}`}
-      />
+          <div className="violation-modal__meta-col">
+            <dl className="violation-meta-grid">
+              <div className="violation-meta-item">
+                <dt>Trạng thái</dt>
+                <dd>
+                  <ViolationStatusBadge status={violation.status} />
+                </dd>
+              </div>
+              <div className="violation-meta-item">
+                <dt>Thời lượng</dt>
+                <dd className="tabular-nums">
+                  {formatDuration(violation.duration_sec)}
+                </dd>
+              </div>
+              <div className="violation-meta-item">
+                <dt>Bắt đầu</dt>
+                <dd className="tabular-nums">
+                  {formatLocalTime(violation.started_at)}
+                </dd>
+              </div>
+              <div className="violation-meta-item">
+                <dt>Phát hiện lúc</dt>
+                <dd className="tabular-nums">
+                  {formatLocalTime(violation.detected_at)}
+                </dd>
+              </div>
+              <div className="violation-meta-item">
+                <dt>Kết thúc</dt>
+                <dd className="tabular-nums">
+                  {violation.ended_at
+                    ? formatLocalTime(violation.ended_at)
+                    : "Đang diễn ra"}
+                </dd>
+              </div>
+              <div className="violation-meta-item">
+                <dt>Lý do kết thúc</dt>
+                <dd>{formatTerminationReason(violation.termination_reason)}</dd>
+              </div>
+              {violation.acknowledged_at !== null ? (
+                <div className="violation-meta-item">
+                  <dt>Xác nhận lúc</dt>
+                  <dd className="tabular-nums">
+                    {formatLocalTime(violation.acknowledged_at)}
+                  </dd>
+                </div>
+              ) : null}
+              {violation.resolved_at !== null ? (
+                <div className="violation-meta-item">
+                  <dt>Đóng lúc</dt>
+                  <dd className="tabular-nums">
+                    {formatLocalTime(violation.resolved_at)}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="violation-meta-item violation-meta-item--full">
+                <dt>Mã vi phạm</dt>
+                <dd className="violation-id-row">
+                  <span className="mono violation-id-row__text">
+                    {violation.violation_id}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm violation-id-row__copy"
+                    aria-label="Sao chép mã vi phạm"
+                    title="Sao chép mã vi phạm"
+                    onClick={() => {
+                      void handleCopyId();
+                    }}
+                  >
+                    <Copy size={13} aria-hidden="true" />
+                  </button>
+                </dd>
+              </div>
+            </dl>
 
-      {violation.status === "RESOLVED" && errorMessage === null ? (
-        <div className="alert-banner alert-banner--info" role="status">
-          Vi phạm đã được đóng.
+            {violation.status === "RESOLVED" && errorMessage === null ? (
+              <div className="alert-banner alert-banner--info" role="status">
+                Vi phạm đã được đóng.
+              </div>
+            ) : null}
+          </div>
         </div>
-      ) : null}
 
       <div className="violation-modal__actions">
         <div className="violation-modal__status-buttons">
@@ -213,17 +285,22 @@ export function ViolationDetailModal({
               >
                 {submittingStatus === "ACKNOWLEDGED"
                   ? "Đang xác nhận…"
-                  : "Xác nhận"}
+                  : "Xác nhận đã thấy"}
               </button>
               <button
                 type="button"
                 className="btn"
                 disabled={isBusy}
                 onClick={() => {
-                  void handleTransition("RESOLVED");
+                  setConfirmResolveOpen(true);
                 }}
               >
-                {submittingStatus === "RESOLVED" ? "Đang đóng…" : "Đóng"}
+                <CheckCircle2 size={15} aria-hidden="true" />
+                <span>
+                  {submittingStatus === "RESOLVED"
+                    ? "Đang xử lý…"
+                    : "Đánh dấu đã xử lý"}
+                </span>
               </button>
             </>
           ) : null}
@@ -234,24 +311,49 @@ export function ViolationDetailModal({
               className="btn btn--primary"
               disabled={isBusy}
               onClick={() => {
-                void handleTransition("RESOLVED");
+                setConfirmResolveOpen(true);
               }}
             >
-              {submittingStatus === "RESOLVED" ? "Đang đóng…" : "Đóng"}
+              <CheckCircle2 size={15} aria-hidden="true" />
+              <span>
+                {submittingStatus === "RESOLVED"
+                  ? "Đang xử lý…"
+                  : "Đánh dấu đã xử lý"}
+              </span>
             </button>
           ) : null}
         </div>
 
         <button
-          ref={closeBtnRef}
           type="button"
           className="btn"
           disabled={isBusy}
           onClick={onClose}
         >
-          Thoát
+          Đóng cửa sổ
         </button>
       </div>
-    </Modal>
+      </Modal>
+
+      <ConfirmDialog
+        open={confirmResolveOpen}
+        title="Xác nhận đã xử lý vi phạm?"
+        message="Đánh dấu vi phạm này đã xử lý? Trạng thái đã xử lý không thể hoàn tác."
+        confirmLabel="Đánh dấu đã xử lý"
+        cancelLabel="Hủy"
+        danger={false}
+        busy={submittingStatus === "RESOLVED"}
+        onCancel={() => {
+          if (!isBusy) {
+            setConfirmResolveOpen(false);
+          }
+        }}
+        onConfirm={() => {
+          void handleTransition("RESOLVED").finally(() => {
+            setConfirmResolveOpen(false);
+          });
+        }}
+      />
+    </>
   );
 }

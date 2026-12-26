@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CircleOff,
   Cpu,
-  Pentagon,
   RefreshCw,
   ScrollText,
   SlidersHorizontal,
@@ -251,7 +250,7 @@ export function SystemHealthPage({
 
   return (
     <div className="health-page">
-      <header className="page-header">
+      <header className="page-header health-page__header">
         <div>
           <h1 className="page-header__title">Camera &amp; Hệ thống</h1>
           <p className="page-header__subtitle">
@@ -260,20 +259,10 @@ export function SystemHealthPage({
           </p>
         </div>
         <div className="health-page__header-actions">
-          <span className="health-page__poll-meta">
-            Tự động làm mới: 5 giây
-            {health ? ` · ${health.cameras.length} camera báo cáo` : ""}
+          <span className="health-page__poll-meta tabular-nums">
+            Tự động làm mới: 5s
+            {health ? ` · ${health.cameras.length} camera` : ""}
           </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              onNavigate("/zones");
-            }}
-          >
-            <Pentagon size={15} aria-hidden="true" />
-            <span>Thiết kế vùng</span>
-          </button>
           <button
             type="button"
             className="btn"
@@ -367,56 +356,63 @@ export function SystemHealthPage({
                 className="health-kpi-grid"
                 aria-label="Chỉ số sức khỏe hệ thống"
               >
-                <article className="kpi-card">
+                <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
                     <span>Trạng thái worker AI</span>
                   </div>
                   <div className="health-kpi-card__badge-row">
                     <WorkerStatusBadge status={health.worker_status} />
                   </div>
-                  <span className="health-kpi-card__sub">
-                    Cập nhật server: {formatLocalTime(health.server_time)}
-                  </span>
+                  <div className="health-kpi-card__footer">
+                    <span className="health-kpi-card__version mono tabular-nums">
+                      v{health.config_version}
+                    </span>
+                    <span className="health-kpi-card__sub tabular-nums">
+                      Cập nhật: {formatLocalTime(health.server_time)}
+                    </span>
+                  </div>
                 </article>
 
-                <article className="kpi-card">
+                <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
                     <span>Thiết bị suy luận</span>
+                  </div>
+                  <div className="health-kpi-card__badge-row">
                     <ExecutionProviderBadge
                       provider={health.execution_provider}
                     />
-                  </div>
-                  <div className="health-kpi-card__value-sm mono">
-                    {health.execution_provider}
                   </div>
                   <span className="health-kpi-card__sub">
                     {getExecutionProviderDescription(health.execution_provider)}
                   </span>
                 </article>
 
-                <article className="kpi-card">
+                <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
-                    <span>Tiến trình Worker (PID / RAM)</span>
+                    <span>Tiến trình &amp; Bộ nhớ Worker</span>
                   </div>
-                  <div className="health-kpi-card__value-sm mono">
+                  <div className="health-kpi-card__value-sm mono tabular-nums">
                     {health.worker_pid !== null
                       ? `PID ${health.worker_pid}`
-                      : "—"}
+                      : health.worker_rss_mb !== null
+                        ? `${health.worker_rss_mb.toFixed(1)} MB`
+                        : "—"}
                   </div>
-                  <span className="health-kpi-card__sub mono">
-                    RSS:{" "}
-                    {health.worker_rss_mb !== null
-                      ? `${health.worker_rss_mb.toFixed(1)} MB`
-                      : "—"}
+                  <span className="health-kpi-card__sub mono tabular-nums">
+                    {health.worker_pid !== null
+                      ? `RSS: ${health.worker_rss_mb !== null ? `${health.worker_rss_mb.toFixed(1)} MB` : "—"}`
+                      : health.worker_rss_mb !== null
+                        ? "PID: — · Bộ nhớ RSS"
+                        : "PID: — · RSS: —"}
                   </span>
                 </article>
 
-                <article className="kpi-card">
+                <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
                     <span>Dung lượng ảnh bằng chứng</span>
-                    <span className="mono">{storagePercent}%</span>
+                    <span className="mono tabular-nums">{storagePercent}%</span>
                   </div>
-                  <div className="health-kpi-card__value-sm mono">
+                  <div className="health-kpi-card__value-sm mono tabular-nums">
                     {health.snapshot_storage_used_mb} /{" "}
                     {health.snapshot_quota_mb} MB
                   </div>
@@ -439,18 +435,6 @@ export function SystemHealthPage({
                       style={{ width: `${storagePercent}%` }}
                     />
                   </div>
-                </article>
-
-                <article className="kpi-card">
-                  <div className="kpi-card__label">
-                    <span>Phiên bản cấu hình</span>
-                  </div>
-                  <div className="health-kpi-card__value-sm mono">
-                    v{health.config_version}
-                  </div>
-                  <span className="health-kpi-card__sub">
-                    Đồng bộ tự động tới worker AI
-                  </span>
                 </article>
               </section>
             </>

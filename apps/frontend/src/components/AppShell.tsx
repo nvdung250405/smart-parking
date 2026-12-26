@@ -60,10 +60,16 @@ function readInitialSidebarCollapsed(): boolean {
 export interface AppShellProps {
   currentRoute: AppRoute;
   onNavigate: (target: AppNavigateTarget) => void;
+  openViolationsCount?: number | undefined;
   children: ReactNode;
 }
 
-export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) {
+export function AppShell({
+  currentRoute,
+  onNavigate,
+  openViolationsCount = 0,
+  children,
+}: AppShellProps) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     readInitialSidebarCollapsed,
@@ -120,12 +126,19 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
         <nav className="app-nav" aria-label="Các màn hình">
           {NAV_ITEMS.map(({ route, label, Icon }) => {
             const isCurrent = route === currentRoute;
+            const showBadge = route === "/violations" && openViolationsCount > 0;
+            const badgeText =
+              openViolationsCount > 99 ? "99+" : String(openViolationsCount);
             return (
               <a
                 key={route}
                 href={route}
                 className="app-nav__link"
-                title={label}
+                title={
+                  showBadge
+                    ? `${label} (${openViolationsCount} đang mở)`
+                    : label
+                }
                 aria-current={isCurrent ? "page" : undefined}
                 onClick={(event) => {
                   if (
@@ -145,6 +158,15 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
                   <Icon size={18} aria-hidden />
                 </span>
                 <span className="app-nav__label">{label}</span>
+                {showBadge ? (
+                  <span
+                    className="app-nav__badge tabular-nums"
+                    data-testid="nav-open-violations-badge"
+                    aria-label={`${openViolationsCount} vi phạm đang mở`}
+                  >
+                    {badgeText}
+                  </span>
+                ) : null}
               </a>
             );
           })}

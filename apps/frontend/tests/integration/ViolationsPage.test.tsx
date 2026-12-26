@@ -190,7 +190,9 @@ describe("ViolationsPage", () => {
       ),
     ).toBeInTheDocument();
 
-    const ackButton = within(dialog).getByRole("button", { name: "Xác nhận" });
+    const ackButton = within(dialog).getByRole("button", {
+      name: "Xác nhận đã thấy",
+    });
     await user.click(ackButton);
 
     await waitFor(() => {
@@ -461,7 +463,9 @@ describe("ViolationsPage", () => {
     ).toBeInTheDocument();
     expect(imageFetchCount).toBe(1);
 
-    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận đã thấy" }),
+    );
     expect(await within(dialog).findByText("Đã xác nhận")).toBeInTheDocument();
     expect(imageFetchCount).toBe(1);
   });
@@ -574,7 +578,9 @@ describe("ViolationsPage", () => {
     await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
     const dialog = await screen.findByRole("dialog");
 
-    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận đã thấy" }),
+    );
 
     expect(
       await within(dialog).findByText(
@@ -584,5 +590,174 @@ describe("ViolationsPage", () => {
     expect(
       within(dialog).queryByText("Vi phạm đã được đóng."),
     ).not.toBeInTheDocument();
+  });
+
+  it("focuses header close button on open and requires ConfirmDialog before PATCH RESOLVED", async () => {
+    const user = userEvent.setup();
+    const initialViolation = makeViolation({
+      violation_id: "vio-resolve-confirm",
+      status: "OPEN",
+      snapshot: null,
+    });
+    const resolvedViolation: ViolationResponse = {
+      ...initialViolation,
+      status: "RESOLVED",
+      resolved_at: "2026-05-01T10:30:00Z",
+    };
+    const patchStatuses: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        return jsonResponse({
+          items: [initialViolation],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "PATCH" && url === "/api/v1/violations/vio-resolve-confirm") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { status: string };
+        patchStatuses.push(body.status);
+        return jsonResponse(resolvedViolation);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-01")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
+    const dialog = await screen.findByRole("dialog");
+
+    const headerCloseBtn = within(dialog).getByRole("button", {
+      name: "Đóng hộp thoại",
+    });
+    expect(headerCloseBtn).toHaveFocus();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+    const confirmDialog = await screen.findByRole("alertdialog");
+    expect(confirmDialog).toHaveTextContent(
+      "Đánh dấu vi phạm này đã xử lý? Trạng thái đã xử lý không thể hoàn tác.",
+    );
+    expect(patchStatuses).toHaveLength(0);
+
+    await user.click(within(confirmDialog).getByRole("button", { name: "Hủy" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(patchStatuses).toHaveLength(0);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+    const confirmDialog2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(confirmDialog2).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+
+    await waitFor(() => {
+      expect(patchStatuses).toEqual(["RESOLVED"]);
+    });
+    expect(
+      await within(dialog).findByText("Vi phạm đã được đóng."),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Đóng cửa sổ" }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("supports quick filter chips, empty-state clear button, quick row acknowledge, and lightbox Escape isolation", async () => {
+    const user = userEvent.setup();
+    const openViolation = makeViolation({
+      violation_id: "vio-quick",
+      zone_label_snapshot: "NP-QUICK",
+      status: "OPEN",
+    });
+    let currentItems: ViolationResponse[] = [openViolation];
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      requestedUrls.push(`${method} ${url}`);
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        if (url.includes("status=RESOLVED")) {
+          return jsonResponse({
+            items: [],
+            pagination: { limit: 20, next_cursor: null, has_more: false },
+          } satisfies ViolationListResponse);
+        }
+        return jsonResponse({
+          items: currentItems,
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "GET" && url === "/api/v1/snapshots/snap-1/image") {
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      if (method === "PATCH" && url === "/api/v1/violations/vio-quick") {
+        const updated: ViolationResponse = {
+          ...openViolation,
+          status: "ACKNOWLEDGED",
+          acknowledged_at: "2026-05-01T10:25:00Z",
+        };
+        currentItems = [updated];
+        return jsonResponse(updated);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-QUICK")).toBeInTheDocument();
+
+    const chipsGroup = screen.getByRole("group", {
+      name: "Lọc nhanh theo trạng thái",
+    });
+    await user.click(within(chipsGroup).getByRole("button", { name: "Đã đóng" }));
+    const emptyTitle = await screen.findByText("Không có vi phạm phù hợp");
+    const emptyPanel = emptyTitle.closest("section") as HTMLElement;
+    await user.click(
+      within(emptyPanel).getByRole("button", { name: "Xóa bộ lọc" }),
+    );
+    expect(await screen.findByText("NP-QUICK")).toBeInTheDocument();
+
+    const row = screen.getByText("NP-QUICK").closest("tr") as HTMLTableRowElement;
+    await user.click(within(row).getByRole("button", { name: "Xem chi tiết" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Sao chép mã vi phạm" })).toBeInTheDocument();
+
+    await user.click(await within(dialog).findByRole("button", { name: "Phóng to ảnh" }));
+    const lightbox = await screen.findByTestId("evidence-lightbox");
+    expect(lightbox).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("evidence-lightbox")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Đóng cửa sổ" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const quickRow = screen.getByText("NP-QUICK").closest("tr") as HTMLTableRowElement;
+    await user.click(within(quickRow).getByRole("button", { name: "Xác nhận" }));
+    await waitFor(() => {
+      expect(within(quickRow).getByText("Đã xác nhận")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(requestedUrls).toContain("PATCH /api/v1/violations/vio-quick");
   });
 });

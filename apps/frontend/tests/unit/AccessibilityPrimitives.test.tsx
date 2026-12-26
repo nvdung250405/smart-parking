@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
@@ -16,14 +16,18 @@ import type {
 import { AppShell } from "../../src/components/AppShell";
 import { ConfirmDialog } from "../../src/components/ConfirmDialog";
 import { ErrorBoundary } from "../../src/components/ErrorBoundary";
+import { Modal } from "../../src/components/Modal";
+import { ToastProvider, useToast } from "../../src/components/ToastProvider";
 
 class FakeEventSource {
+  public static instances: FakeEventSource[] = [];
   public readonly url: string;
   public readonly withCredentials: boolean;
 
   constructor(url: string | URL, init?: EventSourceInit) {
     this.url = String(url);
     this.withCredentials = init?.withCredentials ?? false;
+    FakeEventSource.instances.push(this);
   }
 
   public addEventListener(): void {}
@@ -267,6 +271,7 @@ describe("App document title", () => {
   const originalTitle = document.title;
 
   beforeEach(() => {
+    FakeEventSource.instances = [];
     window.history.pushState(null, "", "/");
     globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
 
@@ -588,5 +593,186 @@ describe("ErrorBoundary", () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+});
+
+function ToastHarness() {
+  const { showToast } = useToast();
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => showToast({ tone: "success", message: "Lưu thành công 1" })}
+      >
+        Toast 1
+      </button>
+      <button
+        type="button"
+        onClick={() => showToast({ tone: "info", message: "Thông tin 2" })}
+      >
+        Toast 2
+      </button>
+      <button
+        type="button"
+        onClick={() => showToast({ tone: "warning", message: "Cảnh báo 3" })}
+      >
+        Toast 3
+      </button>
+      <button
+        type="button"
+        onClick={() => showToast({ tone: "error", message: "Lỗi 4" })}
+      >
+        Toast 4
+      </button>
+    </div>
+  );
+}
+
+describe("ToastProvider", () => {
+  it("caps visible toasts at 3, uses role=alert for errors, supports manual dismiss and auto-dismiss", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <ToastProvider>
+          <ToastHarness />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Toast 1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Toast 2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Toast 3" }));
+      fireEvent.click(screen.getByRole("button", { name: "Toast 4" }));
+
+      expect(screen.queryByText("Lưu thành công 1")).not.toBeInTheDocument();
+      expect(screen.getByText("Thông tin 2").closest("[role]")).toHaveAttribute(
+        "role",
+        "status",
+      );
+      expect(screen.getByText("Cảnh báo 3")).toBeInTheDocument();
+      expect(screen.getByText("Lỗi 4").closest("[role]")).toHaveAttribute(
+        "role",
+        "alert",
+      );
+
+      const dismissBtns = screen.getAllByRole("button", { name: "Đóng thông báo" });
+      expect(dismissBtns).toHaveLength(3);
+      fireEvent.click(dismissBtns[0]!);
+      expect(screen.queryByText("Thông tin 2")).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(screen.queryByText("Cảnh báo 3")).not.toBeInTheDocument();
+      expect(screen.queryByText("Lỗi 4")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Modal header close button", () => {
+  it("disables close button when busy and hides it for alertdialog", () => {
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <Modal open title="Chi tiết" busy onClose={onClose}>
+        <p>Nội dung</p>
+      </Modal>,
+    );
+
+    const closeBtn = screen.getByRole("button", { name: "Đóng hộp thoại" });
+    expect(closeBtn).toBeDisabled();
+    fireEvent.click(closeBtn);
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <Modal open variant="alertdialog" title="Cảnh báo" onClose={onClose}>
+        <p>Nội dung cảnh báo</p>
+      </Modal>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Đóng hộp thoại" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("AppShell open violations badge & SSE isolation", () => {
+  const originalEventSource = globalThis.EventSource;
+
+  afterEach(() => {
+    window.history.pushState(null, "", "/");
+    globalThis.EventSource = originalEventSource;
+    vi.unstubAllGlobals();
+  });
+
+  it("renders open violations badge on /violations link", () => {
+    render(
+      <AppShell currentRoute="/" onNavigate={vi.fn()} openViolationsCount={4}>
+        <p>Nội dung</p>
+      </AppShell>,
+    );
+
+    const badge = screen.getByTestId("nav-open-violations-badge");
+    expect(badge).toHaveTextContent("4");
+    expect(badge).toHaveAttribute("aria-label", "4 vi phạm đang mở");
+  });
+
+  it("creates zero EventSource instances on /zones and /health while polling open violations count", async () => {
+    FakeEventSource.instances = [];
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    window.history.pushState(null, "", "/zones");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/violations")) {
+          return Promise.resolve(
+            makeJsonResponse({
+              items: [
+                {
+                  violation_id: "vio-open-1",
+                  camera_id: "cam-1",
+                  zone_id: "z-1",
+                  camera_name_snapshot: "Cam 1",
+                  zone_label_snapshot: "NP-1",
+                  started_at: "2026-12-25T09:00:00Z",
+                  detected_at: "2026-12-25T09:00:15Z",
+                  ended_at: null,
+                  termination_reason: null,
+                  duration_sec: 15,
+                  status: "OPEN",
+                  acknowledged_at: null,
+                  resolved_at: null,
+                  snapshot: null,
+                },
+              ],
+              pagination: { limit: 50, next_cursor: null, has_more: false },
+            }),
+          );
+        }
+        if (url.includes("/system/health")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_HEALTH));
+        }
+        if (url.includes("/system/settings")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SETTINGS));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_CAMERAS));
+        }
+        return Promise.resolve(makeJsonResponse(EMPTY_ZONES));
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByTestId("nav-open-violations-badge")).toHaveTextContent("1");
+    expect(FakeEventSource.instances).toHaveLength(0);
+
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    expect(
+      await screen.findByRole("heading", { name: "Camera & Hệ thống" }),
+    ).toBeInTheDocument();
+    expect(FakeEventSource.instances).toHaveLength(0);
   });
 });

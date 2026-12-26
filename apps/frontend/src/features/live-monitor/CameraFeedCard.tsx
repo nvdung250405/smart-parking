@@ -4,6 +4,8 @@ import {
   Eye,
   EyeOff,
   HelpCircle,
+  Maximize2,
+  Minimize2,
   Pause,
   Pentagon,
   Play,
@@ -13,6 +15,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { getCameraStreamUrl } from "../../api/client";
 import type {
   CameraResponse,
+  SlotStatus,
   SlotStatusDetail,
   ZoneResponse,
 } from "../../api/types";
@@ -24,25 +27,80 @@ import { PolygonOverlay } from "./PolygonOverlay";
 const EMPTY_ZONES: readonly ZoneResponse[] = [];
 const STREAM_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000] as const;
 const MAX_AUTO_RETRIES = 5;
+const LABELS_STORAGE_PREFIX = "smart-parking-camera-labels:";
+
+function readCameraShowLabels(cameraId: string): boolean {
+  try {
+    const stored = window.localStorage.getItem(
+      `${LABELS_STORAGE_PREFIX}${cameraId}`,
+    );
+    if (stored === "false") {
+      return false;
+    }
+    if (stored === "true") {
+      return true;
+    }
+  } catch {
+    // Ignore storage read errors in restricted environments.
+  }
+  return true;
+}
 
 export interface CameraFeedCardProps {
   camera: CameraResponse;
   slots: readonly SlotStatusDetail[];
   noParkingZones?: readonly ZoneResponse[];
+  isFocused?: boolean | undefined;
+  statusFilter?: SlotStatus | null | undefined;
+  highlightedSlotId?: string | null | undefined;
+  spotlightSlotId?: string | null | undefined;
+  onHoverSlot?: ((zoneId: string | null) => void) | undefined;
+  onSelectSlot?: ((zoneId: string, cameraId: string) => void) | undefined;
+  onToggleFocus?: ((cameraId: string) => void) | undefined;
   onEditZones?: ((cameraId: string) => void) | undefined;
 }
+
+const MAX_INLINE_EMPTY_CHIPS = 4;
 
 export const CameraFeedCard = memo(function CameraFeedCard({
   camera,
   slots,
   noParkingZones = EMPTY_ZONES,
+  isFocused = false,
+  statusFilter = null,
+  highlightedSlotId = null,
+  spotlightSlotId = null,
+  onHoverSlot,
+  onSelectSlot,
+  onToggleFocus,
   onEditZones,
 }: CameraFeedCardProps) {
   const [paused, setPaused] = useState(false);
-  const [showLabels, setShowLabels] = useState(true);
+  const [showLabels, setShowLabels] = useState<boolean>(() =>
+    readCameraShowLabels(camera.camera_id),
+  );
   const [streamError, setStreamError] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [autoRetryCount, setAutoRetryCount] = useState(0);
+
+  useEffect(() => {
+    setShowLabels(readCameraShowLabels(camera.camera_id));
+  }, [camera.camera_id]);
+
+  const handleToggleLabels = (): void => {
+    setShowLabels((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          `${LABELS_STORAGE_PREFIX}${camera.camera_id}`,
+          String(next),
+        );
+      } catch {
+        // Ignore storage write errors.
+      }
+      return next;
+    });
+  };
 
   const {
     frameRef,
@@ -108,26 +166,40 @@ export const CameraFeedCard = memo(function CameraFeedCard({
     };
   }, [streamActive, baseStreamUrl]);
 
-  const counts = useMemo(() => {
+  const { counts, emptySlotItems } = useMemo(() => {
     let empty = 0;
     let occupied = 0;
     let unknown = 0;
+    const emptyItems: SlotStatusDetail[] = [];
     for (const slot of slots) {
       const effectiveStatus = isOffline ? "UNKNOWN" : slot.status;
       if (effectiveStatus === "EMPTY") {
         empty += 1;
+        emptyItems.push(slot);
       } else if (effectiveStatus === "OCCUPIED") {
         occupied += 1;
       } else {
         unknown += 1;
       }
     }
-    return { empty, occupied, unknown };
+    emptyItems.sort((a, b) =>
+      a.label.localeCompare(b.label, "vi", { numeric: true }),
+    );
+    return {
+      counts: { empty, occupied, unknown },
+      emptySlotItems: emptyItems,
+    };
   }, [slots, isOffline]);
+
+  const visibleEmptyChips = emptySlotItems.slice(0, MAX_INLINE_EMPTY_CHIPS);
+  const remainingEmptyCount = Math.max(
+    0,
+    emptySlotItems.length - visibleEmptyChips.length,
+  );
 
   return (
     <article
-      className="card camera-card"
+      className={`card camera-card${isFocused ? " camera-card--focused" : ""}`}
       data-testid={`camera-card-${camera.camera_id}`}
     >
       <div className="camera-card__header">
@@ -147,34 +219,40 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           {onEditZones ? (
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm camera-card__action-btn"
+              title="Thiết kế vùng"
+              aria-label="Thiết kế vùng"
               onClick={() => {
                 onEditZones(camera.camera_id);
               }}
             >
               <Pentagon size={14} aria-hidden="true" />
-              <span>Thiết kế vùng</span>
+              <span className="camera-card__action-label">Thiết kế vùng</span>
             </button>
           ) : null}
           <button
             type="button"
-            className="btn btn--sm"
+            className="btn btn--sm camera-card__action-btn"
             aria-pressed={!showLabels}
-            onClick={() => {
-              setShowLabels((prev) => !prev);
-            }}
+            aria-label={showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+            title={showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+            onClick={handleToggleLabels}
           >
             {showLabels ? (
               <EyeOff size={14} aria-hidden="true" />
             ) : (
               <Eye size={14} aria-hidden="true" />
             )}
-            <span>{showLabels ? "Ẩn nhãn" : "Hiện nhãn"}</span>
+            <span className="camera-card__action-label">
+              {showLabels ? "Ẩn nhãn" : "Hiện nhãn"}
+            </span>
           </button>
           {camera.enabled && camera.connectivity === "ONLINE" ? (
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm camera-card__action-btn"
+              aria-label={paused ? "Tiếp tục luồng" : "Tạm dừng luồng"}
+              title={paused ? "Tiếp tục luồng" : "Tạm dừng luồng"}
               onClick={() => {
                 setPaused((prev) => !prev);
               }}
@@ -185,7 +263,29 @@ export const CameraFeedCard = memo(function CameraFeedCard({
               ) : (
                 <Pause size={14} aria-hidden="true" />
               )}
-              <span>{paused ? "Tiếp tục luồng" : "Tạm dừng luồng"}</span>
+              <span className="camera-card__action-label">
+                {paused ? "Tiếp tục" : "Tạm dừng"}
+              </span>
+            </button>
+          ) : null}
+          {onToggleFocus ? (
+            <button
+              type="button"
+              className={`btn btn--sm camera-card__icon-btn${isFocused ? " btn--primary" : ""}`}
+              aria-pressed={isFocused}
+              aria-label={
+                isFocused ? "Thu gọn khung camera" : "Phóng to khung camera"
+              }
+              title={isFocused ? "Thu gọn" : "Phóng to"}
+              onClick={() => {
+                onToggleFocus(camera.camera_id);
+              }}
+            >
+              {isFocused ? (
+                <Minimize2 size={14} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={14} aria-hidden="true" />
+              )}
             </button>
           ) : null}
         </div>
@@ -216,7 +316,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
               {!camera.enabled
                 ? "Camera đang tạm tắt"
                 : camera.connectivity === "OFFLINE"
-                  ? "OFFLINE — Mất kết nối camera"
+                  ? "Mất kết nối camera"
                   : "Luồng MJPEG đang tạm dừng"}
             </p>
             <p className="camera-card__placeholder-desc">
@@ -260,6 +360,8 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           noParkingZones={noParkingZones}
           cameraOffline={isOffline}
           showLabels={showLabels}
+          statusFilter={statusFilter}
+          highlightedSlotId={highlightedSlotId}
           rect={mediaRect}
           containerSize={containerSize}
         />
@@ -272,6 +374,44 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             icon={<Check size={14} aria-hidden="true" />}
             label={`${counts.empty} Trống`}
           />
+          {visibleEmptyChips.length > 0 ? (
+            <div
+              className="camera-card__empty-chips"
+              role="group"
+              aria-label={`Ô trống tại ${camera.name}`}
+            >
+              {visibleEmptyChips.map((slot) => (
+                <button
+                  key={slot.zone_id}
+                  type="button"
+                  className="slot-chip slot-chip--compact"
+                  aria-pressed={spotlightSlotId === slot.zone_id}
+                  onMouseEnter={() => {
+                    onHoverSlot?.(slot.zone_id);
+                  }}
+                  onMouseLeave={() => {
+                    onHoverSlot?.(null);
+                  }}
+                  onFocus={() => {
+                    onHoverSlot?.(slot.zone_id);
+                  }}
+                  onBlur={() => {
+                    onHoverSlot?.(null);
+                  }}
+                  onClick={() => {
+                    onSelectSlot?.(slot.zone_id, camera.camera_id);
+                  }}
+                >
+                  {slot.label}
+                </button>
+              ))}
+              {remainingEmptyCount > 0 ? (
+                <span className="camera-card__empty-more tabular-nums">
+                  +{remainingEmptyCount}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <StatusBadge
             tone="occupied"
             icon={<CircleDot size={14} aria-hidden="true" />}
@@ -283,7 +423,9 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             label={`${counts.unknown} Không xác định`}
           />
         </div>
-        <span>Khung cuối: {formatLocalTime(camera.last_frame_at)}</span>
+        <span className="tabular-nums">
+          Khung cuối: {formatLocalTime(camera.last_frame_at)}
+        </span>
       </div>
     </article>
   );

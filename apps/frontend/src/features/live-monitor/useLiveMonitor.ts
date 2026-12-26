@@ -37,7 +37,7 @@ export interface LiveMonitorState {
   sseState: SseConnectionState;
   acknowledgingIds: ReadonlySet<string>;
   retry: () => void;
-  acknowledgeViolation: (violationId: string) => Promise<void>;
+  acknowledgeViolation: (violationId: string) => Promise<boolean>;
   applyViolationUpdate: (updated: ViolationResponse) => void;
 }
 
@@ -536,7 +536,7 @@ export function useLiveMonitor(): LiveMonitorState {
   }, []);
 
   const acknowledgeViolation = useCallback(
-    async (violationId: string) => {
+    async (violationId: string): Promise<boolean> => {
       ackControllersRef.current.get(violationId)?.abort();
       const controller = new AbortController();
       ackControllersRef.current.set(violationId, controller);
@@ -554,14 +554,15 @@ export function useLiveMonitor(): LiveMonitorState {
           controller.signal,
         );
         if (controller.signal.aborted) {
-          return;
+          return false;
         }
         setOpenViolations((prev) =>
           prev.filter((v) => v.violation_id !== violationId),
         );
+        return true;
       } catch (err: unknown) {
         if (controller.signal.aborted || isAbortError(err)) {
-          return;
+          return false;
         }
         if (isApiError(err) && err.status === 409) {
           setOpenViolations((prev) =>
@@ -575,6 +576,7 @@ export function useLiveMonitor(): LiveMonitorState {
               : "Không thể xác nhận cảnh báo vi phạm. Vui lòng thử lại.",
           );
         }
+        return false;
       } finally {
         if (ackControllersRef.current.get(violationId) === controller) {
           ackControllersRef.current.delete(violationId);

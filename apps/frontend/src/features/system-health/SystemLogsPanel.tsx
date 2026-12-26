@@ -25,10 +25,10 @@ const EVENT_TYPE_OPTIONS: readonly CameraLogEventType[] = [
 ];
 
 const EVENT_TYPE_LABELS: Record<CameraLogEventType, string> = {
-  CONNECTIVITY_CHANGE: "Đổi kết nối (CONNECTIVITY_CHANGE)",
-  STREAM_ERROR: "Lỗi luồng (STREAM_ERROR)",
-  WORKER_RESTART: "Khởi động lại AI (WORKER_RESTART)",
-  EOF_LOOP_RESET: "Lặp lại video (EOF_LOOP_RESET)",
+  CONNECTIVITY_CHANGE: "Đổi kết nối",
+  STREAM_ERROR: "Lỗi luồng",
+  WORKER_RESTART: "Khởi động lại AI",
+  EOF_LOOP_RESET: "Lặp lại video",
 };
 
 export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
@@ -147,7 +147,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
           >
             <option value="">Tất cả</option>
             {EVENT_TYPE_OPTIONS.map((option) => (
-              <option key={option} value={option}>
+              <option key={option} value={option} title={option}>
                 {EVENT_TYPE_LABELS[option]}
               </option>
             ))}
@@ -196,6 +196,20 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
           variant="empty"
           title="Chưa có bản ghi nhật ký phù hợp"
           description="Không tìm thấy sự kiện nào khớp với bộ lọc hiện tại."
+          action={
+            cameraId || eventType ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setCameraId("");
+                  setEventType("");
+                }}
+              >
+                Xóa bộ lọc
+              </button>
+            ) : undefined
+          }
         />
       ) : null}
 
@@ -219,9 +233,13 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
                     : "Hệ thống";
                   return (
                     <tr key={entry.log_id}>
-                      <td>{formatLocalTime(entry.occurred_at)}</td>
+                      <td className="tabular-nums logs-time-cell">
+                        {formatLocalTime(entry.occurred_at)}
+                      </td>
                       <td>{camLabel}</td>
-                      <td>{EVENT_TYPE_LABELS[entry.event_type]}</td>
+                      <td title={entry.event_type}>
+                        {EVENT_TYPE_LABELS[entry.event_type]}
+                      </td>
                       <td>
                         {entry.new_connectivity ? (
                           <span className="logs-transition">
@@ -259,7 +277,7 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
           ) : null}
 
           <div className="logs-pagination">
-            <span className="field-hint">
+            <span className="field-hint tabular-nums">
               Đang hiển thị {items.length} sự kiện
             </span>
             {hasMore && nextCursor ? (

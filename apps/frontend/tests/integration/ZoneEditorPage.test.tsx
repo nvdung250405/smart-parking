@@ -430,4 +430,210 @@ describe("ZoneEditorPage", () => {
     ) as HTMLSelectElement;
     expect(cameraSelect.value).toBe("cam-2");
   });
+
+  it("renders r=12 vertex hit-target and supports keyboard arrow nudging", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await waitForEditorReady();
+    fireEvent.click(zoneABtn);
+
+    const vertex0 = screen.getByTestId("draft-vertex-0");
+    expect(vertex0).toHaveAttribute("r", "12");
+    expect(vertex0).toHaveAttribute("role", "button");
+    expect(vertex0).toHaveAttribute("tabindex", "0");
+
+    fireEvent.focus(vertex0);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(
+      (screen.getByLabelText("Đỉnh 1 tọa độ x") as HTMLInputElement).value,
+    ).toBe("0.105");
+
+    fireEvent.keyDown(window, { key: "ArrowDown", shiftKey: true });
+    expect(
+      (screen.getByLabelText("Đỉnh 1 tọa độ y") as HTMLInputElement).value,
+    ).toBe("0.22");
+  });
+
+  it("supports undo and redo via toolbar and keyboard shortcuts in both draw and edit modes", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await waitForEditorReady();
+    const undoBtn = screen.getByRole("button", { name: "Hoàn tác" });
+    const redoBtn = screen.getByRole("button", { name: "Làm lại" });
+    expect(undoBtn).toBeDisabled();
+    expect(redoBtn).toBeDisabled();
+
+    const addVertexBtn = screen.getByRole("button", { name: "Thêm đỉnh" });
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+    expect(undoBtn).toBeEnabled();
+    expect(screen.getByTestId("draft-vertex-1")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(screen.queryByTestId("draft-vertex-1")).not.toBeInTheDocument();
+    expect(redoBtn).toBeEnabled();
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
+    expect(screen.getByTestId("draft-vertex-1")).toBeInTheDocument();
+
+    fireEvent.click(undoBtn);
+    expect(screen.queryByTestId("draft-vertex-1")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    expect(screen.getByTestId("draft-vertex-1")).toBeInTheDocument();
+
+    fireEvent.click(zoneABtn);
+    const discardDialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(discardDialog).getByRole("button", { name: "Bỏ thay đổi" }));
+
+    const x1Input = screen.getByLabelText("Đỉnh 1 tọa độ x") as HTMLInputElement;
+    expect(x1Input.value).toBe("0.1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dịch cả vùng sang phải" }));
+    expect(x1Input.value).toBe("0.11");
+
+    fireEvent.click(undoBtn);
+    expect(x1Input.value).toBe("0.1");
+
+    fireEvent.click(redoBtn);
+    expect(x1Input.value).toBe("0.11");
+  });
+
+  it("resets draftClosed to false when undoing from 3 vertices down to 2 vertices in draw mode", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await waitForEditorReady();
+
+    const addVertexBtn = screen.getByRole("button", { name: "Thêm đỉnh" });
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+    fireEvent.click(addVertexBtn);
+
+    const closePolygonBtn = screen.getByRole("button", {
+      name: "Đóng đa giác",
+    });
+    expect(closePolygonBtn).toBeEnabled();
+    fireEvent.click(closePolygonBtn);
+    expect(screen.getByTestId("active-zone-polygon")).toBeInTheDocument();
+    expect(closePolygonBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn tác" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("active-zone-polygon")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("draft-vertex-2")).not.toBeInTheDocument();
+    expect(closePolygonBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Làm lại" }));
+    expect(screen.getByTestId("draft-vertex-2")).toBeInTheDocument();
+    expect(closePolygonBtn).toBeEnabled();
+    expect(screen.queryByTestId("active-zone-polygon")).not.toBeInTheDocument();
+  });
+
+  it("zooms directly via mouse wheel without Ctrl and anchors scroll to cursor position", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await waitForEditorReady();
+    const viewport = screen.getByTestId("zone-canvas-viewport");
+    const frame = screen.getByTestId("zone-canvas-frame");
+
+    const baseWidth = 800;
+    const baseHeight = 450;
+    Object.defineProperty(viewport, "clientWidth", {
+      configurable: true,
+      get: () => baseWidth,
+    });
+    Object.defineProperty(viewport, "clientHeight", {
+      configurable: true,
+      get: () => baseHeight,
+    });
+    Object.defineProperty(frame, "clientWidth", {
+      configurable: true,
+      get: () => {
+        const pct = Number.parseFloat(frame.style.width || "100");
+        return Math.round((pct / 100) * baseWidth);
+      },
+    });
+    Object.defineProperty(frame, "clientHeight", {
+      configurable: true,
+      get: () => {
+        const pct = Number.parseFloat(frame.style.width || "100");
+        return Math.round((pct / 100) * baseHeight);
+      },
+    });
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 900,
+      bottom: 500,
+      width: baseWidth,
+      height: baseHeight,
+      toJSON: () => ({}),
+    });
+
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+
+    // Cursor at offset (600, 90) inside viewport -> u = 0.75, v = 0.2
+    fireEvent.wheel(viewport, {
+      deltaY: -100,
+      clientX: 700,
+      clientY: 140,
+      ctrlKey: false,
+    });
+
+    expect(screen.getByText("125%")).toBeInTheDocument();
+    // New frame size: 1000 x 563 -> scrollLeft = 0.75*1000 - 600 = 150, scrollTop = 0.2*563 - 90 = 22.6
+    expect(viewport.scrollLeft).toBeCloseTo(150, 0);
+    expect(viewport.scrollTop).toBeCloseTo(22.6, 0);
+  });
+
+  it("anchors toolbar zoom button to viewport center when pointer is outside viewport", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    await waitForEditorReady();
+    const viewport = screen.getByTestId("zone-canvas-viewport");
+    const frame = screen.getByTestId("zone-canvas-frame");
+
+    const baseWidth = 800;
+    const baseHeight = 450;
+    Object.defineProperty(viewport, "clientWidth", {
+      configurable: true,
+      get: () => baseWidth,
+    });
+    Object.defineProperty(viewport, "clientHeight", {
+      configurable: true,
+      get: () => baseHeight,
+    });
+    Object.defineProperty(frame, "clientWidth", {
+      configurable: true,
+      get: () => {
+        const pct = Number.parseFloat(frame.style.width || "100");
+        return Math.round((pct / 100) * baseWidth);
+      },
+    });
+    Object.defineProperty(frame, "clientHeight", {
+      configurable: true,
+      get: () => {
+        const pct = Number.parseFloat(frame.style.width || "100");
+        return Math.round((pct / 100) * baseHeight);
+      },
+    });
+
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+
+    // Ensure pointer is outside viewport
+    fireEvent.pointerLeave(viewport);
+
+    fireEvent.click(screen.getByRole("button", { name: "Phóng to ảnh" }));
+
+    expect(screen.getByText("150%")).toBeInTheDocument();
+    // Center anchor (400, 225): u=0.5, v=0.5; new frame 1200 x 675 -> scrollLeft = 200, scrollTop = 112.5
+    expect(viewport.scrollLeft).toBeCloseTo(200, 0);
+    expect(viewport.scrollTop).toBeCloseTo(112.5, 0);
+  });
 });

@@ -1,3 +1,5 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { Maximize2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fetchProtectedImageBlob, isApiError } from "../../api/client";
 import type { SnapshotMeta } from "../../api/types";
@@ -7,6 +9,7 @@ import { formatLocalTime } from "../../lib/format";
 export interface EvidenceImageProps {
   snapshot: SnapshotMeta | null;
   alt: string;
+  onLightboxOpenChange?: ((open: boolean) => void) | undefined;
 }
 
 type EvidenceState =
@@ -17,12 +20,17 @@ type EvidenceState =
   | { kind: "ready"; objectUrl: string }
   | { kind: "error"; message: string };
 
-export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
+export function EvidenceImage({
+  snapshot,
+  alt,
+  onLightboxOpenChange,
+}: EvidenceImageProps) {
   const snapshotId = snapshot?.snapshot_id ?? null;
   const storageStatus = snapshot?.storage_status ?? null;
   const imageUrl = snapshot?.image_url ?? null;
   const deletedAt = snapshot?.deleted_at ?? null;
   const [retryCount, setRetryCount] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const [state, setState] = useState<EvidenceState>(() => {
     if (snapshotId === null) {
@@ -98,9 +106,36 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
     };
   }, [snapshotId, storageStatus, imageUrl, deletedAt, retryCount]);
 
+  useEffect(() => {
+    setLightboxOpen(false);
+  }, [snapshotId, imageUrl]);
+
+  useEffect(() => {
+    onLightboxOpenChange?.(lightboxOpen);
+    return () => {
+      if (lightboxOpen) {
+        onLightboxOpenChange?.(false);
+      }
+    };
+  }, [lightboxOpen, onLightboxOpenChange]);
+
   return (
     <div className="evidence-box">
-      <h3 className="evidence-box__title">Ảnh bằng chứng</h3>
+      <div className="evidence-box__header">
+        <h3 className="evidence-box__title">Ảnh bằng chứng</h3>
+        {state.kind === "ready" ? (
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => {
+              setLightboxOpen(true);
+            }}
+          >
+            <Maximize2 size={14} aria-hidden="true" />
+            <span>Phóng to ảnh</span>
+          </button>
+        ) : null}
+      </div>
 
       {state.kind === "empty" ? (
         <div className="evidence-box__notice" role="status">
@@ -169,27 +204,77 @@ export function EvidenceImage({ snapshot, alt }: EvidenceImageProps) {
       {state.kind === "ready" ? (
         <>
           <div className="evidence-box__frame">
-            <img
-              className="evidence-box__img"
-              src={state.objectUrl}
-              alt={alt}
-              onError={() => {
-                setState({
-                  kind: "error",
-                  message: "Không thể hiển thị ảnh bằng chứng. Vui lòng thử lại.",
-                });
+            <button
+              type="button"
+              className="evidence-box__zoom-trigger"
+              aria-label="Phóng to ảnh bằng chứng"
+              onClick={() => {
+                setLightboxOpen(true);
               }}
-            />
+            >
+              <img
+                className="evidence-box__img"
+                src={state.objectUrl}
+                alt={alt}
+                onError={() => {
+                  setState({
+                    kind: "error",
+                    message:
+                      "Không thể hiển thị ảnh bằng chứng. Vui lòng thử lại.",
+                  });
+                }}
+              />
+            </button>
           </div>
           <p className="evidence-box__legend">
             Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm
           </p>
           {snapshot ? (
-            <p className="evidence-box__caption">
+            <p className="evidence-box__caption tabular-nums">
               Chụp lúc {formatLocalTime(snapshot.captured_at)} · Hết hạn TTL:{" "}
               {formatLocalTime(snapshot.expires_at)}
             </p>
           ) : null}
+
+          <Dialog.Root open={lightboxOpen} onOpenChange={setLightboxOpen}>
+            <Dialog.Portal>
+              <Dialog.Overlay className="evidence-lightbox__backdrop" />
+              <Dialog.Content
+                className="evidence-lightbox__content"
+                data-testid="evidence-lightbox"
+                aria-label="Xem ảnh bằng chứng phóng to"
+                onEscapeKeyDown={(event) => {
+                  event.stopPropagation();
+                }}
+              >
+                <Dialog.Title className="sr-only">
+                  Ảnh bằng chứng phóng to
+                </Dialog.Title>
+                <Dialog.Description className="sr-only">
+                  {alt}
+                </Dialog.Description>
+                <button
+                  type="button"
+                  className="evidence-lightbox__close"
+                  aria-label="Đóng phóng to ảnh"
+                  title="Đóng phóng to ảnh"
+                  onClick={() => {
+                    setLightboxOpen(false);
+                  }}
+                >
+                  <X size={20} aria-hidden="true" />
+                </button>
+                <img
+                  className="evidence-lightbox__img"
+                  src={state.objectUrl}
+                  alt={alt}
+                />
+                <p className="evidence-lightbox__legend">
+                  Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm
+                </p>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
         </>
       ) : null}
     </div>

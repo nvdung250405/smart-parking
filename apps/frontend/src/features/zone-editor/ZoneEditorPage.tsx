@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, CheckCircle2, Pause } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Pause, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCameraZone,
@@ -24,6 +24,11 @@ import type { AppNavigateTarget } from "../../components/AppShell";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
+import {
+  arePolygonsEqual,
+  usePolygonHistory,
+} from "../../hooks/usePolygonHistory";
 import { isAbortError } from "../../lib/errors";
 import {
   duplicatePolygonOffset,
@@ -49,29 +54,6 @@ type PendingDiscardAction =
 const DUPLICATE_SUFFIX = " (bản sao)";
 const MAX_ZONE_LABEL_LENGTH = 64;
 
-function polygonsEqual(
-  a: readonly NormalizedPoint[],
-  b: readonly NormalizedPoint[],
-): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    const pa = a[i];
-    const pb = b[i];
-    if (!pa || !pb) {
-      return false;
-    }
-    if (
-      Math.abs(roundNormalized(pa[0]) - roundNormalized(pb[0])) > 1e-6 ||
-      Math.abs(roundNormalized(pa[1]) - roundNormalized(pb[1])) > 1e-6
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function buildDuplicateLabel(base: string): string {
   const trimmed = base.trim();
   if (trimmed.length + DUPLICATE_SUFFIX.length <= MAX_ZONE_LABEL_LENGTH) {
@@ -87,6 +69,7 @@ export function ZoneEditorPage({
   onNavigate,
   onDirtyChange,
 }: ZoneEditorPageProps) {
+  const { showToast, hasProvider: hasToastProvider } = useToast();
   const [loadingCameras, setLoadingCameras] = useState(true);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
@@ -108,7 +91,16 @@ export function ZoneEditorPage({
   const [label, setLabel] = useState("");
   const [zoneType, setZoneType] = useState<ZoneType>("PARKING_SLOT");
   const [thresholdSec, setThresholdSec] = useState("60");
-  const [polygon, setPolygon] = useState<NormalizedPoint[]>([]);
+  const polygonHistory = usePolygonHistory([], 20);
+  const polygon = polygonHistory.present;
+  const {
+    push: pushPolygon,
+    replaceWithoutHistory: replacePolygonPreview,
+    commitSnapshot: commitPolygonSnapshot,
+    undo: undoPolygonHistory,
+    redo: redoPolygonHistory,
+    reset: resetPolygonHistory,
+  } = polygonHistory;
   const [draftClosed, setDraftClosed] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -116,6 +108,7 @@ export function ZoneEditorPage({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [zoneListFilter, setZoneListFilter] = useState<"ALL" | ZoneType>("ALL");
   const [pendingAction, setPendingAction] =
     useState<PendingDiscardAction | null>(null);
 
@@ -153,6 +146,7 @@ export function ZoneEditorPage({
   useEffect(() => {
     setSaving(false);
     setDeleting(false);
+    setZoneListFilter("ALL");
     return () => {
       mutationAbortRef.current?.abort();
       mutationAbortRef.current = null;
@@ -165,11 +159,11 @@ export function ZoneEditorPage({
     setLabel("");
     setZoneType("PARKING_SLOT");
     setThresholdSec("60");
-    setPolygon([]);
+    resetPolygonHistory([]);
     setDraftClosed(false);
     setSubmitError(null);
     setFieldErrors({});
-  }, []);
+  }, [resetPolygonHistory]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -341,7 +335,7 @@ export function ZoneEditorPage({
           return true;
         }
       }
-      return !polygonsEqual(polygon, selectedZone.polygon);
+      return !arePolygonsEqual(polygon, selectedZone.polygon);
     }
     return polygon.length > 0 || label.trim() !== "";
   }, [mode, selectedZone, label, zoneType, thresholdSec, polygon]);
@@ -369,9 +363,11 @@ export function ZoneEditorPage({
         ? String(zone.violation_threshold_sec)
         : "60",
     );
-    setPolygon(zone.polygon.map((pt): NormalizedPoint => [pt[0], pt[1]]));
+    resetPolygonHistory(
+      zone.polygon.map((pt): NormalizedPoint => [pt[0], pt[1]]),
+    );
     setDraftClosed(true);
-  }, []);
+  }, [resetPolygonHistory]);
 
   const handleRequestSelectZone = useCallback(
     (zone: ZoneResponse) => {
@@ -434,25 +430,38 @@ export function ZoneEditorPage({
     onCameraChange?.(action.cameraId);
   }, [pendingAction, applySelectZone, resetForm, onCameraChange]);
 
-  const handleAddDraftPoint = useCallback((point: NormalizedPoint) => {
-    setNotice(null);
-    setPolygon((prev) => {
-      const last = prev[prev.length - 1];
-      if (last && Math.hypot(point[0] - last[0], point[1] - last[1]) < 1e-4) {
-        return prev;
-      }
-      return [...prev, point];
-    });
-  }, []);
+  const handleAddDraftPoint = useCallback(
+    (point: NormalizedPoint) => {
+      setNotice(null);
+      pushPolygon((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && Math.hypot(point[0] - last[0], point[1] - last[1]) < 1e-4) {
+          return prev;
+        }
+        return [...prev, point];
+      });
+    },
+    [pushPolygon],
+  );
 
-  const handleUndoDraftPoint = useCallback(() => {
-    setPolygon((prev) => prev.slice(0, -1));
-  }, []);
+  useEffect(() => {
+    if (mode === "draw" && polygon.length < 3 && draftClosed) {
+      setDraftClosed(false);
+    }
+  }, [mode, polygon.length, draftClosed]);
+
+  const handleUndoPolygon = useCallback(() => {
+    undoPolygonHistory();
+  }, [undoPolygonHistory]);
+
+  const handleRedoPolygon = useCallback(() => {
+    redoPolygonHistory();
+  }, [redoPolygonHistory]);
 
   const handleClearDraft = useCallback(() => {
-    setPolygon([]);
+    pushPolygon([]);
     setDraftClosed(false);
-  }, []);
+  }, [pushPolygon]);
 
   const handleCloseDraft = useCallback(() => {
     if (polygon.length >= 3) {
@@ -462,25 +471,44 @@ export function ZoneEditorPage({
 
   const handleMoveVertex = useCallback(
     (index: number, point: NormalizedPoint) => {
-      setPolygon((prev) =>
+      pushPolygon((prev) =>
         prev.map((existing, i) => (i === index ? point : existing)),
       );
     },
-    [],
+    [pushPolygon],
+  );
+
+  const handlePreviewVertex = useCallback(
+    (index: number, point: NormalizedPoint) => {
+      replacePolygonPreview(
+        polygon.map((existing, i) => (i === index ? point : existing)),
+      );
+    },
+    [polygon, replacePolygonPreview],
+  );
+
+  const handlePreviewPolygon = useCallback(
+    (nextPolygon: NormalizedPoint[]) => {
+      replacePolygonPreview(nextPolygon);
+    },
+    [replacePolygonPreview],
   );
 
   const handleTranslatePolygon = useCallback(
     (nextPolygon: NormalizedPoint[]) => {
       setNotice(null);
-      setPolygon(nextPolygon);
+      pushPolygon(nextPolygon);
     },
-    [],
+    [pushPolygon],
   );
 
-  const handleNudgeWholePolygon = useCallback((dx: number, dy: number) => {
-    setNotice(null);
-    setPolygon((prev) => translatePolygonClamped(prev, dx, dy));
-  }, []);
+  const handleNudgeWholePolygon = useCallback(
+    (dx: number, dy: number) => {
+      setNotice(null);
+      pushPolygon((prev) => translatePolygonClamped(prev, dx, dy));
+    },
+    [pushPolygon],
+  );
 
   const handleDuplicateZone = useCallback(() => {
     if (!selectedZone) {
@@ -503,21 +531,24 @@ export function ZoneEditorPage({
     setThresholdSec(
       selectedZone.zone_type === "NO_PARKING" ? thresholdSec : "60",
     );
-    setPolygon(duplicatedPolygon);
+    resetPolygonHistory(duplicatedPolygon);
     setDraftClosed(true);
-  }, [selectedZone, polygon, label, thresholdSec]);
+  }, [selectedZone, polygon, label, thresholdSec, resetPolygonHistory]);
 
-  const handleRemoveVertex = useCallback((index: number) => {
-    setPolygon((prev) => {
-      if (prev.length <= 3) {
-        return prev;
-      }
-      return prev.filter((_, i) => i !== index);
-    });
-  }, []);
+  const handleRemoveVertex = useCallback(
+    (index: number) => {
+      pushPolygon((prev) => {
+        if (prev.length <= 3) {
+          return prev;
+        }
+        return prev.filter((_, i) => i !== index);
+      });
+    },
+    [pushPolygon],
+  );
 
   const handleAddVertexManual = useCallback(() => {
-    setPolygon((prev) => {
+    pushPolygon((prev) => {
       if (prev.length === 0) {
         return [[0.2, 0.2]];
       }
@@ -532,7 +563,7 @@ export function ZoneEditorPage({
       ];
       return [...prev, nextPt];
     });
-  }, []);
+  }, [pushPolygon]);
 
   const handleCreate = useCallback(
     async (payload: ZoneCreateRequest) => {
@@ -562,7 +593,9 @@ export function ZoneEditorPage({
         }
         setZones((prev) => [...prev, created]);
         resetForm();
-        setNotice(`Đã tạo vùng "${created.label}".`);
+        const message = `Đã tạo vùng "${created.label}".`;
+        setNotice(message);
+        showToast({ tone: "success", message });
       } catch (err: unknown) {
         if (
           controller.signal.aborted ||
@@ -584,7 +617,7 @@ export function ZoneEditorPage({
         }
       }
     },
-    [selectedCameraId, resetForm],
+    [selectedCameraId, resetForm, showToast],
   );
 
   const handleUpdate = useCallback(
@@ -610,7 +643,9 @@ export function ZoneEditorPage({
           prev.map((z) => (z.zone_id === updated.zone_id ? updated : z)),
         );
         applySelectZone(updated);
-        setNotice(`Đã cập nhật vùng "${updated.label}".`);
+        const message = `Đã cập nhật vùng "${updated.label}".`;
+        setNotice(message);
+        showToast({ tone: "success", message });
       } catch (err: unknown) {
         if (
           controller.signal.aborted ||
@@ -632,7 +667,7 @@ export function ZoneEditorPage({
         }
       }
     },
-    [selectedCameraId, applySelectZone],
+    [selectedCameraId, applySelectZone, showToast],
   );
 
   const handleDelete = useCallback(
@@ -656,7 +691,10 @@ export function ZoneEditorPage({
         }
         setZones((prev) => prev.filter((z) => z.zone_id !== zoneId));
         resetForm();
-        setNotice("Đã xóa vùng thành công. Lịch sử vi phạm vẫn được giữ nguyên.");
+        const message =
+          "Đã xóa vùng thành công. Lịch sử vi phạm vẫn được giữ nguyên.";
+        setNotice(message);
+        showToast({ tone: "success", message });
       } catch (err: unknown) {
         if (
           controller.signal.aborted ||
@@ -677,21 +715,78 @@ export function ZoneEditorPage({
         }
       }
     },
-    [selectedCameraId, resetForm],
+    [selectedCameraId, resetForm, showToast],
   );
 
   const isMutating = saving || deleting;
+  const hasSlotZones = zones.some((z) => z.zone_type === "PARKING_SLOT");
+  const hasNoParkingZones = zones.some((z) => z.zone_type === "NO_PARKING");
+  const hasMultipleZoneTypes = hasSlotZones && hasNoParkingZones;
+  const effectiveZoneFilter = hasMultipleZoneTypes ? zoneListFilter : "ALL";
+  const filteredZones =
+    effectiveZoneFilter === "ALL"
+      ? zones
+      : zones.filter((z) => z.zone_type === effectiveZoneFilter);
 
   return (
     <div className="zone-editor">
-      <header className="page-header">
-        <div>
+      <header className="zone-editor__topbar">
+        <div className="zone-editor__topbar-left">
           <h1 className="page-header__title">Thiết kế vùng</h1>
-          <p className="page-header__subtitle">
-            Vẽ và quản lý đa giác ô đỗ xe (PARKING_SLOT) và vùng cấm đỗ
-            (NO_PARKING) theo tọa độ chuẩn hóa [0..1].
-          </p>
+          {!loadingCameras && !cameraError && cameras.length > 0 ? (
+            <>
+              <span
+                className="zone-editor__topbar-divider"
+                aria-hidden="true"
+              />
+              <div className="zone-editor__camera-inline">
+                <label htmlFor="zone-camera-select" className="sr-only">
+                  Camera đang chọn
+                </label>
+                <select
+                  id="zone-camera-select"
+                  className="field-select zone-editor__camera-select"
+                  value={selectedCameraId ?? ""}
+                  disabled={isMutating}
+                  onChange={(event) => {
+                    handleRequestSelectCamera(event.target.value || null);
+                  }}
+                >
+                  {cameras.map((cam) => (
+                    <option key={cam.camera_id} value={cam.camera_id}>
+                      {cam.name}
+                    </option>
+                  ))}
+                </select>
+                {selectedCamera ? (
+                  selectedCamera.enabled ? (
+                    <ConnectivityBadge
+                      connectivity={selectedCamera.connectivity}
+                    />
+                  ) : (
+                    <StatusBadge
+                      tone="unknown"
+                      icon={<Pause size={14} aria-hidden="true" />}
+                      label="Tạm tắt"
+                    />
+                  )
+                ) : null}
+              </div>
+            </>
+          ) : null}
         </div>
+
+        {!loadingCameras && !cameraError && cameras.length > 0 ? (
+          <button
+            type="button"
+            className={`btn btn--sm${mode === "edit" ? " btn--primary" : ""}`}
+            disabled={isMutating}
+            onClick={handleRequestNewZone}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>Vùng mới</span>
+          </button>
+        ) : null}
       </header>
 
       {loadingCameras ? (
@@ -737,52 +832,7 @@ export function ZoneEditorPage({
         />
       ) : (
         <>
-          <div className="card card--compact zone-editor__toolbar">
-            <div className="zone-editor__camera-picker">
-              <div className="field-group">
-                <label htmlFor="zone-camera-select" className="field-label">
-                  Camera đang chọn
-                </label>
-                <select
-                  id="zone-camera-select"
-                  className="field-select"
-                  value={selectedCameraId ?? ""}
-                  disabled={isMutating}
-                  onChange={(event) => {
-                    handleRequestSelectCamera(event.target.value || null);
-                  }}
-                >
-                  {cameras.map((cam) => (
-                    <option key={cam.camera_id} value={cam.camera_id}>
-                      {cam.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {selectedCamera ? (
-                selectedCamera.enabled ? (
-                  <ConnectivityBadge connectivity={selectedCamera.connectivity} />
-                ) : (
-                  <StatusBadge
-                    tone="unknown"
-                    icon={<Pause size={14} aria-hidden="true" />}
-                    label="Tạm tắt"
-                  />
-                )
-              ) : null}
-            </div>
-
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={isMutating}
-              onClick={handleRequestNewZone}
-            >
-              Vùng mới
-            </button>
-          </div>
-
-          {notice ? (
+          {notice && !hasToastProvider ? (
             <div className="alert-banner alert-banner--success" role="status">
               <CheckCircle2 size={16} aria-hidden="true" />
               <span>{notice}</span>
@@ -810,12 +860,18 @@ export function ZoneEditorPage({
                 activeZoneType={zoneType}
                 draftPolygon={polygon}
                 draftClosed={draftClosed}
+                canUndo={polygonHistory.canUndo}
+                canRedo={polygonHistory.canRedo}
                 onSelectZone={handleRequestSelectZone}
                 onAddDraftPoint={handleAddDraftPoint}
-                onUndoDraftPoint={handleUndoDraftPoint}
+                onUndo={handleUndoPolygon}
+                onRedo={handleRedoPolygon}
                 onClearDraft={handleClearDraft}
                 onCloseDraft={handleCloseDraft}
                 onMoveVertex={handleMoveVertex}
+                onPreviewVertex={handlePreviewVertex}
+                onPreviewPolygon={handlePreviewPolygon}
+                onCommitPolygon={commitPolygonSnapshot}
                 onTranslatePolygon={handleTranslatePolygon}
                 onReloadSnapshot={() => {
                   setSnapshotReloadToken((prev) => prev + 1);
@@ -851,11 +907,41 @@ export function ZoneEditorPage({
                 onDelete={handleDelete}
               />
 
-              <section className="card zone-list" aria-label="Danh sách vùng hiện có">
+              <section
+                className="card card--compact zone-list"
+                aria-label="Danh sách vùng hiện có"
+              >
                 <div className="zone-list__header">
-                  <h2 className="zone-list__title">
+                  <h2 className="zone-list__title tabular-nums">
                     Các vùng đã lưu ({zones.length})
                   </h2>
+                  {hasMultipleZoneTypes ? (
+                    <div
+                      className="zone-list__filters"
+                      role="group"
+                      aria-label="Lọc loại vùng"
+                    >
+                      {(
+                        [
+                          { value: "ALL", label: "Tất cả" },
+                          { value: "PARKING_SLOT", label: "Ô đỗ" },
+                          { value: "NO_PARKING", label: "Cấm đỗ" },
+                        ] as const
+                      ).map((chip) => (
+                        <button
+                          key={chip.value}
+                          type="button"
+                          className="zone-list__filter-chip"
+                          aria-pressed={effectiveZoneFilter === chip.value}
+                          onClick={() => {
+                            setZoneListFilter(chip.value);
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
 
                 {loadingZones ? (
@@ -866,7 +952,7 @@ export function ZoneEditorPage({
                   </p>
                 ) : (
                   <ul className="zone-list__items">
-                    {zones.map((zone) => {
+                    {filteredZones.map((zone) => {
                       const isSelected = zone.zone_id === selectedZoneId;
                       return (
                         <li key={zone.zone_id}>
@@ -883,25 +969,29 @@ export function ZoneEditorPage({
                               <span className="zone-list__label">
                                 {zone.label}
                               </span>
-                              <span className="zone-list__meta">
-                                {zone.polygon.length} đỉnh
+                              <span className="zone-list__meta tabular-nums">
+                                · {zone.polygon.length} đỉnh
                                 {zone.zone_type === "NO_PARKING" &&
                                 zone.violation_threshold_sec !== null
-                                  ? ` · T = ${zone.violation_threshold_sec}s`
+                                  ? ` · T=${zone.violation_threshold_sec}s`
                                   : ""}
                               </span>
                             </div>
                             {zone.zone_type === "NO_PARKING" ? (
                               <StatusBadge
                                 tone="violation"
-                                icon={<AlertTriangle size={14} aria-hidden="true" />}
-                                label="NO_PARKING"
+                                icon={<AlertTriangle size={12} aria-hidden="true" />}
+                                label="Vùng cấm đỗ"
+                                title="NO_PARKING"
+                                dataStatus="NO_PARKING"
                               />
                             ) : (
                               <StatusBadge
                                 tone="empty"
-                                icon={<Check size={14} aria-hidden="true" />}
-                                label="PARKING_SLOT"
+                                icon={<Check size={12} aria-hidden="true" />}
+                                label="Ô đỗ xe"
+                                title="PARKING_SLOT"
+                                dataStatus="PARKING_SLOT"
                               />
                             )}
                           </button>

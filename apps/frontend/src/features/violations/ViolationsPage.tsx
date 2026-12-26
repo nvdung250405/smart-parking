@@ -1,6 +1,11 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { listCameras, listViolations } from "../../api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  isApiError,
+  listCameras,
+  listViolations,
+  updateViolationStatus,
+} from "../../api/client";
 import type {
   CameraResponse,
   ViolationResponse,
@@ -8,7 +13,9 @@ import type {
 } from "../../api/types";
 import { StatePanel } from "../../components/StatePanel";
 import { ViolationStatusBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
 import { useCursorPagination } from "../../hooks/useCursorPagination";
+import { isAbortError } from "../../lib/errors";
 import {
   formatDuration,
   formatLocalTime,
@@ -77,16 +84,55 @@ function buildViolationQuery(
   return query;
 }
 
-export function ViolationsPage() {
+export interface ViolationsPageProps {
+  onOpenViolationsCountChange?: ((count: number) => void) | undefined;
+  onOpenViolationCleared?: (() => void) | undefined;
+}
+
+const STATUS_CHIPS: ReadonlyArray<{
+  value: "" | ViolationStatus;
+  label: string;
+}> = [
+  { value: "", label: "Tất cả" },
+  { value: "OPEN", label: "Đang mở" },
+  { value: "ACKNOWLEDGED", label: "Đã xác nhận" },
+  { value: "RESOLVED", label: "Đã đóng" },
+];
+
+export function ViolationsPage({
+  onOpenViolationsCountChange,
+  onOpenViolationCleared,
+}: ViolationsPageProps = {}) {
+  const { showToast } = useToast();
   const [cameras, setCameras] = useState<CameraResponse[]>([]);
   const [filter, setFilter] = useState<ViolationsFilter>(INITIAL_FILTER);
   const [selectedViolation, setSelectedViolation] =
     useState<ViolationResponse | null>(null);
+  const [acknowledgingIds, setAcknowledgingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const ackAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+
+  useEffect(() => {
+    const controllers = ackAbortMapRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   const dateRangeInvalid =
     Boolean(filter.fromLocal) &&
     Boolean(filter.toLocal) &&
     filter.fromLocal > filter.toLocal;
+
+  const hasActiveFilter =
+    Boolean(filter.cameraId) ||
+    Boolean(filter.status) ||
+    Boolean(filter.fromLocal) ||
+    Boolean(filter.toLocal);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -135,18 +181,106 @@ export function ViolationsPage() {
       "Không thể tải thêm vi phạm. Vui lòng thử lại.",
   });
 
+  const itemsRef = useRef<ViolationResponse[]>(items);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      !errorMessage &&
+      !hasActiveFilter &&
+      !hasMore &&
+      onOpenViolationsCountChange
+    ) {
+      const openCount = items.filter((item) => item.status === "OPEN").length;
+      onOpenViolationsCountChange(openCount);
+    }
+  }, [
+    loading,
+    errorMessage,
+    hasActiveFilter,
+    hasMore,
+    items,
+    onOpenViolationsCountChange,
+  ]);
+
   const handleViolationUpdated = useCallback(
     (updated: ViolationResponse) => {
+      const existing = itemsRef.current.find(
+        (item) => item.violation_id === updated.violation_id,
+      );
+      const wasOpen = existing?.status === "OPEN";
       setItems((prev) =>
         prev.map((item) =>
           item.violation_id === updated.violation_id ? updated : item,
         ),
       );
+      if (wasOpen && updated.status !== "OPEN") {
+        onOpenViolationCleared?.();
+      }
       setSelectedViolation((prev) =>
         prev && prev.violation_id === updated.violation_id ? updated : prev,
       );
     },
-    [setItems],
+    [setItems, onOpenViolationCleared],
+  );
+
+  const handleQuickAcknowledge = useCallback(
+    async (violation: ViolationResponse): Promise<void> => {
+      if (acknowledgingIds.has(violation.violation_id)) {
+        return;
+      }
+      ackAbortMapRef.current.get(violation.violation_id)?.abort();
+      const controller = new AbortController();
+      ackAbortMapRef.current.set(violation.violation_id, controller);
+
+      setAcknowledgingIds((prev) => {
+        const next = new Set(prev);
+        next.add(violation.violation_id);
+        return next;
+      });
+
+      try {
+        const updated = await updateViolationStatus(
+          violation.violation_id,
+          { status: "ACKNOWLEDGED" },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        handleViolationUpdated(updated);
+        showToast({
+          tone: "success",
+          message: "Đã xác nhận vi phạm.",
+        });
+      } catch (error: unknown) {
+        if (controller.signal.aborted || isAbortError(error)) {
+          return;
+        }
+        showToast({
+          tone: "error",
+          message: isApiError(error)
+            ? error.message
+            : "Không thể xác nhận vi phạm. Vui lòng thử lại.",
+        });
+      } finally {
+        if (ackAbortMapRef.current.get(violation.violation_id) === controller) {
+          ackAbortMapRef.current.delete(violation.violation_id);
+        }
+        if (!controller.signal.aborted) {
+          setAcknowledgingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(violation.violation_id);
+            return next;
+          });
+        }
+      }
+    },
+    [acknowledgingIds, handleViolationUpdated, showToast],
   );
 
   const handleResetFilters = (): void => {
@@ -175,6 +309,32 @@ export function ViolationsPage() {
       </header>
 
       <section className="card card--compact" aria-label="Bộ lọc vi phạm">
+        <div
+          className="violations-chips"
+          role="group"
+          aria-label="Lọc nhanh theo trạng thái"
+        >
+          {STATUS_CHIPS.map((chip) => {
+            const active = filter.status === chip.value;
+            return (
+              <button
+                key={chip.value || "ALL"}
+                type="button"
+                className="violations-chip"
+                aria-pressed={active}
+                onClick={() => {
+                  setFilter((prev) => ({
+                    ...prev,
+                    status: chip.value,
+                  }));
+                }}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="violations-filters">
           <div className="field-group">
             <label className="field-label" htmlFor="filter-camera">
@@ -216,9 +376,9 @@ export function ViolationsPage() {
               }}
             >
               <option value="">Tất cả</option>
-              <option value="OPEN">Mở (OPEN)</option>
-              <option value="ACKNOWLEDGED">Đã xác nhận (ACKNOWLEDGED)</option>
-              <option value="RESOLVED">Đã đóng (RESOLVED)</option>
+              <option value="OPEN">Đang mở</option>
+              <option value="ACKNOWLEDGED">Đã xác nhận</option>
+              <option value="RESOLVED">Đã đóng</option>
             </select>
           </div>
 
@@ -357,6 +517,17 @@ export function ViolationsPage() {
           variant="empty"
           title="Không có vi phạm phù hợp"
           description="Không tìm thấy bản ghi vi phạm nào khớp với bộ lọc hiện tại."
+          action={
+            hasActiveFilter ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={handleResetFilters}
+              >
+                Xóa bộ lọc
+              </button>
+            ) : undefined
+          }
         />
       ) : null}
 
@@ -378,13 +549,14 @@ export function ViolationsPage() {
                   <th scope="col">Lý do kết thúc</th>
                   <th scope="col">Thời lượng</th>
                   <th scope="col">Trạng thái</th>
-                  <th scope="col">Chi tiết</th>
+                  <th scope="col">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((item) => {
                   const isSelected =
                     selectedViolation?.violation_id === item.violation_id;
+                  const isAckBusy = acknowledgingIds.has(item.violation_id);
                   return (
                     <tr
                       key={item.violation_id}
@@ -398,28 +570,47 @@ export function ViolationsPage() {
                     >
                       <td>{item.camera_name_snapshot}</td>
                       <td>{item.zone_label_snapshot}</td>
-                      <td>{formatLocalTime(item.started_at)}</td>
-                      <td>
+                      <td className="tabular-nums">
+                        {formatLocalTime(item.started_at)}
+                      </td>
+                      <td className="tabular-nums">
                         {item.ended_at
                           ? formatLocalTime(item.ended_at)
                           : "Đang diễn ra"}
                       </td>
                       <td>{formatTerminationReason(item.termination_reason)}</td>
-                      <td>{formatDuration(item.duration_sec)}</td>
+                      <td className="tabular-nums">
+                        {formatDuration(item.duration_sec)}
+                      </td>
                       <td>
                         <ViolationStatusBadge status={item.status} />
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setSelectedViolation(item);
-                          }}
-                        >
-                          Xem chi tiết
-                        </button>
+                        <div className="violations-row__actions">
+                          {item.status === "OPEN" ? (
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--primary"
+                              disabled={isAckBusy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleQuickAcknowledge(item);
+                              }}
+                            >
+                              {isAckBusy ? "Đang xác nhận…" : "Xác nhận"}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="btn btn--sm"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelectedViolation(item);
+                            }}
+                          >
+                            Xem chi tiết
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -438,7 +629,7 @@ export function ViolationsPage() {
           ) : null}
 
           <div className="violations-pagination">
-            <span className="violations-pagination__count">
+            <span className="violations-pagination__count tabular-nums">
               Đang hiển thị {items.length} vi phạm
             </span>
             {hasMore && nextCursor ? (
