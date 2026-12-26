@@ -2,7 +2,7 @@
 id: DOC-TEST-PLAN
 status: draft
 owner: nvdung
-updated: 2026-12-25
+updated: 2026-12-26
 inputs:
   - spec.md
   - architecture.md
@@ -124,20 +124,20 @@ Tầng 1: Clean-Room System Smoke       (ST-01 .. ST-05)
 
 ## 7. Acceptance Report Template (`NFR-01`–`NFR-08`)
 
-> Kết quả đo thực tế trên bản dựng sau bản vá `INTER_AREA` + `yolo11s@960` ([ADR-0006](adr/0006-yolo11s-960-inter-area.md)). Tuyệt đối **không** làm tròn thành `PASS` đối với các mục chưa đạt đủ điều kiện hoặc còn chờ kiểm tra thủ công bởi con người ở Mục 5.
+> Kết quả đo thực tế trên bản dựng `INTER_AREA` + `yolo11s@960` đã fine-tune VisDrone + COCO replay ([ADR-0006](adr/0006-yolo11s-960-inter-area.md), [ADR-0007](adr/0007-yolo11s-960-finetune-topdown.md)). Tuyệt đối **không** làm tròn thành `PASS` đối với các mục chưa đạt đủ điều kiện hoặc còn chờ kiểm tra thủ công bởi con người ở Mục 5.
 
 **Biên bản cấu hình máy thử cố định:**
 - **CPU:** `12th Gen Intel(R) Core(TM) i5-12450H` (`8` nhân / `12` luồng)
 - **RAM:** `15.63 GB`
 - **Hệ điều hành:** `Microsoft Windows 11 IoT Enterprise LTSC` (`10.0.26100 Build 26100`)
 - **Execution Provider thực đo:** `CPUExecutionProvider` (CPU-only; GPU `NVIDIA GeForce RTX 3050 Ti Laptop GPU` có trên máy nhưng chưa đo CUDA)
-- **Mô hình & Tiền xử lý:** `models/yolo.onnx` = `yolo11s@960` (`36.49 MB`, FP32 static `[1,3,960,960] -> [1,84,18900]`, `cv2.INTER_AREA` khi thu nhỏ, `conf_threshold = 0.25`)
+- **Mô hình & Tiền xử lý:** `models/yolo.onnx` = `yolo11s@960` fine-tune theo [ADR-0007](adr/0007-yolo11s-960-finetune-topdown.md) (`sha256: dec1916bf237`, `36.49 MB`, FP32 static `[1,3,960,960] -> [1,84,18900]`, `cv2.INTER_AREA` khi thu nhỏ, `strip_height_ratio = 0.35`, `conf_threshold = 0.25`, `bottom_band_ratio = 0.25`)
 
 | ID | Chỉ số mục tiêu (`spec.md` Mục 7) | Kết quả đo thực tế | Trạng thái | Ghi chú / Bằng chứng |
 | --- | --- | --- | :---: | --- |
-| `NFR-01` | `day_shadow`: `F1 ≥ 88%` (MT `≥ 92%`), `Precision(EMPTY) ≥ 90%` (MT `≥ 94%`); `night_wet`: `F1 ≥ 78%` (MT `≥ 85%`) | `eval_nfr.py` mặc định (`strip=0.10, conf=0.25`): `day_rainy F1=0.8368 / P(EMP)=0.6986`, `day_shadow F1=0.8170 / P(EMP)=0.6420`, `night_wet F1=0.6786 / P(EMP)=0.6004`. Đối chứng `strip=0.50, conf=0.25`: `day_rainy F1=0.9475`, `day_shadow F1=0.9103`, `night_wet_lit F1=0.8921`. Invariance `1080p vs 720p = 50/50 (100%)`, cả 3 mức `48/50 (96%)`. | `PARTIAL (dataset_limit)` | `st11-eval-yolo11s960-area.md`, `st11-diag.md`, `bench-abc.md` (nguyên nhân lệch: hộp vuông `camera*.csv` ôm nóc xe khác `strip=0.10` mặt đất + 8 ảnh tối đen `<20` ngoài phạm vi). |
-| `NFR-02` | Vi phạm vùng cấm: `Precision ≥ 75%`, `Recall ≥ 80%` (MT `≥ 85%`), sai số thời lượng `≤ ±10s` (MT `≤ ±5s`) | `suceava_seq01 #2/#4` (human-validated): `yolo11n@640` đạt `F1=1.0000, MAE=2.0s, Max=3.0s` (PASS Target); `yolo11s@960` đạt `F1=1.0000` (`TP=2, FP=0, FN=0`), `MAE=72.0s` do GT bỏ sót xe van trắng đỗ đầu xa `#4` (đã xác minh ảnh `t=220s`). `baia_mare_seq01` (nhãn máy): `yolo11s@960` `P=0.8182, R=0.8182, F1=0.8182` (`zone_0` khớp `6/6` trong `0–2s`). `targu_mures_seq02` (`0..600s`): `0` FP. | `PARTIAL_PASS` | `st12-suceava-eval.md`, `bench-abc.md`, `suceava_seq01_t220_zone4_check.jpg`. Ghi chú: `ST-04` live browser UI còn chờ người dùng bấm thử. |
-| `NFR-03` | Độ trễ cập nhật `Live Monitor` / `FR-05` sau debounce: P95 `≤ 5s` | `sse_p95_sec = 1.182 s ≤ 5.0 s` (`3,478` sự kiện SSE trong `ST-10` 30 phút trên 2 luồng `1080p` thật). | `PASS (backend/SSE)` | `st10-soak-30m-yolo11s960/soak_report.json`. Ghi chú: `ST-03` live browser UI còn chờ người dùng kiểm tra trực quan. |
+| `NFR-01` | `day_shadow`: `F1 ≥ 88%` (MT `≥ 92%`), `Precision(EMPTY) ≥ 90%` (MT `≥ 94%`); `night_wet`: `F1 ≥ 78%` (MT `≥ 85%`) | `ST-11` (`strip=0.35, conf=0.25, bbr=0.25`, `76` ảnh CNR-EXT): `day_shadow F1=97.25%, P(EMPTY)=93.80%`; `day_rainy F1=98.70%, P(EMPTY)=96.89%`; `night_wet F1=85.90%` (`22` ảnh); `night_wet_lit F1=91.49%` (`14` ảnh). Cổng B top-down (`targu_mures_seq02.mp4`): **`11/11` ô `OCCUPIED` ổn định cả 5 mốc `t=5..300s`** (`mean_conf = 0.814–0.822`). | `PASS (min; đạt/sát mục tiêu)` | `data/reports/champion-vs-challenger/comparison_report.md` (`6/6` gate `PASS`, `verdict=PROMOTE`); `ADR-0007`. |
+| `NFR-02` | Vi phạm vùng cấm: `Precision ≥ 75%`, `Recall ≥ 80%` (MT `≥ 85%`), sai số thời lượng `≤ ±10s` (MT `≤ ±5s`) | `suceava_seq01 #2/#4` (`strip=0.10` & `0.35`): `P=1.0000, R=1.0000, F1=1.0000` (`MAE=72.0s` do GT gốc cắt sớm tại `165s` dù xe thật vẫn đỗ ở `#4`). `baia_mare_seq01` (nhãn máy): `P=0.8889, R=0.7273, F1=0.8000`, `MAE=0.88s` (`@strip=0.10`) / `12.87s` (`@strip=0.35`, `zone_0` khớp `6/6` trong `≤ 1s`, `3` FN tại `zone_18`). `targu_mures_seq02` (`0..300s`): `0` FP. Đã xác nhận chạy thật trên Desktop App: `Cổng A NP-03` mở vi phạm đúng `T=60s`, `Cổng B NP-01` sạch sau khi co gọn đa giác về lòng đường. | `PARTIAL_PASS` | `data/reports/nfr02-promoted/nfr02_promoted_summary.md`, `comparison_report.md`, `no-parking-diag/summary.md`. Giữ `PARTIAL_PASS` do `baia_mare_seq01` nhãn máy có `Recall = 72.73%` tại `zone_18` và `suceava_seq01 zone_4` GT gốc cắt sớm tại `165s`. |
+| `NFR-03` | Độ trễ cập nhật `Live Monitor` / `FR-05` sau debounce: P95 `≤ 5s` | `sse_p95_sec = 1.182 s ≤ 5.0 s` (`3,478` sự kiện SSE trong `ST-10` 30 phút trên 2 luồng `1080p` thật). | `PASS (backend/SSE)` | `st10-soak-30m-yolo11s960/soak_report.json`. Đã xác minh trực quan `ST-03` live browser UI trên Desktop App (`15/15` ô Cổng A + Cổng B ổn định). |
 | `NFR-04` | CPU-only `1–2 FPS/cam`, GPU `≥ 5 FPS/cam`; API cục bộ P95 `≤ 300 ms` (2 cam) | CPU-only (2 luồng `1080p` + MJPEG `8,649` frames): `avg_fps_per_camera = 2.409 FPS` (`min 2.039`, `max 2.503`), `api_p95_ms = 15.675 ms ≤ 300 ms`. GPU `CUDA ≥ 5 FPS`: `PENDING (chưa đo GPU)`. | `PASS (CPU-only)` | `st10-soak-30m-yolo11s960/soak_report.json` & `soak_samples.csv` trên `i5-12450H` (`CPUExecutionProvider`). |
 | `NFR-05` | Chạy liên tục `≥ 30` phút: RAM tăng ròng `< 10%` (cả worker & backend), `0` crash, tự khôi phục RTSP `≤ 15s` | `ST-10` (`1800s`, 2 video `1080p` thật): `0` crash, 1 PID (`10000`) qua ~6 vòng `EOF_LOOP_RESET`; `worker_rss_mb`: `697.73 → 688.797 MB` (`-1.28%`, `max 714.551 MB`; tốc độ tăng chậm dần Q1→Q4 về `+0.20 MB` ở đoạn `1382→1800s`); `backend_rss_mb`: `58.547 → 60.398 MB` (`+3.162%`); `max_wal_size_mb = 0.008 MB`. `ST-06` failover `0.828s ≤ 10s`; `ST-07` reverify phục hồi RTSP `8.641s / 4.078s ≤ 15s`. | `PASS` | `st10-soak-30m-yolo11s960/soak_report.json`, `stage-a-report.md` (`ST-06`), `reverify-results.json` (`ST-07`). |
 | `NFR-06` | Bind mặc định `127.0.0.1`; 100% thao tác ghi bảo vệ bằng phiên cục bộ; allowlist `Host` & mask `source_uri` | `ST-08` (reverify) & `ST-09`: `Host` lạ `403`, thiếu cookie/sai `Origin` `401`/`403`, replay `/__launch` `401`, sai `X-Worker-Token` `401`, LAN `FR-05` `X-API-Key` `200`/`401`/`403`, đủ 4 security headers, `0` lộ mật khẩu RTSP trên API/log. | `PASS` | `stage-a-report.md` (`ST-09`), `reverify-results.json` (`ST-07`, `ST-08`). |
