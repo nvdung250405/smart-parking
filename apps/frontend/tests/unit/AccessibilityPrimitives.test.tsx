@@ -188,6 +188,50 @@ describe("ConfirmDialog focus trap", () => {
     expect(onCancelSpy).toHaveBeenCalledTimes(1);
     expect(triggerButton).toHaveFocus();
   });
+
+  it("renders semantic icon tone and highlighted subject block while focusing cancel button", () => {
+    const { rerender } = render(
+      <ConfirmDialog
+        open
+        title="Xóa camera?"
+        message="Thao tác này không thể hoàn tác."
+        subject="Cổng B"
+        confirmLabel="Xác nhận xóa"
+        danger
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.querySelector(".confirm-dialog__icon--danger")).not.toBeNull();
+    const subjectEl = dialog.querySelector(".confirm-dialog__subject");
+    expect(subjectEl).not.toBeNull();
+    expect(subjectEl).toHaveTextContent("Cổng B");
+    expect(within(dialog).getByRole("button", { name: "Hủy" })).toHaveFocus();
+
+    rerender(
+      <ConfirmDialog
+        open
+        title="Đánh dấu đã xử lý?"
+        message="Trạng thái đã xử lý không thể hoàn tác."
+        subject="Cổng B · NP-01"
+        tone="warning"
+        danger={false}
+        confirmLabel="Đánh dấu đã xử lý"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const warnDialog = screen.getByRole("alertdialog");
+    expect(
+      warnDialog.querySelector(".confirm-dialog__icon--warning"),
+    ).not.toBeNull();
+    expect(
+      warnDialog.querySelector(".confirm-dialog__subject--warning"),
+    ).toHaveTextContent("Cổng B · NP-01");
+  });
 });
 
 describe("AppShell skip link, theme, and sidebar collapse", () => {
@@ -774,5 +818,82 @@ describe("AppShell open violations badge & SSE isolation", () => {
       await screen.findByRole("heading", { name: "Camera & Hệ thống" }),
     ).toBeInTheDocument();
     expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it("guards window beforeunload when open violations exist even without dirty forms, while allowing internal navigation", async () => {
+    FakeEventSource.instances = [];
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    window.history.pushState(null, "", "/zones");
+
+    let openViolations: ViolationListResponse["items"] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/violations")) {
+          return Promise.resolve(
+            makeJsonResponse({
+              items: openViolations,
+              pagination: { limit: 50, next_cursor: null, has_more: false },
+            }),
+          );
+        }
+        if (url.includes("/system/health")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_HEALTH));
+        }
+        if (url.includes("/system/settings")) {
+          return Promise.resolve(makeJsonResponse(SAMPLE_SETTINGS));
+        }
+        if (url.includes("/cameras")) {
+          return Promise.resolve(makeJsonResponse(EMPTY_CAMERAS));
+        }
+        return Promise.resolve(makeJsonResponse(EMPTY_ZONES));
+      }),
+    );
+
+    const { unmount } = render(<App />);
+    await screen.findByRole("heading", { name: "Thiết kế vùng" });
+
+    // 0 open violations and clean form -> beforeunload NOT prevented
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+    unmount();
+
+    // >= 1 open violation and clean form -> beforeunload IS prevented, internal navigation still free
+    openViolations = [
+      {
+        violation_id: "vio-unload-1",
+        camera_id: "cam-1",
+        zone_id: "z-1",
+        camera_name_snapshot: "Cổng B",
+        zone_label_snapshot: "NP-01",
+        started_at: "2026-12-25T09:00:00Z",
+        detected_at: "2026-12-25T09:00:15Z",
+        ended_at: null,
+        termination_reason: null,
+        duration_sec: 15,
+        status: "OPEN",
+        acknowledged_at: null,
+        resolved_at: null,
+        snapshot: null,
+      },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByTestId("nav-open-violations-badge")).toHaveTextContent(
+      "1",
+    );
+
+    const guardedUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(guardedUnload);
+    expect(guardedUnload.defaultPrevented).toBe(true);
+
+    // Internal navigation is NOT blocked when only openViolationsCount > 0
+    await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Camera & Hệ thống" }),
+    ).toBeInTheDocument();
   });
 });
