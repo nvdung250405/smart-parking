@@ -9,6 +9,7 @@ from ...core.errors import AppError
 
 _EPS = 1e-12
 _AREA_EPS = 1e-9
+MAX_POLYGON_VERTICES = 64
 
 
 def _invalid_polygon(reason: str) -> AppError:
@@ -83,6 +84,8 @@ def validate_normalized_polygon(polygon: Any) -> list[list[float]]:
     """Validate polygon vertices, range, area, and simplicity without external CV deps."""
     if not isinstance(polygon, list) or len(polygon) < 3:
         raise _invalid_polygon("Polygon must be a list of at least 3 vertices.")
+    if len(polygon) > MAX_POLYGON_VERTICES:
+        raise _invalid_polygon(f"Polygon must not exceed {MAX_POLYGON_VERTICES} vertices.")
 
     points: list[tuple[float, float]] = []
     for idx, vertex in enumerate(polygon):

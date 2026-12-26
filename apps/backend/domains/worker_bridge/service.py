@@ -110,6 +110,15 @@ class WorkerBridgeService:
                     done_event.set()
 
     def _process_new_batch(self, batch: WorkerEventBatchRequest) -> dict[str, Any]:
+        decoded_snapshots: dict[str, bytes | AppError] = {}
+        for event in batch.events:
+            if isinstance(event, ViolationOpenedEvent):
+                try:
+                    decoded_snapshots[event.event_id] = validate_and_decode_jpeg(
+                        event.snapshot.image_base64
+                    )
+                except AppError as exc:
+                    decoded_snapshots[event.event_id] = exc
 
         saved_files: list[str] = []
         pending_sse: list[tuple[str, dict[str, Any]]] = []
@@ -189,21 +198,27 @@ class WorkerBridgeService:
 
                     for event in batch.events:
                         if isinstance(event, SlotStatesSyncEvent):
+                            valid_slot_rows = conn.execute(
+                                """
+                                SELECT zone_id FROM zones
+                                WHERE camera_id = ?
+                                  AND zone_type = 'PARKING_SLOT'
+                                  AND deleted_at IS NULL
+                                """,
+                                (batch.camera_id,),
+                            ).fetchall()
+                            valid_slot_ids = {str(r["zone_id"]) for r in valid_slot_rows}
+                            upsert_params: list[tuple[Any, ...]] = []
                             slots_payload = []
                             for slot in event.slots:
-                                zone_exists = conn.execute(
-                                    """
-                                    SELECT 1 FROM zones
-                                    WHERE zone_id = ?
-                                      AND camera_id = ?
-                                      AND zone_type = 'PARKING_SLOT'
-                                      AND deleted_at IS NULL
-                                    """,
-                                    (slot.zone_id, batch.camera_id),
-                                ).fetchone()
-                                if zone_exists is None:
+                                if slot.zone_id not in valid_slot_ids:
                                     continue
-                                conn.execute(
+                                upsert_params.append(
+                                    (slot.zone_id, slot.status, slot.confidence, slot.updated_at)
+                                )
+                                slots_payload.append(slot.model_dump())
+                            if upsert_params:
+                                conn.executemany(
                                     """
                                     INSERT INTO slot_states (
                                         zone_id, status, confidence, updated_at
@@ -214,9 +229,8 @@ class WorkerBridgeService:
                                         confidence = excluded.confidence,
                                         updated_at = excluded.updated_at
                                     """,
-                                    (slot.zone_id, slot.status, slot.confidence, slot.updated_at),
+                                    upsert_params,
                                 )
-                                slots_payload.append(slot.model_dump())
                             if slots_payload:
                                 pending_sse.append(
                                     (
@@ -262,7 +276,14 @@ class WorkerBridgeService:
                                 continue
 
                             zone_label = str(zone_row["label"])
-                            jpeg_bytes = validate_and_decode_jpeg(event.snapshot.image_base64)
+                            decoded_entry = decoded_snapshots.get(event.event_id)
+                            if isinstance(decoded_entry, AppError):
+                                raise decoded_entry
+                            jpeg_bytes = (
+                                decoded_entry
+                                if decoded_entry is not None
+                                else validate_and_decode_jpeg(event.snapshot.image_base64)
+                            )
                             file_path, file_size = self._snapshot_storage.save_anonymized_snapshot(
                                 event.snapshot.snapshot_id,
                                 jpeg_bytes,
@@ -686,21 +707,13 @@ class WorkerBridgeService:
         }
 
     def upload_camera_frame(self, camera_id: str, jpeg_bytes: bytes) -> None:
-        with self._db.connection() as conn:
-            cam = conn.execute(
-                """
-                SELECT camera_id, enabled
-                FROM cameras
-                WHERE camera_id = ? AND deleted_at IS NULL
-                """,
-                (camera_id,),
-            ).fetchone()
-        if cam is None:
+        enabled = self._db.is_camera_enabled(camera_id)
+        if enabled is None:
             raise AppError(
                 status_code=404,
                 error_code="NOT_FOUND",
                 message="Camera not found.",
             )
-        if int(cam["enabled"]) == 0:
+        if not enabled:
             return
         self._frame_buffer.put_frame(camera_id, jpeg_bytes)

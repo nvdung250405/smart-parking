@@ -30,6 +30,7 @@ from apps.cv_worker.worker import (
     _cap_pending_events,
     _get_win32_kernel32,
     _get_win32_psapi,
+    _WorkerSecretMaskingFormatter,
     get_process_rss_mb,
     is_process_alive,
     mask_sensitive_text,
@@ -629,3 +630,28 @@ def test_worker_skips_offline_timeout_when_already_offline_and_warns_on_upload_f
 
     warn_msgs = [rec.message for rec in caplog.records if "non-2xx" in rec.message]
     assert len(warn_msgs) == 1
+
+
+def test_worker_secret_masking_formatter_masks_rtsp_and_worker_token() -> None:
+    formatter = _WorkerSecretMaskingFormatter(
+        fmt="%(asctime)sZ %(levelname)s %(name)s %(message)s",
+        worker_token="super-secret-worker-tok-999",
+    )
+    record = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg=(
+            "Failed request to rtsp://operator:myPass123@10.0.0.9:554/stream "
+            "with raw token super-secret-worker-tok-999"
+        ),
+        args=(),
+        exc_info=None,
+    )
+    formatted = formatter.format(record)
+    assert "myPass123" not in formatted
+    assert "super-secret-worker-tok-999" not in formatted
+    assert "rtsp://operator:***@10.0.0.9:554/stream" in formatted
+    assert "***" in formatted
+    assert formatter.converter is time.gmtime

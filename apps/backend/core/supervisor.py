@@ -24,6 +24,15 @@ ExecutionProviderOrNone = Literal["CUDA", "OPENVINO", "CPU", "NONE"]
 WorkerStatus = Literal["READY", "NO_CAMERAS", "DEGRADED"]
 
 
+_FORBIDDEN_WORKER_ENV_KEYS = frozenset(
+    {
+        "APP_LAUNCH_TOKEN",
+        "APP_SHUTDOWN_TOKEN",
+        "APP_EXTERNAL_API_KEY",
+    }
+)
+
+
 @dataclass
 class _CameraRuntimeMetrics:
     fps: float = 0.0
@@ -104,16 +113,14 @@ class WorkerSupervisor:
         return int(row["cnt"]) if row is not None else 0
 
     def _get_offline_timeout_sec(self) -> float:
-        if not self._db.db_path.is_file():
-            return 10.0
-        with self._db.connection() as conn:
-            row = conn.execute(
-                "SELECT camera_offline_timeout_sec FROM system_settings WHERE id = 1"
-            ).fetchone()
-        return float(row["camera_offline_timeout_sec"]) if row is not None else 10.0
+        return self._db.get_offline_timeout_sec()
 
     def _build_worker_env(self, worker_id: str) -> dict[str, str]:
-        env = dict(os.environ)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() not in _FORBIDDEN_WORKER_ENV_KEYS
+        }
         raw_host = self._settings.host.strip()
         # Map wildcard bind host to loopback URL for worker callbacks (not a socket bind).
         if raw_host.lower() in ("0.0.0.0", "::", "[::]", "*", ""):  # nosec B104

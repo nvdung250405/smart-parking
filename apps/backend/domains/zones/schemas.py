@@ -7,13 +7,13 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ZoneType = Literal["PARKING_SLOT", "NO_PARKING"]
-NonEmptyStr = Annotated[str, Field(min_length=1, pattern=r"\S")]
+ZoneLabelStr = Annotated[str, Field(min_length=1, max_length=64, pattern=r"\S")]
 
 
 class ZoneCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    label: NonEmptyStr
+    label: ZoneLabelStr
     zone_type: ZoneType
     polygon: Any
     violation_threshold_sec: Any
@@ -22,7 +22,7 @@ class ZoneCreateRequest(BaseModel):
 class ZoneUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    label: NonEmptyStr | None = None
+    label: ZoneLabelStr | None = None
     polygon: Any = None
     violation_threshold_sec: Any = None
 

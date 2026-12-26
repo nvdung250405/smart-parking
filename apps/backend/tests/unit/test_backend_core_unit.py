@@ -344,3 +344,98 @@ def test_row_to_violation_preserves_anonymized_flag() -> None:
     assert mapped["snapshot"]["anonymized"] is False
     row["anonymized"] = 1
     assert row_to_violation(row)["snapshot"]["anonymized"] is True  # type: ignore[arg-type]
+
+
+def test_database_runtime_caches_and_pragmas_invalidate_on_mutations(tmp_path: Path) -> None:
+    from apps.backend.domains.cameras.repository import CameraRepository
+    from apps.backend.domains.cameras.schemas import CameraCreateRequest, CameraUpdateRequest
+    from apps.backend.domains.settings.repository import SettingsRepository
+    from apps.backend.domains.settings.schemas import SystemSettingsUpdateRequest
+
+    db = DatabaseManager(tmp_path / "cache_test.db")
+    db.initialize()
+
+    with db.connection() as conn:
+        temp_store = conn.execute("PRAGMA temp_store;").fetchone()[0]
+        cache_size = conn.execute("PRAGMA cache_size;").fetchone()[0]
+    assert int(temp_store) == 2  # MEMORY
+    assert int(cache_size) == -8000
+
+    assert db.get_offline_timeout_sec() == 10.0
+    settings_repo = SettingsRepository(db)
+    settings_repo.update_settings(SystemSettingsUpdateRequest(camera_offline_timeout_sec=25))
+    assert db.get_offline_timeout_sec() == 25.0
+
+    cam_repo = CameraRepository(db)
+    assert db.is_camera_enabled("cam-missing") is None
+    created = cam_repo.create_camera(
+        CameraCreateRequest(
+            name="Cache Cam",
+            source_type="VIDEO_FILE",
+            source_uri="demo.mp4",
+            enabled=True,
+        )
+    )
+    cam_id = created["camera_id"]
+    assert db.is_camera_enabled(cam_id) is True
+
+    cam_repo.update_camera(cam_id, CameraUpdateRequest(enabled=False))
+    assert db.is_camera_enabled(cam_id) is False
+
+    cam_repo.delete_camera(cam_id)
+    assert db.is_camera_enabled(cam_id) is None
+
+
+def test_prune_camera_status_logs_removes_expired_and_excess_rows(tmp_path: Path) -> None:
+    from apps.backend.main import _prune_camera_status_logs
+
+    db = DatabaseManager(tmp_path / "prune_logs.db")
+    db.initialize()
+
+    with db.write_transaction() as conn:
+        # 2 expired rows (> 30 days old relative to 2026-12-26T00:00:00Z)
+        conn.execute(
+            """
+            INSERT INTO camera_status_logs (camera_id, event_type, message, occurred_at)
+            VALUES
+                (NULL, 'WORKER_RESTART', 'old-1', '2026-10-01T00:00:00Z'),
+                (NULL, 'WORKER_RESTART', 'old-2', '2026-11-20T00:00:00Z')
+            """
+        )
+        # 5 recent rows
+        for day in range(21, 26):
+            conn.execute(
+                """
+                INSERT INTO camera_status_logs (camera_id, event_type, message, occurred_at)
+                VALUES (NULL, 'WORKER_RESTART', ?, ?)
+                """,
+                (f"recent-{day}", f"2026-12-{day:02d}T12:00:00Z"),
+            )
+
+    deleted = _prune_camera_status_logs(
+        db,
+        max_rows=3,
+        max_age_days=30,
+        now_utc="2026-12-26T00:00:00Z",
+    )
+    assert deleted == 4
+
+    with db.connection() as conn:
+        kept = [
+            str(r["message"])
+            for r in conn.execute(
+                "SELECT message FROM camera_status_logs ORDER BY occurred_at ASC"
+            ).fetchall()
+        ]
+    assert kept == ["recent-23", "recent-24", "recent-25"]
+
+    # Second run with nothing to prune should be a no-op returning 0.
+    assert (
+        _prune_camera_status_logs(
+            db,
+            max_rows=3,
+            max_age_days=30,
+            now_utc="2026-12-26T00:00:00Z",
+        )
+        == 0
+    )

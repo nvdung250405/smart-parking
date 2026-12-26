@@ -250,7 +250,9 @@ class CameraRepository:
             ).fetchone()
             if row is None:
                 raise RuntimeError("Inserted camera could not be loaded.")
-            return _row_to_camera(row)
+            result = _row_to_camera(row)
+        self._db.invalidate_camera_cache()
+        return result
 
     def update_camera(
         self,
@@ -398,7 +400,7 @@ class CameraRepository:
             ).fetchone()
             if row is None:
                 raise RuntimeError("Updated camera could not be loaded.")
-            return (
+            result_tuple = (
                 _row_to_camera(row),
                 CameraMutationEvents(
                     lot_id=lot_id,
@@ -409,6 +411,8 @@ class CameraRepository:
                     clear_frame_buffer=needs_offline_reset,
                 ),
             )
+        self._db.invalidate_camera_cache()
+        return result_tuple
 
     def delete_camera(self, camera_id: str) -> CameraMutationEvents:
         now = utc_now_iso()
@@ -471,10 +475,12 @@ class CameraRepository:
                 if prev_connectivity == "ONLINE"
                 else None
             )
-            return CameraMutationEvents(
+            events = CameraMutationEvents(
                 lot_id=lot_id,
                 camera_id=camera_id,
                 connectivity_change=connectivity_change,
                 closed_violations=closed_violations,
                 reset_slots_event=reset_slots_event,
             )
+        self._db.invalidate_camera_cache()
+        return events

@@ -8,16 +8,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SourceType = Literal["RTSP", "VIDEO_FILE"]
 CameraConnectivity = Literal["ONLINE", "OFFLINE"]
-NonEmptyStr = Annotated[str, Field(min_length=1, pattern=r"\S")]
+LotIdStr = Annotated[str, Field(min_length=1, max_length=64, pattern=r"\S")]
+CameraNameStr = Annotated[str, Field(min_length=1, max_length=128, pattern=r"\S")]
+SourceUriStr = Annotated[str, Field(min_length=1, max_length=1024, pattern=r"\S")]
 
 
 class CameraCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    lot_id: NonEmptyStr = "default-lot"
-    name: NonEmptyStr
+    lot_id: LotIdStr = "default-lot"
+    name: CameraNameStr
     source_type: SourceType
-    source_uri: NonEmptyStr
+    source_uri: SourceUriStr
     loop_enabled: bool = True
     enabled: bool = True
 
@@ -25,9 +27,9 @@ class CameraCreateRequest(BaseModel):
 class CameraUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: NonEmptyStr | None = None
+    name: CameraNameStr | None = None
     source_type: SourceType | None = None
-    source_uri: NonEmptyStr | None = None
+    source_uri: SourceUriStr | None = None
     loop_enabled: bool | None = None
     enabled: bool | None = None
 

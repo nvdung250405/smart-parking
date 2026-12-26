@@ -19,6 +19,8 @@ class DatabaseManager:
         self.schema_path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
         self._write_lock = threading.RLock()
         self._lan_readonly_cache: bool | None = None
+        self._offline_timeout_cache: float | None = None
+        self._camera_enabled_cache: dict[str, bool] | None = None
 
     def connect(self) -> sqlite3.Connection:
         """Open a new SQLite connection enforcing FK constraints, busy_timeout, and sync."""
@@ -29,6 +31,8 @@ class DatabaseManager:
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.execute("PRAGMA busy_timeout = 5000;")
             conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            conn.execute("PRAGMA cache_size = -8000;")
         except Exception:
             conn.close()
             raise
@@ -75,11 +79,17 @@ class DatabaseManager:
                     ("default-lot",),
                 ).fetchone()
                 settings_row = conn.execute(
-                    "SELECT lan_readonly_enabled FROM system_settings WHERE id = 1",
+                    """
+                    SELECT lan_readonly_enabled, camera_offline_timeout_sec
+                    FROM system_settings
+                    WHERE id = 1
+                    """,
                 ).fetchone()
                 if lot_row is None or settings_row is None:
                     raise RuntimeError("Required SQLite seed rows are missing after initialize()")
                 self._lan_readonly_cache = bool(settings_row["lan_readonly_enabled"])
+                self._offline_timeout_cache = float(settings_row["camera_offline_timeout_sec"])
+                self._camera_enabled_cache = None
 
     def check_ready(self) -> tuple[bool, int, int]:
         """Verify database reachability and return (ready, active_cameras, online_cameras)."""
@@ -123,10 +133,61 @@ class DatabaseManager:
             raise RuntimeError("Required system_settings row (id=1) is missing")
         return int(row["config_version"])
 
+    def invalidate_runtime_caches(self) -> None:
+        """Clear in-memory runtime caches derived from system_settings and cameras."""
+        with self._write_lock:
+            self._lan_readonly_cache = None
+            self._offline_timeout_cache = None
+            self._camera_enabled_cache = None
+
+    def invalidate_camera_cache(self) -> None:
+        """Clear in-memory camera enabled map after camera CRUD mutations."""
+        with self._write_lock:
+            self._camera_enabled_cache = None
+
     def set_lan_readonly_cache(self, enabled: bool) -> None:
-        """Update in-memory cache of lan_readonly_enabled after settings mutation."""
+        """Update in-memory cache of lan_readonly_enabled and invalidate settings caches."""
         with self._write_lock:
             self._lan_readonly_cache = bool(enabled)
+            self._offline_timeout_cache = None
+
+    def get_offline_timeout_sec(self) -> float:
+        """Return cached camera_offline_timeout_sec from system_settings."""
+        with self._write_lock:
+            if self._offline_timeout_cache is not None:
+                return self._offline_timeout_cache
+        if not self.db_path.is_file():
+            return 10.0
+        try:
+            with self.connection() as conn:
+                row = conn.execute(
+                    "SELECT camera_offline_timeout_sec FROM system_settings WHERE id = 1"
+                ).fetchone()
+            timeout_sec = float(row["camera_offline_timeout_sec"]) if row is not None else 10.0
+            with self._write_lock:
+                self._offline_timeout_cache = timeout_sec
+            return timeout_sec
+        except (sqlite3.Error, OSError):
+            return 10.0
+
+    def is_camera_enabled(self, camera_id: str) -> bool | None:
+        """Return cached enabled flag for active (non-deleted) camera, or None if missing."""
+        with self._write_lock:
+            if self._camera_enabled_cache is not None:
+                return self._camera_enabled_cache.get(camera_id)
+        if not self.db_path.is_file():
+            return None
+        try:
+            with self.connection() as conn:
+                rows = conn.execute(
+                    "SELECT camera_id, enabled FROM cameras WHERE deleted_at IS NULL"
+                ).fetchall()
+            mapping = {str(r["camera_id"]): bool(r["enabled"]) for r in rows}
+            with self._write_lock:
+                self._camera_enabled_cache = mapping
+            return mapping.get(camera_id)
+        except (sqlite3.Error, OSError):
+            return None
 
     def is_lan_readonly_enabled(self) -> bool:
         """Return whether LAN read-only mode (FR-05) is currently enabled."""
