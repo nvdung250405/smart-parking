@@ -119,6 +119,24 @@ export function EvidenceImage({
     };
   }, [lightboxOpen, onLightboxOpenChange]);
 
+  useEffect(() => {
+    if (!lightboxOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    };
+  }, [lightboxOpen]);
+
   return (
     <div className="evidence-box">
       <div className="evidence-box__header">
