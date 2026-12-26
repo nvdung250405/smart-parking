@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type {
   SlotStatus,
   SlotStatusDetail,
@@ -18,6 +18,7 @@ export interface PolygonOverlayProps {
   showLabels?: boolean;
   statusFilter?: SlotStatus | null | undefined;
   highlightedSlotId?: string | null | undefined;
+  externalSpotlightActive?: boolean | undefined;
   rect: PixelRect;
   containerSize: Size2D;
 }
@@ -27,6 +28,27 @@ interface SlotStyle {
   fill: string;
   symbol: string;
   statusText: string;
+}
+
+interface PreparedSlotGeometry {
+  slot: SlotStatusDetail;
+  effectiveStatus: SlotStatus;
+  style: SlotStyle;
+  points: string;
+  center: { x: number; y: number };
+  primaryText: string;
+  showSublabel: boolean;
+  pillWidth: number;
+  pillHeight: number;
+  datatipText: string;
+}
+
+interface PreparedNoParkingGeometry {
+  zone: ZoneResponse;
+  points: string;
+  center: { x: number; y: number };
+  labelText: string;
+  pillWidth: number;
 }
 
 function getSlotStyle(status: SlotStatus): SlotStyle {
@@ -73,6 +95,7 @@ export const PolygonOverlay = memo(function PolygonOverlay({
   showLabels = true,
   statusFilter = null,
   highlightedSlotId = null,
+  externalSpotlightActive = false,
   rect,
   containerSize,
 }: PolygonOverlayProps) {
@@ -86,39 +109,21 @@ export const PolygonOverlay = memo(function PolygonOverlay({
 
   const viewWidth = containerSize.width > 0 ? containerSize.width : 640;
   const viewHeight = containerSize.height > 0 ? containerSize.height : 360;
-  const effectiveRect: PixelRect =
-    rect.width > 0 && rect.height > 0
-      ? rect
-      : { x: 0, y: 0, width: viewWidth, height: viewHeight };
+  const effectiveRect = useMemo<PixelRect>(
+    () =>
+      rect.width > 0 && rect.height > 0
+        ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+        : { x: 0, y: 0, width: viewWidth, height: viewHeight },
+    [rect.x, rect.y, rect.width, rect.height, viewWidth, viewHeight],
+  );
 
-  const hasFocusMode = highlightedSlotId !== null || statusFilter !== null;
-
-  return (
-    <svg
-      className="media-frame__overlay polygon-overlay"
-      viewBox={`0 0 ${viewWidth} ${viewHeight}`}
-      preserveAspectRatio="none"
-      role="img"
-      aria-label="Lớp phủ đa giác các vùng đỗ xe"
-    >
-      {slots.map((slot) => {
+  const preparedSlots = useMemo<PreparedSlotGeometry[]>(
+    () =>
+      slots.map((slot) => {
         const effectiveStatus: SlotStatus = cameraOffline
           ? "UNKNOWN"
           : slot.status;
         const style = getSlotStyle(effectiveStatus);
-        const isSpotlight =
-          highlightedSlotId !== null && slot.zone_id === highlightedSlotId;
-        const isMatched =
-          highlightedSlotId !== null
-            ? isSpotlight
-            : statusFilter !== null
-              ? effectiveStatus === statusFilter
-              : true;
-        const isDimmed = hasFocusMode && !isMatched;
-        const isEmphasized = hasFocusMode && isMatched;
-        const shouldShowLabel = showLabels ? !isDimmed : isEmphasized;
-        const enableHoverTip = !showLabels && !isEmphasized && !isDimmed;
-
         const points = slot.polygon
           .map((pt) => {
             const p = normalizedToPixel(pt, effectiveRect);
@@ -141,102 +146,25 @@ export const PolygonOverlay = memo(function PolygonOverlay({
             ? ` · ${Math.round(slot.confidence * 100)}%`
             : "";
         const datatipText = `${style.symbol} ${slot.label} · ${style.statusText}${confidenceSuffix}`;
+        return {
+          slot,
+          effectiveStatus,
+          style,
+          points,
+          center,
+          primaryText,
+          showSublabel,
+          pillWidth,
+          pillHeight,
+          datatipText,
+        };
+      }),
+    [slots, cameraOffline, effectiveRect],
+  );
 
-        return (
-          <g
-            key={slot.zone_id}
-            data-testid={`slot-overlay-${slot.zone_id}`}
-            data-status={effectiveStatus}
-            data-spotlight={isSpotlight ? "true" : undefined}
-            data-dimmed={isDimmed ? "true" : undefined}
-            className={isDimmed ? "polygon-overlay__dimmed" : undefined}
-          >
-            {isSpotlight ? (
-              <polygon
-                points={points}
-                fill="none"
-                stroke={style.stroke}
-                strokeWidth={7}
-                strokeLinejoin="round"
-                className="polygon-overlay__spotlight-ring"
-                pointerEvents="none"
-              />
-            ) : null}
-            <polygon
-              points={points}
-              fill="none"
-              stroke="var(--overlay-outline)"
-              strokeWidth={isEmphasized ? 6 : 5}
-              strokeLinejoin="round"
-            />
-            <polygon
-              points={points}
-              fill={style.fill}
-              stroke={style.stroke}
-              strokeWidth={isEmphasized ? 3.5 : 2.5}
-              strokeLinejoin="round"
-              className={
-                enableHoverTip ? "polygon-overlay__interactive" : undefined
-              }
-              onMouseEnter={
-                enableHoverTip
-                  ? () => {
-                      setHoveredTip({
-                        x: center.x,
-                        y: center.y,
-                        text: datatipText,
-                        stroke: style.stroke,
-                      });
-                    }
-                  : undefined
-              }
-              onMouseLeave={
-                enableHoverTip
-                  ? () => {
-                      setHoveredTip(null);
-                    }
-                  : undefined
-              }
-            />
-            {shouldShowLabel ? (
-              <g
-                transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
-              >
-                <rect
-                  x={-pillWidth / 2}
-                  y={-pillHeight / 2}
-                  width={pillWidth}
-                  height={pillHeight}
-                  rx={5}
-                  className="overlay-label-bg"
-                  stroke={style.stroke}
-                  strokeWidth={isSpotlight ? 1.75 : 1}
-                />
-                <text
-                  x={0}
-                  y={showSublabel ? -3 : 4}
-                  textAnchor="middle"
-                  className="overlay-label-text"
-                >
-                  {primaryText}
-                </text>
-                {showSublabel ? (
-                  <text
-                    x={0}
-                    y={10}
-                    textAnchor="middle"
-                    className="overlay-sublabel-text"
-                  >
-                    {style.statusText}
-                  </text>
-                ) : null}
-              </g>
-            ) : null}
-          </g>
-        );
-      })}
-
-      {noParkingZones.map((zone) => {
+  const preparedNoParkingZones = useMemo<PreparedNoParkingGeometry[]>(
+    () =>
+      noParkingZones.map((zone) => {
         const points = zone.polygon
           .map((pt) => {
             const p = normalizedToPixel(pt, effectiveRect);
@@ -249,82 +177,231 @@ export const PolygonOverlay = memo(function PolygonOverlay({
         );
         const labelText = `! ${zone.label}`;
         const pillWidth = estimatePillWidth(labelText);
-        const enableHoverTip = !showLabels && !hasFocusMode;
+        return {
+          zone,
+          points,
+          center,
+          labelText,
+          pillWidth,
+        };
+      }),
+    [noParkingZones, effectiveRect],
+  );
 
-        return (
-          <g
-            key={zone.zone_id}
-            data-testid={`noparking-overlay-${zone.zone_id}`}
-            data-dimmed={hasFocusMode ? "true" : undefined}
-            className={
-              hasFocusMode ? "polygon-overlay__noparking--dimmed" : undefined
-            }
-          >
-            <polygon
-              points={points}
-              fill="none"
-              stroke="var(--overlay-outline)"
-              strokeWidth={5}
-              strokeDasharray="8 5"
-              strokeLinejoin="round"
-            />
-            <polygon
-              points={points}
-              fill="var(--overlay-noparking-fill)"
-              stroke="var(--overlay-noparking-stroke)"
-              strokeWidth={2.5}
-              strokeDasharray="8 5"
-              strokeLinejoin="round"
-              className={
-                enableHoverTip ? "polygon-overlay__interactive" : undefined
-              }
-              onMouseEnter={
-                enableHoverTip
-                  ? () => {
-                      setHoveredTip({
-                        x: center.x,
-                        y: center.y,
-                        text: `! ${zone.label} · Vùng cấm đỗ`,
-                        stroke: "var(--overlay-noparking-stroke)",
-                      });
-                    }
-                  : undefined
-              }
-              onMouseLeave={
-                enableHoverTip
-                  ? () => {
-                      setHoveredTip(null);
-                    }
-                  : undefined
-              }
-            />
-            {showLabels && !hasFocusMode ? (
-              <g
-                transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
-              >
-                <rect
-                  x={-pillWidth / 2}
-                  y={-10}
-                  width={pillWidth}
-                  height={20}
-                  rx={5}
-                  className="overlay-label-bg"
-                  stroke="var(--overlay-noparking-stroke)"
-                  strokeWidth={1}
+  const hasFocusMode =
+    externalSpotlightActive ||
+    highlightedSlotId !== null ||
+    statusFilter !== null;
+
+  return (
+    <svg
+      className="media-frame__overlay polygon-overlay"
+      viewBox={`0 0 ${viewWidth} ${viewHeight}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="Lớp phủ đa giác các vùng đỗ xe"
+    >
+      {preparedSlots.map(
+        ({
+          slot,
+          effectiveStatus,
+          style,
+          points,
+          center,
+          primaryText,
+          showSublabel,
+          pillWidth,
+          pillHeight,
+          datatipText,
+        }) => {
+          const isSpotlight =
+            highlightedSlotId !== null && slot.zone_id === highlightedSlotId;
+          const isMatched = externalSpotlightActive
+            ? false
+            : highlightedSlotId !== null
+              ? isSpotlight
+              : statusFilter !== null
+                ? effectiveStatus === statusFilter
+                : true;
+          const isDimmed = hasFocusMode && !isMatched;
+          const isEmphasized = hasFocusMode && isMatched;
+          const shouldShowLabel = showLabels ? !isDimmed : isEmphasized;
+          const enableHoverTip = !showLabels && !isEmphasized && !isDimmed;
+
+          return (
+            <g
+              key={slot.zone_id}
+              data-testid={`slot-overlay-${slot.zone_id}`}
+              data-status={effectiveStatus}
+              data-spotlight={isSpotlight ? "true" : undefined}
+              data-dimmed={isDimmed ? "true" : undefined}
+              className={isDimmed ? "polygon-overlay__dimmed" : undefined}
+            >
+              {isSpotlight ? (
+                <polygon
+                  points={points}
+                  fill="none"
+                  stroke={style.stroke}
+                  strokeWidth={7}
+                  strokeLinejoin="round"
+                  className="polygon-overlay__spotlight-ring"
+                  pointerEvents="none"
                 />
-                <text
-                  x={0}
-                  y={4}
-                  textAnchor="middle"
-                  className="overlay-label-text"
+              ) : null}
+              <polygon
+                points={points}
+                fill="none"
+                stroke="var(--overlay-outline)"
+                strokeWidth={isEmphasized ? 6 : 5}
+                strokeLinejoin="round"
+              />
+              <polygon
+                points={points}
+                fill={style.fill}
+                stroke={style.stroke}
+                strokeWidth={isEmphasized ? 3.5 : 2.5}
+                strokeLinejoin="round"
+                className={
+                  enableHoverTip ? "polygon-overlay__interactive" : undefined
+                }
+                onMouseEnter={
+                  enableHoverTip
+                    ? () => {
+                        setHoveredTip({
+                          x: center.x,
+                          y: center.y,
+                          text: datatipText,
+                          stroke: style.stroke,
+                        });
+                      }
+                    : undefined
+                }
+                onMouseLeave={
+                  enableHoverTip
+                    ? () => {
+                        setHoveredTip(null);
+                      }
+                    : undefined
+                }
+              />
+              {shouldShowLabel ? (
+                <g
+                  transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
                 >
-                  {labelText}
-                </text>
-              </g>
-            ) : null}
-          </g>
-        );
-      })}
+                  <rect
+                    x={-pillWidth / 2}
+                    y={-pillHeight / 2}
+                    width={pillWidth}
+                    height={pillHeight}
+                    rx={5}
+                    className="overlay-label-bg"
+                    stroke={style.stroke}
+                    strokeWidth={isSpotlight ? 1.75 : 1}
+                  />
+                  <text
+                    x={0}
+                    y={showSublabel ? -3 : 4}
+                    textAnchor="middle"
+                    className="overlay-label-text"
+                  >
+                    {primaryText}
+                  </text>
+                  {showSublabel ? (
+                    <text
+                      x={0}
+                      y={10}
+                      textAnchor="middle"
+                      className="overlay-sublabel-text"
+                    >
+                      {style.statusText}
+                    </text>
+                  ) : null}
+                </g>
+              ) : null}
+            </g>
+          );
+        },
+      )}
+
+      {preparedNoParkingZones.map(
+        ({ zone, points, center, labelText, pillWidth }) => {
+          const enableHoverTip = !showLabels && !hasFocusMode;
+
+          return (
+            <g
+              key={zone.zone_id}
+              data-testid={`noparking-overlay-${zone.zone_id}`}
+              data-dimmed={hasFocusMode ? "true" : undefined}
+              className={
+                hasFocusMode ? "polygon-overlay__noparking--dimmed" : undefined
+              }
+            >
+              <polygon
+                points={points}
+                fill="none"
+                stroke="var(--overlay-outline)"
+                strokeWidth={5}
+                strokeDasharray="8 5"
+                strokeLinejoin="round"
+              />
+              <polygon
+                points={points}
+                fill="var(--overlay-noparking-fill)"
+                stroke="var(--overlay-noparking-stroke)"
+                strokeWidth={2.5}
+                strokeDasharray="8 5"
+                strokeLinejoin="round"
+                className={
+                  enableHoverTip ? "polygon-overlay__interactive" : undefined
+                }
+                onMouseEnter={
+                  enableHoverTip
+                    ? () => {
+                        setHoveredTip({
+                          x: center.x,
+                          y: center.y,
+                          text: `! ${zone.label} · Vùng cấm đỗ`,
+                          stroke: "var(--overlay-noparking-stroke)",
+                        });
+                      }
+                    : undefined
+                }
+                onMouseLeave={
+                  enableHoverTip
+                    ? () => {
+                        setHoveredTip(null);
+                      }
+                    : undefined
+                }
+              />
+              {showLabels && !hasFocusMode ? (
+                <g
+                  transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}
+                >
+                  <rect
+                    x={-pillWidth / 2}
+                    y={-10}
+                    width={pillWidth}
+                    height={20}
+                    rx={5}
+                    className="overlay-label-bg"
+                    stroke="var(--overlay-noparking-stroke)"
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={0}
+                    y={4}
+                    textAnchor="middle"
+                    className="overlay-label-text"
+                  >
+                    {labelText}
+                  </text>
+                </g>
+              ) : null}
+            </g>
+          );
+        },
+      )}
       {!showLabels && !hasFocusMode && hoveredTip
         ? (() => {
             const tipWidth = estimatePillWidth(hoveredTip.text);

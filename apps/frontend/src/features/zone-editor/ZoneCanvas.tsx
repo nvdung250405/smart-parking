@@ -12,6 +12,7 @@ import {
   Undo2,
 } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -123,7 +124,11 @@ function estimatePillWidth(text: string): number {
   return Math.max(36, Math.round(text.length * 6.2 + 12));
 }
 
-export function ZoneCanvas({
+type PendingPreviewUpdate =
+  | { kind: "polygon"; polygon: NormalizedPoint[] }
+  | { kind: "vertex"; index: number; point: NormalizedPoint };
+
+export const ZoneCanvas = memo(function ZoneCanvas({
   cameraId,
   blobUrl,
   snapshotLoading,
@@ -162,6 +167,80 @@ export function ZoneCanvas({
   });
   const pendingScrollAnchorRef = useRef<PendingScrollAnchor | null>(null);
   const zoomRef = useRef(MIN_ZOOM);
+  const previewRafRef = useRef<number | null>(null);
+  const pendingPreviewRef = useRef<PendingPreviewUpdate | null>(null);
+  const onPreviewPolygonRef = useRef(onPreviewPolygon);
+  const onTranslatePolygonRef = useRef(onTranslatePolygon);
+  const onPreviewVertexRef = useRef(onPreviewVertex);
+  const onMoveVertexRef = useRef(onMoveVertex);
+  onPreviewPolygonRef.current = onPreviewPolygon;
+  onTranslatePolygonRef.current = onTranslatePolygon;
+  onPreviewVertexRef.current = onPreviewVertex;
+  onMoveVertexRef.current = onMoveVertex;
+
+  const flushPendingPreview = useCallback((): void => {
+    if (previewRafRef.current !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(previewRafRef.current);
+      }
+      previewRafRef.current = null;
+    }
+    const pending = pendingPreviewRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingPreviewRef.current = null;
+    if (pending.kind === "polygon") {
+      if (onPreviewPolygonRef.current) {
+        onPreviewPolygonRef.current(pending.polygon);
+      } else {
+        onTranslatePolygonRef.current(pending.polygon);
+      }
+    } else {
+      if (onPreviewVertexRef.current) {
+        onPreviewVertexRef.current(pending.index, pending.point);
+      } else {
+        onMoveVertexRef.current(pending.index, pending.point);
+      }
+    }
+  }, []);
+
+  const schedulePreview = useCallback(
+    (next: PendingPreviewUpdate): void => {
+      pendingPreviewRef.current = next;
+      if (
+        typeof window === "undefined" ||
+        typeof window.requestAnimationFrame !== "function"
+      ) {
+        flushPendingPreview();
+        return;
+      }
+      if (previewRafRef.current === null) {
+        previewRafRef.current = window.requestAnimationFrame(() => {
+          previewRafRef.current = null;
+          flushPendingPreview();
+        });
+      }
+    },
+    [flushPendingPreview],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (
+        previewRafRef.current !== null &&
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+      pendingPreviewRef.current = null;
+    };
+  }, []);
 
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [activeVertexIndex, setActiveVertexIndex] = useState<number | null>(null);
@@ -632,11 +711,7 @@ export function ZoneCanvas({
     const dy = currentPoint[1] - drag.startPoint[1];
     const nextPoly = translatePolygonClamped(drag.startPolygon, dx, dy);
     drag.lastPolygon = nextPoly;
-    if (onPreviewPolygon) {
-      onPreviewPolygon(nextPoly);
-    } else {
-      onTranslatePolygon(nextPoly);
-    }
+    schedulePreview({ kind: "polygon", polygon: nextPoly });
   };
 
   const handlePolygonPointerUp = (
@@ -655,6 +730,7 @@ export function ZoneCanvas({
     }
     polygonDragRef.current = null;
     setIsDraggingPolygon(false);
+    flushPendingPreview();
     onCommitPolygon?.(drag.startPolygon, drag.lastPolygon);
   };
 
@@ -707,11 +783,7 @@ export function ZoneCanvas({
         i === index ? pt : existing,
       );
       drag.lastPolygon = nextPoly;
-      if (onPreviewVertex) {
-        onPreviewVertex(index, pt);
-      } else {
-        onMoveVertex(index, pt);
-      }
+      schedulePreview({ kind: "vertex", index, point: pt });
     }
   };
 
@@ -728,6 +800,7 @@ export function ZoneCanvas({
     }
     vertexDragRef.current = null;
     setDraggingIndex(null);
+    flushPendingPreview();
     if (drag) {
       onCommitPolygon?.(drag.startPolygon, drag.lastPolygon);
     }
@@ -1226,4 +1299,4 @@ export function ZoneCanvas({
       </p>
     </section>
   );
-}
+});

@@ -40,6 +40,7 @@ def test_spa_routes_and_assets_served_with_security_headers(tmp_path: Path) -> N
         '<!doctype html><html><body><div id="root">SPA_OK</div></body></html>',
         encoding="utf-8",
     )
+    (dist_dir / "favicon.svg").write_text("<svg/>", encoding="utf-8")
     (assets_dir / "app.js").write_text("console.log('smart-parking');", encoding="utf-8")
 
     app = _make_app(tmp_path, dist_dir)
@@ -50,12 +51,19 @@ def test_spa_routes_and_assets_served_with_security_headers(tmp_path: Path) -> N
                 assert res.status_code == 200
                 assert "text/html" in res.headers["content-type"]
                 assert "SPA_OK" in res.text
+                assert res.headers.get("cache-control") == "no-cache"
                 _assert_security_headers(res.headers)
 
             asset = client.get("/assets/app.js")
             assert asset.status_code == 200
             assert "smart-parking" in asset.text
+            assert asset.headers.get("cache-control") == "public, max-age=31536000, immutable"
             _assert_security_headers(asset.headers)
+
+            favicon = client.get("/favicon.svg")
+            assert favicon.status_code == 200
+            assert favicon.headers.get("cache-control") == "public, max-age=86400"
+            _assert_security_headers(favicon.headers)
     finally:
         close_logging_handlers(app.state.logger)
 
@@ -119,6 +127,7 @@ def test_placeholder_returned_when_dist_missing(tmp_path: Path) -> None:
             res = client.get("/")
             assert res.status_code == 200
             assert "Walking Skeleton Ready" in res.text
+            assert res.headers.get("cache-control") == "no-cache"
             _assert_security_headers(res.headers)
     finally:
         close_logging_handlers(app.state.logger)

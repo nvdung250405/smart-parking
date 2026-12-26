@@ -1189,7 +1189,7 @@ describe("LiveMonitorPage", () => {
       within(screen.getByTestId("slot-overlay-z-1")).queryByText("✓ A-01"),
     ).not.toBeInTheDocument();
 
-    // Click chip -> activates spotlight, dims others, and forces label visible
+    // Click chip -> activates spotlight, dims others (including other cameras), and forces label visible
     await user.click(chipA01);
     expect(chipA01).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("slot-overlay-z-1")).toHaveAttribute(
@@ -1197,6 +1197,10 @@ describe("LiveMonitorPage", () => {
       "true",
     );
     expect(screen.getByTestId("slot-overlay-z-2")).toHaveAttribute(
+      "data-dimmed",
+      "true",
+    );
+    expect(screen.getByTestId("slot-overlay-z-offline-empty")).toHaveAttribute(
       "data-dimmed",
       "true",
     );
@@ -1241,5 +1245,77 @@ describe("LiveMonitorPage", () => {
     expect(screen.getByTestId("slot-overlay-z-2")).not.toHaveAttribute(
       "data-dimmed",
     );
+  });
+
+  it("disconnects MJPEG stream when document is hidden and reconnects when visible again", () => {
+    const cam = SAMPLE_CAMERAS.items[0];
+    if (!cam) {
+      throw new Error("Missing sample camera");
+    }
+
+    let currentVisibility: DocumentVisibilityState = "visible";
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => currentVisibility,
+    });
+
+    try {
+      render(
+        <CameraFeedCard
+          camera={cam}
+          slots={SAMPLE_SLOTS.items}
+          noParkingZones={SAMPLE_NO_PARKING_ZONES.items}
+        />,
+      );
+
+      const img = screen.getByAltText(
+        "Luồng camera trực tiếp Camera Cổng A",
+      ) as HTMLImageElement;
+      expect(img.getAttribute("src")).toBe("/api/v1/cameras/cam-1/stream");
+      expect(img.getAttribute("decoding")).toBe("async");
+
+      currentVisibility = "hidden";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      expect(img.getAttribute("src")).toBeNull();
+      expect(
+        screen.queryByAltText("Luồng camera trực tiếp Camera Cổng A"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Không thể tải khung hình MJPEG"),
+      ).not.toBeInTheDocument();
+
+      currentVisibility = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      const reconnectedImg = screen.getByAltText(
+        "Luồng camera trực tiếp Camera Cổng A",
+      ) as HTMLImageElement;
+      expect(reconnectedImg.getAttribute("src")).toBe(
+        "/api/v1/cameras/cam-1/stream",
+      );
+      expect(
+        screen.queryByText("Không thể tải khung hình MJPEG"),
+      ).not.toBeInTheDocument();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(
+          document,
+          "visibilityState",
+          originalDescriptor,
+        );
+      } else {
+        delete (document as unknown as Record<string, unknown>)
+          .visibilityState;
+      }
+    }
   });
 });

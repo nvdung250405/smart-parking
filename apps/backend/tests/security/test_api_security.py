@@ -21,9 +21,11 @@ UTC_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 REQUIRED_SECURITY_HEADERS = (
     "content-security-policy",
     "cross-origin-resource-policy",
+    "cross-origin-opener-policy",
     "x-content-type-options",
     "referrer-policy",
     "x-frame-options",
+    "permissions-policy",
 )
 
 _OPENAPI_SPEC: dict[str, Any] = load_openapi_spec()
@@ -42,9 +44,23 @@ def _assert_security_headers(headers: Any) -> None:
     for header_name in REQUIRED_SECURITY_HEADERS:
         assert header_name in headers, f"Missing security header: {header_name}"
     assert headers["cross-origin-resource-policy"] == "same-origin"
+    assert headers["cross-origin-opener-policy"] == "same-origin"
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["referrer-policy"] == "no-referrer"
     assert headers["x-frame-options"] == "DENY"
+    assert headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+    csp = headers["content-security-policy"]
+    for directive in (
+        "base-uri 'none'",
+        "connect-src 'self'",
+        "font-src 'self'",
+        "frame-src 'none'",
+        "form-action 'self'",
+        "object-src 'none'",
+        "frame-ancestors 'none'",
+        "style-src 'self' 'unsafe-inline'",
+    ):
+        assert directive in csp, f"Missing CSP directive: {directive}"
     assert "x-request-id" in headers
 
 

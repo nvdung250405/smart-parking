@@ -21,6 +21,7 @@ import type {
 } from "../../api/types";
 import { ConnectivityBadge, StatusBadge } from "../../components/StatusBadge";
 import { useContainedMediaRect } from "../../hooks/useContainedMediaRect";
+import { useDocumentVisible } from "../../hooks/useDocumentVisible";
 import { formatLocalTime } from "../../lib/format";
 import { PolygonOverlay } from "./PolygonOverlay";
 
@@ -54,6 +55,7 @@ export interface CameraFeedCardProps {
   statusFilter?: SlotStatus | null | undefined;
   highlightedSlotId?: string | null | undefined;
   spotlightSlotId?: string | null | undefined;
+  externalSpotlightActive?: boolean | undefined;
   onHoverSlot?: ((zoneId: string | null) => void) | undefined;
   onSelectSlot?: ((zoneId: string, cameraId: string) => void) | undefined;
   onToggleFocus?: ((cameraId: string) => void) | undefined;
@@ -70,6 +72,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   statusFilter = null,
   highlightedSlotId = null,
   spotlightSlotId = null,
+  externalSpotlightActive = false,
   onHoverSlot,
   onSelectSlot,
   onToggleFocus,
@@ -110,9 +113,13 @@ export const CameraFeedCard = memo(function CameraFeedCard({
   } = useContainedMediaRect();
   const imgRef = useRef<HTMLImageElement | null>(null);
 
+  const isDocumentVisible = useDocumentVisible();
   const isOffline = !camera.enabled || camera.connectivity === "OFFLINE";
   const streamActive =
-    camera.enabled && camera.connectivity === "ONLINE" && !paused;
+    camera.enabled &&
+    camera.connectivity === "ONLINE" &&
+    !paused &&
+    isDocumentVisible;
   const streamActiveRef = useRef(streamActive);
   const autoRetryExhausted = autoRetryCount >= MAX_AUTO_RETRIES;
   const baseStreamUrl = useMemo(
@@ -298,6 +305,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             className="media-frame__img"
             src={streamUrl}
             alt={`Luồng camera trực tiếp ${camera.name}`}
+            decoding="async"
             onLoad={(event) => {
               setStreamError(false);
               setAutoRetryCount(0);
@@ -362,6 +370,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
           showLabels={showLabels}
           statusFilter={statusFilter}
           highlightedSlotId={highlightedSlotId}
+          externalSpotlightActive={externalSpotlightActive}
           rect={mediaRect}
           containerSize={containerSize}
         />

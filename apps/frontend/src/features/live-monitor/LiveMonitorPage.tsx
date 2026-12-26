@@ -12,7 +12,15 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { SseConnectionState } from "../../api/sse";
 import type {
   CameraResponse,
@@ -26,13 +34,33 @@ import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useToast } from "../../components/ToastProvider";
 import { formatDuration } from "../../lib/format";
-import { ViolationDetailModal } from "../violations/ViolationDetailModal";
 import { CameraFeedCard } from "./CameraFeedCard";
 import { useLiveMonitor } from "./useLiveMonitor";
 import "./live-monitor.css";
 
+const ViolationDetailModal = lazy(() =>
+  import("../violations/ViolationDetailModal").then((m) => ({
+    default: m.ViolationDetailModal,
+  })),
+);
+
 const EMPTY_SLOTS: readonly SlotStatusDetail[] = [];
 const EMPTY_ZONES: readonly ZoneResponse[] = [];
+
+function areSlotArraysShallowEqual(
+  prev: readonly SlotStatusDetail[],
+  next: readonly SlotStatusDetail[],
+): boolean {
+  if (prev.length !== next.length) {
+    return false;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface LiveMonitorPageProps {
   onNavigate: (target: AppNavigateTarget) => void;
@@ -244,15 +272,38 @@ export function LiveMonitorPage({
     return list;
   }, [slots, cameraById]);
 
+  const prevSlotsByCameraRef = useRef<Map<string, SlotStatusDetail[]>>(
+    new Map(),
+  );
+
   const slotsByCamera = useMemo(() => {
-    const map = new Map<string, SlotStatusDetail[]>();
+    const grouped = new Map<string, SlotStatusDetail[]>();
     for (const slot of slots) {
-      const existing = map.get(slot.camera_id);
+      const existing = grouped.get(slot.camera_id);
       if (existing) {
         existing.push(slot);
       } else {
-        map.set(slot.camera_id, [slot]);
+        grouped.set(slot.camera_id, [slot]);
       }
+    }
+    const prevMap = prevSlotsByCameraRef.current;
+    const stable = new Map<string, SlotStatusDetail[]>();
+    for (const [cameraId, nextList] of grouped.entries()) {
+      const prevList = prevMap.get(cameraId);
+      if (prevList && areSlotArraysShallowEqual(prevList, nextList)) {
+        stable.set(cameraId, prevList);
+      } else {
+        stable.set(cameraId, nextList);
+      }
+    }
+    prevSlotsByCameraRef.current = stable;
+    return stable;
+  }, [slots]);
+
+  const slotCameraById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const slot of slots) {
+      map.set(slot.zone_id, slot.camera_id);
     }
     return map;
   }, [slots]);
@@ -307,6 +358,12 @@ export function LiveMonitorPage({
   const isAlertsExpanded =
     hasAlerts || Boolean(actionError) || alertsDrawerOpen;
   const highlightedSlotId = hoveredSlotId ?? spotlightSlotId;
+  const highlightedCameraId = highlightedSlotId
+    ? (slotCameraById.get(highlightedSlotId) ?? null)
+    : null;
+  const spotlightCameraId = spotlightSlotId
+    ? (slotCameraById.get(spotlightSlotId) ?? null)
+    : null;
   const hasActiveFilter = statusFilter !== null || spotlightSlotId !== null;
   const showCameraPrefix = cameras.length > 1;
 
@@ -655,8 +712,20 @@ export function LiveMonitorPage({
                   }
                   isFocused={focusedCameraId === camera.camera_id}
                   statusFilter={statusFilter}
-                  highlightedSlotId={highlightedSlotId}
-                  spotlightSlotId={spotlightSlotId}
+                  highlightedSlotId={
+                    highlightedCameraId === camera.camera_id
+                      ? highlightedSlotId
+                      : null
+                  }
+                  spotlightSlotId={
+                    spotlightCameraId === camera.camera_id
+                      ? spotlightSlotId
+                      : null
+                  }
+                  externalSpotlightActive={
+                    highlightedSlotId !== null &&
+                    highlightedCameraId !== camera.camera_id
+                  }
                   onHoverSlot={handleHoverSlot}
                   onSelectSlot={handleToggleSpotlightSlot}
                   onToggleFocus={handleToggleCameraFocus}
@@ -809,11 +878,13 @@ export function LiveMonitorPage({
         </>
       )}
       {activeSelectedViolation ? (
-        <ViolationDetailModal
-          violation={activeSelectedViolation}
-          onClose={handleCloseViolationModal}
-          onUpdated={handleViolationUpdated}
-        />
+        <Suspense fallback={null}>
+          <ViolationDetailModal
+            violation={activeSelectedViolation}
+            onClose={handleCloseViolationModal}
+            onUpdated={handleViolationUpdated}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

@@ -873,4 +873,20 @@ describe("SystemHealthPage", () => {
       expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     });
   });
+
+  it("disables browser autofill and spellcheck on sensitive camera source URI input", async () => {
+    const user = userEvent.setup();
+    mockDefaultApi();
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Thêm camera" }),
+    );
+    const uriInput = screen.getByLabelText("Nguồn video / RTSP URI");
+    expect(uriInput).toHaveAttribute("autocomplete", "off");
+    expect(uriInput).toHaveAttribute("autocorrect", "off");
+    expect(uriInput).toHaveAttribute("autocapitalize", "none");
+    expect(uriInput).toHaveAttribute("spellcheck", "false");
+  });
 });

@@ -9,7 +9,7 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { memo, useEffect, useState, type FormEvent } from "react";
 import type {
   NormalizedPoint,
   ZoneCreateRequest,
@@ -55,7 +55,7 @@ export interface ZoneFormProps {
 const NUDGE_STEP = 0.01;
 const WHOLE_MOVE_STEPS = [0.005, 0.01, 0.02] as const;
 
-export function ZoneForm({
+export const ZoneForm = memo(function ZoneForm({
   mode,
   selectedZone,
   label,
@@ -660,4 +660,4 @@ export function ZoneForm({
       />
     </section>
   );
-}
+});

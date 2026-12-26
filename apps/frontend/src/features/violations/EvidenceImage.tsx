@@ -119,6 +119,24 @@ export function EvidenceImage({
     };
   }, [lightboxOpen, onLightboxOpenChange]);
 
+  useEffect(() => {
+    if (!lightboxOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    };
+  }, [lightboxOpen]);
+
   return (
     <div className="evidence-box">
       <div className="evidence-box__header">
@@ -216,6 +234,7 @@ export function EvidenceImage({
                 className="evidence-box__img"
                 src={state.objectUrl}
                 alt={alt}
+                decoding="async"
                 onError={() => {
                   setState({
                     kind: "error",
@@ -268,6 +287,7 @@ export function EvidenceImage({
                   className="evidence-lightbox__img"
                   src={state.objectUrl}
                   alt={alt}
+                  decoding="async"
                 />
                 <p className="evidence-lightbox__legend">
                   Khung nét đứt vàng: vùng cấm · Khung nét liền đỏ: xe gây vi phạm
