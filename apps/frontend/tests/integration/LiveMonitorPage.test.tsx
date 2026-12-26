@@ -230,6 +230,7 @@ describe("LiveMonitorPage", () => {
   const originalCancelRaf = window.cancelAnimationFrame;
 
   beforeEach(() => {
+    window.localStorage.clear();
     FakeEventSource.instances = [];
     globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
     window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
@@ -286,6 +287,7 @@ describe("LiveMonitorPage", () => {
   });
 
   afterEach(() => {
+    window.localStorage.clear();
     globalThis.EventSource = originalEventSource;
     window.requestAnimationFrame = originalRaf;
     window.cancelAnimationFrame = originalCancelRaf;
@@ -490,7 +492,9 @@ describe("LiveMonitorPage", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("vio-1")).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole("button", { name: "Xác nhận" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Xác nhận đã thấy" }),
+    );
 
     await waitFor(() => {
       expect(
@@ -1026,5 +1030,58 @@ describe("LiveMonitorPage", () => {
     expect(
       screen.queryByText("Không thể tải khung hình MJPEG"),
     ).not.toBeInTheDocument();
+  });
+
+  it("collapses alerts panel when empty, supports manual toggle, focuses 1 camera without duplicate MJPEG, and persists label toggle", async () => {
+    const user = userEvent.setup();
+    render(<LiveMonitorPage onNavigate={vi.fn()} />);
+
+    const cameraCard = await screen.findByTestId("camera-card-cam-1");
+    expect(screen.getByText("Vi phạm đang mở (0)")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Cảnh báo vi phạm đang mở" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Mở bảng" }));
+    expect(
+      screen.getByRole("complementary", { name: "Cảnh báo vi phạm đang mở" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Thu gọn" }));
+    expect(
+      screen.queryByRole("complementary", { name: "Cảnh báo vi phạm đang mở" }),
+    ).not.toBeInTheDocument();
+
+    expect(screen.getByText("Đã đỗ 1/3 (33%)")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Phân bổ ô đỗ/ })).toBeInTheDocument();
+
+    const focusBtn = within(cameraCard).getByRole("button", {
+      name: "Phóng to khung camera",
+    });
+    await user.click(focusBtn);
+    expect(cameraCard).toHaveClass("camera-card--focused");
+    expect(screen.getAllByAltText("Luồng camera trực tiếp Camera Cổng A")).toHaveLength(1);
+    await user.click(
+      within(cameraCard).getByRole("button", { name: "Thu gọn khung camera" }),
+    );
+    expect(cameraCard).not.toHaveClass("camera-card--focused");
+
+    await user.click(within(cameraCard).getByRole("button", { name: "Ẩn nhãn" }));
+    expect(
+      window.localStorage.getItem("smart-parking-camera-labels:cam-1"),
+    ).toBe("false");
+
+    const slotPoly = screen
+      .getByTestId("slot-overlay-z-1")
+      .querySelectorAll("polygon")[1];
+    expect(slotPoly).toBeDefined();
+    if (slotPoly) {
+      expect(slotPoly).toHaveClass("polygon-overlay__interactive");
+      await user.hover(slotPoly);
+      expect(await screen.findByTestId("polygon-datatip")).toHaveTextContent(
+        "✓ A-01 · Trống · 92%",
+      );
+      await user.unhover(slotPoly);
+      expect(screen.queryByTestId("polygon-datatip")).not.toBeInTheDocument();
+    }
   });
 });

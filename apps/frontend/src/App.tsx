@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { listViolations } from "./api/client";
 import {
   AppShell,
   type AppNavigateTarget,
@@ -15,6 +16,7 @@ import {
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { StatePanel } from "./components/StatePanel";
+import { ToastProvider } from "./components/ToastProvider";
 import { LiveMonitorPage } from "./features/live-monitor/LiveMonitorPage";
 
 const ZoneEditorPage = lazy(() =>
@@ -77,16 +79,66 @@ function formatLocation(loc: AppLocation): string {
   return `${loc.route}${loc.search}`;
 }
 
+const OPEN_VIOLATIONS_POLL_MS = 15_000;
+
 export function App() {
   const [location, setLocation] = useState<AppLocation>(() =>
     parseLocation(window.location.pathname, window.location.search),
   );
   const [isRouteDirty, setIsRouteDirty] = useState(false);
+  const [openViolationsCount, setOpenViolationsCount] = useState(0);
   const [pendingLocation, setPendingLocation] = useState<AppLocation | null>(
     null,
   );
   const locationRef = useRef<AppLocation>(location);
   const isRouteDirtyRef = useRef<boolean>(isRouteDirty);
+
+  useEffect(() => {
+    if (location.route !== "/zones" && location.route !== "/health") {
+      return;
+    }
+
+    let activeController: AbortController | null = null;
+    const pollOpenViolations = (): void => {
+      if (document.hidden) {
+        return;
+      }
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void listViolations({ status: "OPEN", limit: 50 }, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setOpenViolationsCount(res.items.length);
+          }
+        })
+        .catch(() => {
+          // Non-critical badge poll; keep previous count on transient failure.
+        });
+    };
+
+    pollOpenViolations();
+    const intervalId = window.setInterval(
+      pollOpenViolations,
+      OPEN_VIOLATIONS_POLL_MS,
+    );
+    const handleVisibilityChange = (): void => {
+      if (!document.hidden) {
+        pollOpenViolations();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      activeController?.abort();
+    };
+  }, [location.route]);
+
+  const handleOpenViolationCleared = useCallback(() => {
+    setOpenViolationsCount((prev) => Math.max(0, prev - 1));
+  }, []);
 
   useEffect(() => {
     locationRef.current = location;
@@ -190,10 +242,20 @@ export function App() {
     });
   }, []);
 
-  let content = <LiveMonitorPage onNavigate={handleNavigate} />;
+  let content = (
+    <LiveMonitorPage
+      onNavigate={handleNavigate}
+      onOpenViolationsCountChange={setOpenViolationsCount}
+    />
+  );
   switch (location.route) {
     case "/":
-      content = <LiveMonitorPage onNavigate={handleNavigate} />;
+      content = (
+        <LiveMonitorPage
+          onNavigate={handleNavigate}
+          onOpenViolationsCountChange={setOpenViolationsCount}
+        />
+      );
       break;
     case "/zones":
       content = (
@@ -206,7 +268,12 @@ export function App() {
       );
       break;
     case "/violations":
-      content = <ViolationsPage />;
+      content = (
+        <ViolationsPage
+          onOpenViolationsCountChange={setOpenViolationsCount}
+          onOpenViolationCleared={handleOpenViolationCleared}
+        />
+      );
       break;
     case "/health":
       content = (
@@ -219,46 +286,52 @@ export function App() {
   }
 
   return (
-    <AppShell currentRoute={location.route} onNavigate={handleNavigate}>
-      <ErrorBoundary
-        resetKey={location.route}
-        onNavigateHome={
-          location.route !== "/"
-            ? () => {
-                performNavigate({ route: "/", search: "" });
-              }
-            : undefined
-        }
+    <ToastProvider>
+      <AppShell
+        currentRoute={location.route}
+        onNavigate={handleNavigate}
+        openViolationsCount={openViolationsCount}
       >
-        <Suspense
-          fallback={
-            <StatePanel
-              variant="loading"
-              title="Đang tải màn hình…"
-              description="Vui lòng chờ trong giây lát."
-            />
+        <ErrorBoundary
+          resetKey={location.route}
+          onNavigateHome={
+            location.route !== "/"
+              ? () => {
+                  performNavigate({ route: "/", search: "" });
+                }
+              : undefined
           }
         >
-          {content}
-        </Suspense>
-      </ErrorBoundary>
+          <Suspense
+            fallback={
+              <StatePanel
+                variant="loading"
+                title="Đang tải màn hình…"
+                description="Vui lòng chờ trong giây lát."
+              />
+            }
+          >
+            {content}
+          </Suspense>
+        </ErrorBoundary>
 
-      <ConfirmDialog
-        open={pendingLocation !== null}
-        title="Rời khỏi trang hiện tại?"
-        message="Bạn có thay đổi chưa được lưu. Nếu rời khỏi trang, các thay đổi này sẽ bị hủy bỏ."
-        confirmLabel="Rời trang"
-        cancelLabel="Ở lại"
-        danger
-        onCancel={() => {
-          setPendingLocation(null);
-        }}
-        onConfirm={() => {
-          if (pendingLocation !== null) {
-            performNavigate(pendingLocation);
-          }
-        }}
-      />
-    </AppShell>
+        <ConfirmDialog
+          open={pendingLocation !== null}
+          title="Rời khỏi trang hiện tại?"
+          message="Bạn có thay đổi chưa được lưu. Nếu rời khỏi trang, các thay đổi này sẽ bị hủy bỏ."
+          confirmLabel="Rời trang"
+          cancelLabel="Ở lại"
+          danger
+          onCancel={() => {
+            setPendingLocation(null);
+          }}
+          onConfirm={() => {
+            if (pendingLocation !== null) {
+              performNavigate(pendingLocation);
+            }
+          }}
+        />
+      </AppShell>
+    </ToastProvider>
   );
 }

@@ -18,6 +18,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { ConnectivityBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
 import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/format";
 
@@ -125,6 +126,7 @@ export function CameraManager({
   onDirtyChange,
   onEditZones,
 }: CameraManagerProps) {
+  const { showToast, hasProvider: hasToastProvider } = useToast();
   const [formOpen, setFormOpen] = useState(false);
   const [editingCamera, setEditingCamera] = useState<CameraResponse | null>(
     null,
@@ -276,10 +278,9 @@ export function CameraManager({
         if (controller.signal.aborted) {
           return;
         }
-        setActionBanner({
-          tone: "success",
-          message: `Đã cập nhật camera "${updated.name}".`,
-        });
+        const message = `Đã cập nhật camera "${updated.name}".`;
+        setActionBanner({ tone: "success", message });
+        showToast({ tone: "success", message });
       } else {
         const payload: CameraCreateRequest = {
           name: form.name.trim(),
@@ -292,10 +293,9 @@ export function CameraManager({
         if (controller.signal.aborted) {
           return;
         }
-        setActionBanner({
-          tone: "success",
-          message: `Đã thêm camera "${created.name}".`,
-        });
+        const message = `Đã thêm camera "${created.name}".`;
+        setActionBanner({ tone: "success", message });
+        showToast({ tone: "success", message });
       }
       setFormOpen(false);
       setEditingCamera(null);
@@ -345,10 +345,9 @@ export function CameraManager({
       if (controller.signal.aborted) {
         return;
       }
-      setActionBanner({
-        tone: "success",
-        message: `Đã kích hoạt lại camera "${updated.name}".`,
-      });
+      const message = `Đã kích hoạt lại camera "${updated.name}".`;
+      setActionBanner({ tone: "success", message });
+      showToast({ tone: "success", message });
       onChanged();
     } catch (err: unknown) {
       if (controller.signal.aborted || isAbortError(err)) {
@@ -401,10 +400,9 @@ export function CameraManager({
           setFieldErrors({});
           setFormError(null);
         }
-        setActionBanner({
-          tone: "success",
-          message: `Đã xóa camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`,
-        });
+        const message = `Đã xóa camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`;
+        setActionBanner({ tone: "success", message });
+        showToast({ tone: "success", message });
       } else {
         await updateCamera(
           confirmAction.camera.camera_id,
@@ -414,10 +412,9 @@ export function CameraManager({
         if (controller.signal.aborted) {
           return;
         }
-        setActionBanner({
-          tone: "success",
-          message: `Đã tạm tắt camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`,
-        });
+        const message = `Đã tạm tắt camera "${confirmAction.camera.name}". Lịch sử vi phạm vẫn được giữ nguyên.`;
+        setActionBanner({ tone: "success", message });
+        showToast({ tone: "success", message });
       }
       setConfirmAction(null);
       onChanged();
@@ -472,7 +469,8 @@ export function CameraManager({
         </button>
       </div>
 
-      {actionBanner ? (
+      {actionBanner &&
+      (actionBanner.tone === "error" || !hasToastProvider) ? (
         <div
           className={`alert-banner alert-banner--${actionBanner.tone} alert-banner--spaced-bottom`}
           role={actionBanner.tone === "error" ? "alert" : "status"}
@@ -718,13 +716,15 @@ export function CameraManager({
                         connectivity={health?.connectivity ?? cam.connectivity}
                       />
                     </td>
-                    <td className="mono">
+                    <td className="mono tabular-nums">
                       {health ? health.fps.toFixed(1) : "—"}
                     </td>
-                    <td className="mono">
+                    <td className="mono tabular-nums">
                       {health ? health.inference_ms.toFixed(1) : "—"}
                     </td>
-                    <td>{formatLocalTime(lastFrameAt)}</td>
+                    <td className="tabular-nums">
+                      {formatLocalTime(lastFrameAt)}
+                    </td>
                     <td className="camera-error-cell">{lastError ?? "—"}</td>
                     <td>
                       <div className="camera-actions">

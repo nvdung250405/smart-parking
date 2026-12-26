@@ -6,10 +6,12 @@ import {
   HelpCircle,
   LayoutGrid,
   Loader2,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Wifi,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SseConnectionState } from "../../api/sse";
 import type {
   SlotStatusDetail,
@@ -19,6 +21,7 @@ import type {
 import type { AppNavigateTarget } from "../../components/AppShell";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
 import { formatDuration } from "../../lib/format";
 import { ViolationDetailModal } from "../violations/ViolationDetailModal";
 import { CameraFeedCard } from "./CameraFeedCard";
@@ -30,6 +33,7 @@ const EMPTY_ZONES: readonly ZoneResponse[] = [];
 
 export interface LiveMonitorPageProps {
   onNavigate: (target: AppNavigateTarget) => void;
+  onOpenViolationsCountChange?: ((count: number) => void) | undefined;
 }
 
 function SseStatusBadge({ state }: { state: SseConnectionState }) {
@@ -61,7 +65,11 @@ function SseStatusBadge({ state }: { state: SseConnectionState }) {
   }
 }
 
-export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
+export function LiveMonitorPage({
+  onNavigate,
+  onOpenViolationsCountChange,
+}: LiveMonitorPageProps) {
+  const { showToast } = useToast();
   const {
     loading,
     error,
@@ -80,6 +88,27 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
 
   const [selectedViolation, setSelectedViolation] =
     useState<ViolationResponse | null>(null);
+  const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
+  const [focusedCameraId, setFocusedCameraId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!loading) {
+      onOpenViolationsCountChange?.(openViolations.length);
+    }
+  }, [loading, openViolations.length, onOpenViolationsCountChange]);
+
+  useEffect(() => {
+    if (
+      focusedCameraId !== null &&
+      !cameras.some((cam) => cam.camera_id === focusedCameraId)
+    ) {
+      setFocusedCameraId(null);
+    }
+  }, [cameras, focusedCameraId]);
+
+  const handleToggleCameraFocus = useCallback((cameraId: string) => {
+    setFocusedCameraId((prev) => (prev === cameraId ? null : cameraId));
+  }, []);
 
   const slotsByCamera = useMemo(() => {
     const map = new Map<string, SlotStatusDetail[]>();
@@ -138,6 +167,15 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
   const emptySlots = summary?.empty_slots ?? 0;
   const occupiedSlots = summary?.occupied_slots ?? 0;
   const unknownSlots = summary?.unknown_slots ?? 0;
+  const occupiedPct =
+    totalSlots > 0 ? Math.round((occupiedSlots / totalSlots) * 100) : 0;
+  const emptyPct = totalSlots > 0 ? (emptySlots / totalSlots) * 100 : 0;
+  const occupiedBarPct =
+    totalSlots > 0 ? (occupiedSlots / totalSlots) * 100 : 0;
+  const unknownPct = totalSlots > 0 ? (unknownSlots / totalSlots) * 100 : 0;
+  const hasAlerts = openViolations.length > 0;
+  const isAlertsExpanded =
+    hasAlerts || Boolean(actionError) || alertsDrawerOpen;
 
   return (
     <div className="live-monitor">
@@ -206,71 +244,92 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
         />
       ) : (
         <>
-          <section className="kpi-grid" aria-label="Thống kê trạng thái bãi đỗ">
-            <article className="kpi-card kpi-card--total" data-testid="kpi-total">
-              <div className="kpi-card__label">
-                <StatusBadge
-                  tone="info"
-                  icon={<LayoutGrid size={14} aria-hidden="true" />}
-                  label="Tổng ô"
-                />
-              </div>
-              <div className="kpi-card__value kpi-card__value--total">
-                {totalSlots}
-              </div>
-            </article>
+          <section className="kpi-band" aria-label="Thống kê trạng thái bãi đỗ">
+            <div className="kpi-grid">
+              <article className="kpi-card kpi-card--total" data-testid="kpi-total">
+                <div className="kpi-card__title kpi-card__title--total">
+                  <LayoutGrid size={15} aria-hidden="true" />
+                  <span>Tổng ô</span>
+                </div>
+                <div className="kpi-card__value kpi-card__value--total tabular-nums">
+                  {totalSlots}
+                </div>
+              </article>
 
-            <article className="kpi-card kpi-card--empty" data-testid="kpi-empty">
-              <div className="kpi-card__label">
-                <StatusBadge
-                  tone="empty"
-                  icon={<Check size={14} aria-hidden="true" />}
-                  label="Trống"
-                />
-              </div>
-              <div className="kpi-card__value kpi-card__value--empty">
-                {emptySlots}
-              </div>
-            </article>
+              <article className="kpi-card kpi-card--empty" data-testid="kpi-empty">
+                <div className="kpi-card__title kpi-card__title--empty">
+                  <Check size={15} aria-hidden="true" />
+                  <span>Trống</span>
+                </div>
+                <div className="kpi-card__value kpi-card__value--empty tabular-nums">
+                  {emptySlots}
+                </div>
+              </article>
 
-            <article
-              className="kpi-card kpi-card--occupied"
-              data-testid="kpi-occupied"
-            >
-              <div className="kpi-card__label">
-                <StatusBadge
-                  tone="occupied"
-                  icon={<CircleDot size={14} aria-hidden="true" />}
-                  label="Đã đỗ"
-                />
-              </div>
-              <div className="kpi-card__value kpi-card__value--occupied">
-                {occupiedSlots}
-              </div>
-            </article>
+              <article
+                className="kpi-card kpi-card--occupied"
+                data-testid="kpi-occupied"
+              >
+                <div className="kpi-card__title kpi-card__title--occupied">
+                  <CircleDot size={15} aria-hidden="true" />
+                  <span>Đã đỗ</span>
+                </div>
+                <div className="kpi-card__value kpi-card__value--occupied tabular-nums">
+                  {occupiedSlots}
+                </div>
+              </article>
 
-            <article
-              className="kpi-card kpi-card--unknown"
-              data-testid="kpi-unknown"
-            >
-              <div className="kpi-card__label">
-                <StatusBadge
-                  tone="unknown"
-                  icon={<HelpCircle size={14} aria-hidden="true" />}
-                  label="Không xác định"
-                />
+              <article
+                className="kpi-card kpi-card--unknown"
+                data-testid="kpi-unknown"
+              >
+                <div className="kpi-card__title kpi-card__title--unknown">
+                  <HelpCircle size={15} aria-hidden="true" />
+                  <span>Không xác định</span>
+                </div>
+                <div className="kpi-card__value kpi-card__value--unknown tabular-nums">
+                  {unknownSlots}
+                </div>
+              </article>
+            </div>
+
+            {totalSlots > 0 ? (
+              <div className="occupancy-summary">
+                <div className="occupancy-summary__meta">
+                  <span className="occupancy-summary__label">
+                    Tỷ lệ lấp đầy
+                  </span>
+                  <span className="occupancy-summary__value tabular-nums">
+                    Đã đỗ {occupiedSlots}/{totalSlots} ({occupiedPct}%)
+                  </span>
+                </div>
+                <div
+                  className="occupancy-bar"
+                  role="img"
+                  aria-label={`Phân bổ ô đỗ: ${occupiedSlots} đã đỗ (${occupiedPct}%), ${emptySlots} trống, ${unknownSlots} không xác định trên tổng ${totalSlots} ô.`}
+                >
+                  <span
+                    className="occupancy-bar__segment occupancy-bar__segment--occupied"
+                    style={{ width: `${occupiedBarPct}%` }}
+                  />
+                  <span
+                    className="occupancy-bar__segment occupancy-bar__segment--empty"
+                    style={{ width: `${emptyPct}%` }}
+                  />
+                  <span
+                    className="occupancy-bar__segment occupancy-bar__segment--unknown"
+                    style={{ width: `${unknownPct}%` }}
+                  />
+                </div>
               </div>
-              <div className="kpi-card__value kpi-card__value--unknown">
-                {unknownSlots}
-              </div>
-            </article>
+            ) : null}
           </section>
 
           {totalSlots === 0 && slots.length === 0 ? (
             <StatePanel
               variant="empty"
               title="Chưa có vùng ô đỗ nào"
-              description="Camera đã sẵn sàng nhưng chưa được vẽ vùng PARKING_SLOT. Hãy thiết kế vùng để hệ thống bắt đầu đếm chỗ."
+              description="Camera đã sẵn sàng nhưng chưa được vẽ vùng ô đỗ xe. Hãy thiết kế vùng để hệ thống bắt đầu đếm chỗ."
               action={
                 <button
                   type="button"
@@ -285,8 +344,43 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
             />
           ) : null}
 
+          {!isAlertsExpanded ? (
+            <div
+              className="live-alerts-bar"
+              role="region"
+              aria-label="Thanh cảnh báo vi phạm thu gọn"
+            >
+              <span className="live-alerts-bar__status tabular-nums">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                <span>Vi phạm đang mở (0)</span>
+              </span>
+              <div className="live-alerts-bar__actions">
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  aria-expanded="false"
+                  onClick={() => {
+                    setAlertsDrawerOpen(true);
+                  }}
+                >
+                  <PanelRightOpen size={14} aria-hidden="true" />
+                  <span>Mở bảng</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() => {
+                    onNavigate("/violations");
+                  }}
+                >
+                  Xem tất cả
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           <div
-            className={`live-monitor__content${openViolations.length > 0 ? " live-monitor__content--has-alerts" : ""}`}
+            className={`live-monitor__content${hasAlerts ? " live-monitor__content--has-alerts" : ""}${!isAlertsExpanded ? " live-monitor__content--alerts-collapsed" : ""}`}
           >
             <section
               className="live-monitor__cameras"
@@ -300,30 +394,48 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                   noParkingZones={
                     noParkingZonesByCamera.get(camera.camera_id) ?? EMPTY_ZONES
                   }
+                  isFocused={focusedCameraId === camera.camera_id}
+                  onToggleFocus={handleToggleCameraFocus}
                   onEditZones={handleEditCameraZones}
                 />
               ))}
             </section>
 
-            <aside
-              className="card live-alerts"
-              aria-label="Cảnh báo vi phạm đang mở"
-              aria-live="polite"
-            >
-              <div className="live-alerts__header">
-                <h2 className="live-alerts__title">
-                  Vi phạm đang mở ({openViolations.length})
-                </h2>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => {
-                    onNavigate("/violations");
-                  }}
-                >
-                  Xem tất cả
-                </button>
-              </div>
+            {isAlertsExpanded ? (
+              <aside
+                className={`card live-alerts${hasAlerts ? " live-alerts--urgent" : ""}`}
+                aria-label="Cảnh báo vi phạm đang mở"
+                aria-live="polite"
+              >
+                <div className="live-alerts__header">
+                  <h2 className="live-alerts__title tabular-nums">
+                    Vi phạm đang mở ({openViolations.length})
+                  </h2>
+                  <div className="live-alerts__header-actions">
+                    {!hasAlerts && !actionError ? (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        aria-expanded="true"
+                        onClick={() => {
+                          setAlertsDrawerOpen(false);
+                        }}
+                      >
+                        <PanelRightClose size={14} aria-hidden="true" />
+                        <span>Thu gọn</span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => {
+                        onNavigate("/violations");
+                      }}
+                    >
+                      Xem tất cả
+                    </button>
+                  </div>
+                </div>
 
               {actionError ? (
                 <div className="alert-banner alert-banner--error" role="alert">
@@ -372,7 +484,7 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                         <div className="live-alert-item__meta">
                           <span>
                             Thời lượng:{" "}
-                            <strong>
+                            <strong className="tabular-nums">
                               {formatDuration(violation.duration_sec)}
                             </strong>
                           </span>
@@ -400,7 +512,16 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                             className="btn btn--sm btn--primary"
                             disabled={isBusy}
                             onClick={() => {
-                              void acknowledgeViolation(violation.violation_id);
+                              void acknowledgeViolation(
+                                violation.violation_id,
+                              ).then((ok) => {
+                                if (ok) {
+                                  showToast({
+                                    tone: "success",
+                                    message: "Đã xác nhận cảnh báo vi phạm.",
+                                  });
+                                }
+                              });
                             }}
                           >
                             {isBusy ? "Đang xác nhận…" : "Xác nhận"}
@@ -411,7 +532,8 @@ export function LiveMonitorPage({ onNavigate }: LiveMonitorPageProps) {
                   })}
                 </ul>
               )}
-            </aside>
+              </aside>
+            ) : null}
           </div>
         </>
       )}

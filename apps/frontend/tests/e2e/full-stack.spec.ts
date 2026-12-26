@@ -509,11 +509,24 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
       )
       .toBe(640);
 
-    await dialog.getByRole("button", { name: "Xác nhận" }).click();
+    // Open evidence Lightbox and confirm Escape closes ONLY the Lightbox while parent modal remains open
+    await dialog.getByRole("button", { name: "Phóng to ảnh", exact: true }).click();
+    const lightbox = page.getByTestId("evidence-lightbox");
+    await expect(lightbox).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toBeHidden();
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole("button", { name: "Xác nhận đã thấy" }).click();
     await expect(dialog.getByText("Đã xác nhận")).toBeVisible();
-    await dialog.getByRole("button", { name: "Đóng" }).click();
+    await dialog.getByRole("button", { name: "Đánh dấu đã xử lý" }).click();
+    const confirmResolve = page.getByRole("alertdialog");
+    await expect(confirmResolve).toBeVisible();
+    await confirmResolve
+      .getByRole("button", { name: "Đánh dấu đã xử lý" })
+      .click();
     await expect(dialog.getByText("Vi phạm đã được đóng.")).toBeVisible();
-    await dialog.getByRole("button", { name: "Thoát" }).click();
+    await dialog.getByRole("button", { name: "Đóng cửa sổ" }).click();
     await expect(dialog).toBeHidden();
 
     // Assert 0 uncaught runtime / CSP / console errors across the entire flow

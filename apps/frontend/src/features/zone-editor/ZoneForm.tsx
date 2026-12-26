@@ -234,7 +234,7 @@ export function ZoneForm({
   const busy = saving || deleting;
 
   return (
-    <section className="card">
+    <section className="card card--compact">
       <form
         className="zone-form"
         noValidate
@@ -242,11 +242,16 @@ export function ZoneForm({
           void handleSubmit(event);
         }}
       >
-        <h2 className="zone-form__title">
-          {mode === "edit" && selectedZone
-            ? `Chỉnh sửa vùng: ${selectedZone.label}`
-            : "Tạo vùng mới"}
-        </h2>
+        <div className="zone-form__header">
+          <h2 className="zone-form__title">
+            {mode === "edit" && selectedZone
+              ? `Chỉnh sửa vùng: ${selectedZone.label}`
+              : "Tạo vùng mới"}
+          </h2>
+          <span className="zone-form__mode-chip" data-mode={mode}>
+            {mode === "edit" ? "Đang sửa" : "Vẽ mới"}
+          </span>
+        </div>
 
         {submitError ? (
           <div className="alert-banner alert-banner--error" role="alert">
@@ -255,54 +260,56 @@ export function ZoneForm({
           </div>
         ) : null}
 
-        <div className="field-group">
-          <label htmlFor="zone-label-input" className="field-label">
-            Tên vùng
-          </label>
-          <input
-            id="zone-label-input"
-            type="text"
-            className="field-input"
-            value={label}
-            onChange={(event) => {
-              onLabelChange(event.target.value);
-              if (localErrors.label) {
-                setLocalErrors((prev) => {
-                  const copy = { ...prev };
-                  delete copy.label;
-                  return copy;
-                });
-              }
-            }}
-            placeholder={zoneType === "NO_PARKING" ? "VD: NP-01" : "VD: A-01"}
-            aria-invalid={labelError ? "true" : undefined}
-            aria-describedby={labelError ? "zone-label-error" : undefined}
-            disabled={busy}
-          />
-          <FieldError id="zone-label-error" message={labelError} />
-        </div>
+        <div className="zone-form__row-2col">
+          <div className="field-group">
+            <label htmlFor="zone-label-input" className="field-label">
+              Tên vùng
+            </label>
+            <input
+              id="zone-label-input"
+              type="text"
+              className="field-input"
+              value={label}
+              onChange={(event) => {
+                onLabelChange(event.target.value);
+                if (localErrors.label) {
+                  setLocalErrors((prev) => {
+                    const copy = { ...prev };
+                    delete copy.label;
+                    return copy;
+                  });
+                }
+              }}
+              placeholder={zoneType === "NO_PARKING" ? "VD: NP-01" : "VD: A-01"}
+              aria-invalid={labelError ? "true" : undefined}
+              aria-describedby={labelError ? "zone-label-error" : undefined}
+              disabled={busy}
+            />
+            <FieldError id="zone-label-error" message={labelError} />
+          </div>
 
-        <div className="field-group">
-          <label htmlFor="zone-type-select" className="field-label">
-            Loại vùng
-          </label>
-          <select
-            id="zone-type-select"
-            className="field-select"
-            value={zoneType}
-            onChange={(event) => {
-              onZoneTypeChange(event.target.value as ZoneType);
-            }}
-            disabled={mode === "edit" || busy}
-          >
-            <option value="PARKING_SLOT">Ô đỗ xe (PARKING_SLOT)</option>
-            <option value="NO_PARKING">Vùng cấm đỗ (NO_PARKING)</option>
-          </select>
-          {mode === "edit" ? (
-            <span className="field-hint">
-              Không thể đổi loại vùng sau khi đã tạo.
-            </span>
-          ) : null}
+          <div className="field-group">
+            <label htmlFor="zone-type-select" className="field-label">
+              Loại vùng
+            </label>
+            <select
+              id="zone-type-select"
+              className="field-select"
+              value={zoneType}
+              title={
+                mode === "edit"
+                  ? "Không thể đổi loại vùng sau khi đã tạo."
+                  : undefined
+              }
+              onChange={(event) => {
+                onZoneTypeChange(event.target.value as ZoneType);
+              }}
+              disabled={mode === "edit" || busy}
+            >
+              <option value="PARKING_SLOT">Ô đỗ xe</option>
+              <option value="NO_PARKING">Vùng cấm đỗ</option>
+            </select>
+          </div>
         </div>
 
         {zoneType === "NO_PARKING" ? (
@@ -351,7 +358,7 @@ export function ZoneForm({
                 />
                 <span>Tinh chỉnh tọa độ chính xác (bàn phím)</span>
               </span>
-              <span className="zone-form__details-count mono">
+              <span className="zone-form__details-count mono tabular-nums">
                 {polygon.length} đỉnh
               </span>
             </summary>
@@ -471,7 +478,7 @@ export function ZoneForm({
                     <tbody>
                       {polygon.map((pt, index) => (
                         <tr key={index}>
-                          <td className="mono">{index + 1}</td>
+                          <td className="mono tabular-nums">{index + 1}</td>
                           <td>
                             <input
                               type="number"
@@ -582,25 +589,14 @@ export function ZoneForm({
         ) : null}
 
         <div className="zone-form__actions">
-          <div className="zone-form__actions-left">
+          <div className="zone-form__actions-primary">
             <button
               type="submit"
-              className="btn btn--primary"
+              className="btn btn--primary zone-form__save-btn"
               disabled={busy || createDisabled}
             >
               {saving ? "Đang lưu…" : "Lưu vùng"}
             </button>
-            {mode === "edit" && selectedZone ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={onDuplicateZone}
-                disabled={busy || duplicateDisabled}
-              >
-                <Copy size={14} aria-hidden="true" />
-                <span>Nhân bản vùng</span>
-              </button>
-            ) : null}
             <button
               type="button"
               className="btn"
@@ -612,16 +608,27 @@ export function ZoneForm({
           </div>
 
           {mode === "edit" && selectedZone ? (
-            <button
-              type="button"
-              className="btn btn--danger"
-              onClick={() => {
-                setConfirmDeleteOpen(true);
-              }}
-              disabled={busy}
-            >
-              Xóa vùng
-            </button>
+            <div className="zone-form__actions-secondary">
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={onDuplicateZone}
+                disabled={busy || duplicateDisabled}
+              >
+                <Copy size={14} aria-hidden="true" />
+                <span>Nhân bản vùng</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm zone-form__delete-btn"
+                onClick={() => {
+                  setConfirmDeleteOpen(true);
+                }}
+                disabled={busy}
+              >
+                Xóa vùng
+              </button>
+            </div>
           ) : null}
         </div>
       </form>

@@ -13,6 +13,7 @@ import type {
 import { FieldError } from "../../components/FieldError";
 import { StatePanel } from "../../components/StatePanel";
 import { StatusBadge } from "../../components/StatusBadge";
+import { useToast } from "../../components/ToastProvider";
 import { isAbortError } from "../../lib/errors";
 import { formatLocalTime } from "../../lib/format";
 
@@ -181,6 +182,7 @@ function isDraftDirty(
 }
 
 export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
+  const { showToast, hasProvider: hasToastProvider } = useToast();
   const [savedSettings, setSavedSettings] =
     useState<SystemSettingsResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
@@ -270,9 +272,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
       }
       setSavedSettings(updated);
       setDraft(toDraft(updated));
-      setSuccessMessage(
-        `Đã lưu cấu hình thành công (config_version: ${updated.config_version}).`,
-      );
+      const message = `Đã lưu cấu hình thành công (config_version: ${updated.config_version}).`;
+      setSuccessMessage(message);
+      showToast({ tone: "success", message });
       onSaved?.(updated);
     } catch (error: unknown) {
       if (controller.signal.aborted || isAbortError(error)) {
@@ -383,7 +385,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
             </div>
           ) : null}
 
-          {successMessage ? (
+          {successMessage && !hasToastProvider ? (
             <div
               className="alert-banner alert-banner--success alert-banner--spaced-bottom"
               role="status"

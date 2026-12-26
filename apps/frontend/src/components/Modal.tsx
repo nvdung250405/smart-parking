@@ -1,4 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { X } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -12,6 +13,8 @@ export interface ModalProps {
   variant?: "dialog" | "alertdialog";
   wide?: boolean;
   busy?: boolean;
+  blockEscapeClose?: boolean | undefined;
+  showCloseButton?: boolean | undefined;
   title: ReactNode;
   subtitle?: ReactNode;
   headerAccessory?: ReactNode;
@@ -26,6 +29,8 @@ export function Modal({
   variant = "dialog",
   wide = false,
   busy = false,
+  blockEscapeClose = false,
+  showCloseButton,
   title,
   subtitle,
   headerAccessory,
@@ -35,8 +40,11 @@ export function Modal({
   children,
 }: ModalProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const resolvedShowCloseButton = showCloseButton ?? variant !== "alertdialog";
+  const isAlert = variant === "alertdialog";
 
   const restoreFocus = (): void => {
     const previous = previousFocusRef.current;
@@ -81,16 +89,21 @@ export function Modal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-backdrop" />
+        <Dialog.Overlay
+          className={`modal-backdrop${isAlert ? " modal-backdrop--alert" : ""}`}
+        />
         <Dialog.Content
           ref={contentRef}
-          className={`modal-dialog${wide ? " modal-dialog--wide" : ""}`}
+          className={`modal-dialog${wide ? " modal-dialog--wide" : ""}${isAlert ? " modal-dialog--alert" : ""}`}
           role={variant}
           tabIndex={-1}
           onOpenAutoFocus={(event) => {
             if (initialFocusRef?.current) {
               event.preventDefault();
               initialFocusRef.current.focus();
+            } else if (resolvedShowCloseButton && closeBtnRef.current) {
+              event.preventDefault();
+              closeBtnRef.current.focus();
             }
           }}
           onCloseAutoFocus={(event) => {
@@ -100,7 +113,7 @@ export function Modal({
             }
           }}
           onEscapeKeyDown={(event) => {
-            if (busy) {
+            if (busy || blockEscapeClose) {
               event.preventDefault();
             }
           }}
@@ -115,9 +128,9 @@ export function Modal({
             }
           }}
         >
-          {headerAccessory || subtitle ? (
+          {headerAccessory || subtitle || resolvedShowCloseButton ? (
             <div className="modal-dialog__header">
-              <div>
+              <div className="modal-dialog__header-main">
                 <Dialog.Title className="modal-dialog__title">
                   {title}
                 </Dialog.Title>
@@ -125,7 +138,22 @@ export function Modal({
                   <p className="page-header__subtitle">{subtitle}</p>
                 ) : null}
               </div>
-              {headerAccessory ?? null}
+              <div className="modal-dialog__header-right">
+                {headerAccessory ?? null}
+                {resolvedShowCloseButton ? (
+                  <button
+                    ref={closeBtnRef}
+                    type="button"
+                    className="modal-dialog__close"
+                    aria-label="Đóng hộp thoại"
+                    title="Đóng hộp thoại"
+                    disabled={busy}
+                    onClick={onClose}
+                  >
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : (
             <Dialog.Title className="modal-dialog__title">{title}</Dialog.Title>

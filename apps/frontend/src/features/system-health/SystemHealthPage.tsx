@@ -374,7 +374,7 @@ export function SystemHealthPage({
                   <div className="health-kpi-card__badge-row">
                     <WorkerStatusBadge status={health.worker_status} />
                   </div>
-                  <span className="health-kpi-card__sub">
+                  <span className="health-kpi-card__sub tabular-nums">
                     Cập nhật server: {formatLocalTime(health.server_time)}
                   </span>
                 </article>
@@ -398,12 +398,12 @@ export function SystemHealthPage({
                   <div className="kpi-card__label">
                     <span>Tiến trình Worker (PID / RAM)</span>
                   </div>
-                  <div className="health-kpi-card__value-sm mono">
+                  <div className="health-kpi-card__value-sm mono tabular-nums">
                     {health.worker_pid !== null
                       ? `PID ${health.worker_pid}`
                       : "—"}
                   </div>
-                  <span className="health-kpi-card__sub mono">
+                  <span className="health-kpi-card__sub mono tabular-nums">
                     RSS:{" "}
                     {health.worker_rss_mb !== null
                       ? `${health.worker_rss_mb.toFixed(1)} MB`
@@ -414,9 +414,9 @@ export function SystemHealthPage({
                 <article className="kpi-card">
                   <div className="kpi-card__label">
                     <span>Dung lượng ảnh bằng chứng</span>
-                    <span className="mono">{storagePercent}%</span>
+                    <span className="mono tabular-nums">{storagePercent}%</span>
                   </div>
-                  <div className="health-kpi-card__value-sm mono">
+                  <div className="health-kpi-card__value-sm mono tabular-nums">
                     {health.snapshot_storage_used_mb} /{" "}
                     {health.snapshot_quota_mb} MB
                   </div>
@@ -445,7 +445,7 @@ export function SystemHealthPage({
                   <div className="kpi-card__label">
                     <span>Phiên bản cấu hình</span>
                   </div>
-                  <div className="health-kpi-card__value-sm mono">
+                  <div className="health-kpi-card__value-sm mono tabular-nums">
                     v{health.config_version}
                   </div>
                   <span className="health-kpi-card__sub">

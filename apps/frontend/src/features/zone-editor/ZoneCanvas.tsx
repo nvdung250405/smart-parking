@@ -6,6 +6,7 @@ import {
   Hand,
   Minus,
   Plus,
+  Redo2,
   RefreshCw,
   Trash2,
   Undo2,
@@ -13,6 +14,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -27,6 +29,7 @@ import {
   normalizedToPixel,
   pixelToNormalized,
   polygonCentroid,
+  roundNormalized,
   translatePolygonClamped,
 } from "../../lib/geometry";
 
@@ -44,12 +47,20 @@ export interface ZoneCanvasProps {
   activeZoneType: ZoneType;
   draftPolygon: readonly NormalizedPoint[];
   draftClosed: boolean;
+  canUndo?: boolean | undefined;
+  canRedo?: boolean | undefined;
   onSelectZone: (zone: ZoneResponse) => void;
   onAddDraftPoint: (point: NormalizedPoint) => void;
-  onUndoDraftPoint: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onClearDraft: () => void;
   onCloseDraft: () => void;
   onMoveVertex: (index: number, point: NormalizedPoint) => void;
+  onPreviewVertex?: ((index: number, point: NormalizedPoint) => void) | undefined;
+  onPreviewPolygon?: ((nextPolygon: NormalizedPoint[]) => void) | undefined;
+  onCommitPolygon?:
+    | ((before: readonly NormalizedPoint[], after: readonly NormalizedPoint[]) => void)
+    | undefined;
   onTranslatePolygon: (nextPolygon: NormalizedPoint[]) => void;
   onReloadSnapshot: () => void;
 }
@@ -58,6 +69,14 @@ interface PolygonDragState {
   pointerId: number;
   startPoint: NormalizedPoint;
   startPolygon: readonly NormalizedPoint[];
+  lastPolygon: readonly NormalizedPoint[];
+}
+
+interface VertexDragState {
+  pointerId: number;
+  index: number;
+  startPolygon: readonly NormalizedPoint[];
+  lastPolygon: readonly NormalizedPoint[];
 }
 
 interface PanDragState {
@@ -68,12 +87,36 @@ interface PanDragState {
   startScrollTop: number;
 }
 
+interface PointerViewportPosition {
+  inside: boolean;
+  offsetX: number;
+  offsetY: number;
+}
+
+interface ZoomAnchor {
+  offsetX: number;
+  offsetY: number;
+}
+
+interface PendingScrollAnchor {
+  u: number;
+  v: number;
+  anchorX: number;
+  anchorY: number;
+}
+
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
-const ZOOM_STEP = 0.5;
+const MAX_ZOOM = 5;
+const BUTTON_ZOOM_STEP = 0.5;
+const WHEEL_ZOOM_STEP = 0.25;
 
 function clampZoom(value: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 10) / 10));
+  const snapped = Math.round(value * 20) / 20;
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, snapped));
+}
+
+function clampScroll(value: number, max: number): number {
+  return Math.min(Math.max(0, max), Math.max(0, value));
 }
 
 function estimatePillWidth(text: string): number {
@@ -92,27 +135,52 @@ export function ZoneCanvas({
   activeZoneType,
   draftPolygon,
   draftClosed,
+  canUndo = false,
+  canRedo = false,
   onSelectZone,
   onAddDraftPoint,
-  onUndoDraftPoint,
+  onUndo,
+  onRedo,
   onClearDraft,
   onCloseDraft,
   onMoveVertex,
+  onPreviewVertex,
+  onPreviewPolygon,
+  onCommitPolygon,
   onTranslatePolygon,
   onReloadSnapshot,
 }: ZoneCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const polygonDragRef = useRef<PolygonDragState | null>(null);
+  const vertexDragRef = useRef<VertexDragState | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
+  const pointerPosRef = useRef<PointerViewportPosition>({
+    inside: false,
+    offsetX: 0,
+    offsetY: 0,
+  });
+  const pendingScrollAnchorRef = useRef<PendingScrollAnchor | null>(null);
   const zoomRef = useRef(MIN_ZOOM);
 
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [activeVertexIndex, setActiveVertexIndex] = useState<number | null>(null);
   const [isDraggingPolygon, setIsDraggingPolygon] = useState(false);
   const [zoom, setZoom] = useState(MIN_ZOOM);
   const [panMode, setPanMode] = useState(false);
+  const [spacePanHeld, setSpacePanHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
+
+  useEffect(() => {
+    setActiveVertexIndex(null);
+  }, [cameraId, selectedZoneId, mode]);
+
+  useEffect(() => {
+    if (activeVertexIndex !== null && activeVertexIndex >= draftPolygon.length) {
+      setActiveVertexIndex(null);
+    }
+  }, [activeVertexIndex, draftPolygon.length]);
 
   useEffect(() => {
     zoomRef.current = zoom;
@@ -127,6 +195,7 @@ export function ZoneCanvas({
   } = useContainedMediaRect();
 
   const activePanMode = zoom > MIN_ZOOM && panMode;
+  const effectivePanMode = zoom > MIN_ZOOM && (panMode || spacePanHeld);
 
   useEffect(() => {
     resetNaturalSize();
@@ -138,21 +207,102 @@ export function ZoneCanvas({
     }
   }, [blobUrl, resetNaturalSize]);
 
-  const applyZoom = useCallback((nextValue: number) => {
-    const clamped = clampZoom(nextValue);
-    zoomRef.current = clamped;
-    setZoom(clamped);
-    if (clamped <= MIN_ZOOM) {
-      setPanMode(false);
-      setIsPanning(false);
-      panDragRef.current = null;
-      const viewportEl = viewportRef.current;
-      if (viewportEl) {
-        viewportEl.scrollLeft = 0;
-        viewportEl.scrollTop = 0;
+  const applyZoom = useCallback(
+    (nextValue: number, anchor?: ZoomAnchor | null) => {
+      const clamped = clampZoom(nextValue);
+      const prevZoom = zoomRef.current;
+
+      if (clamped <= MIN_ZOOM) {
+        pendingScrollAnchorRef.current = null;
+        zoomRef.current = clamped;
+        setZoom(clamped);
+        setPanMode(false);
+        setSpacePanHeld(false);
+        setIsPanning(false);
+        panDragRef.current = null;
+        const viewportEl = viewportRef.current;
+        if (viewportEl) {
+          viewportEl.scrollLeft = 0;
+          viewportEl.scrollTop = 0;
+        }
+        return;
       }
+
+      const viewportEl = viewportRef.current;
+      const frameEl = frameRef.current;
+      if (viewportEl && frameEl && clamped !== prevZoom) {
+        const vpW = viewportEl.clientWidth;
+        const vpH = viewportEl.clientHeight;
+        const frameW = frameEl.clientWidth;
+        const frameH = frameEl.clientHeight;
+
+        if (vpW > 0 && vpH > 0 && frameW > 0 && frameH > 0) {
+          let anchorX: number;
+          let anchorY: number;
+          if (anchor) {
+            anchorX = anchor.offsetX;
+            anchorY = anchor.offsetY;
+          } else if (pointerPosRef.current.inside) {
+            anchorX = pointerPosRef.current.offsetX;
+            anchorY = pointerPosRef.current.offsetY;
+          } else {
+            anchorX = vpW / 2;
+            anchorY = vpH / 2;
+          }
+
+          pendingScrollAnchorRef.current = {
+            u: (viewportEl.scrollLeft + anchorX) / frameW,
+            v: (viewportEl.scrollTop + anchorY) / frameH,
+            anchorX,
+            anchorY,
+          };
+        }
+      }
+
+      zoomRef.current = clamped;
+      setZoom(clamped);
+    },
+    [frameRef],
+  );
+
+  useLayoutEffect(() => {
+    const viewportEl = viewportRef.current;
+    const frameEl = frameRef.current;
+    if (!viewportEl) {
+      pendingScrollAnchorRef.current = null;
+      return;
     }
-  }, []);
+
+    if (zoom <= MIN_ZOOM) {
+      pendingScrollAnchorRef.current = null;
+      viewportEl.scrollLeft = 0;
+      viewportEl.scrollTop = 0;
+      return;
+    }
+
+    const pending = pendingScrollAnchorRef.current;
+    if (!pending || !frameEl) {
+      return;
+    }
+    pendingScrollAnchorRef.current = null;
+
+    const newFrameW = frameEl.clientWidth;
+    const newFrameH = frameEl.clientHeight;
+    if (newFrameW <= 0 || newFrameH <= 0) {
+      return;
+    }
+
+    const maxScrollLeft = Math.max(0, newFrameW - viewportEl.clientWidth);
+    const maxScrollTop = Math.max(0, newFrameH - viewportEl.clientHeight);
+    viewportEl.scrollLeft = clampScroll(
+      pending.u * newFrameW - pending.anchorX,
+      maxScrollLeft,
+    );
+    viewportEl.scrollTop = clampScroll(
+      pending.v * newFrameH - pending.anchorY,
+      maxScrollTop,
+    );
+  }, [zoom, frameRef]);
 
   useEffect(() => {
     applyZoom(MIN_ZOOM);
@@ -165,12 +315,13 @@ export function ZoneCanvas({
     }
 
     const handleWheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey) {
-        return;
-      }
       event.preventDefault();
-      const delta = event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
-      applyZoom(zoomRef.current + delta);
+      const rect = viewportEl.getBoundingClientRect();
+      const offsetX = event.clientX - rect.left;
+      const offsetY = event.clientY - rect.top;
+      pointerPosRef.current = { inside: true, offsetX, offsetY };
+      const delta = event.deltaY < 0 ? WHEEL_ZOOM_STEP : -WHEEL_ZOOM_STEP;
+      applyZoom(zoomRef.current + delta, { offsetX, offsetY });
     };
 
     viewportEl.addEventListener("wheel", handleWheel, { passive: false });
@@ -200,21 +351,17 @@ export function ZoneCanvas({
   const isActivelyDrawing =
     mode === "draw" && !draftClosed && draftPolygon.length > 0;
   const canAddPoint =
-    !activePanMode &&
+    !effectivePanMode &&
     mode === "draw" &&
     !draftClosed &&
     !drawingDisabled &&
     blobUrl !== null;
   const canDragPolygon =
-    !activePanMode &&
+    !effectivePanMode &&
     (mode === "edit" || draftClosed) &&
     draftPolygon.length >= 3;
 
   useEffect(() => {
-    if (mode !== "draw" || draftClosed) {
-      return;
-    }
-
     const handleKeyDown = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null;
       if (
@@ -229,15 +376,73 @@ export function ZoneCanvas({
       if (document.querySelector('[role="alertdialog"], [role="dialog"]')) {
         return;
       }
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "z"
-      ) {
-        if (draftPolygon.length > 0) {
+
+      if (event.code === "Space" || event.key === " ") {
+        if (target && (target.tagName === "BUTTON" || target.tagName === "A")) {
+          return;
+        }
+        if (pointerPosRef.current.inside || zoomRef.current > MIN_ZOOM) {
           event.preventDefault();
-          onUndoDraftPoint();
+          if (zoomRef.current > MIN_ZOOM) {
+            setSpacePanHeld(true);
+          }
+        }
+        return;
+      }
+
+      if (activeVertexIndex !== null && activeVertexIndex < draftPolygon.length) {
+        const step = event.shiftKey ? 0.02 : 0.005;
+        let dx = 0;
+        let dy = 0;
+        switch (event.key) {
+          case "ArrowLeft":
+            dx = -step;
+            break;
+          case "ArrowRight":
+            dx = step;
+            break;
+          case "ArrowUp":
+            dy = -step;
+            break;
+          case "ArrowDown":
+            dy = step;
+            break;
+        }
+        if (dx !== 0 || dy !== 0) {
+          const current = draftPolygon[activeVertexIndex];
+          if (current) {
+            event.preventDefault();
+            onMoveVertex(activeVertexIndex, [
+              roundNormalized(current[0] + dx),
+              roundNormalized(current[1] + dy),
+            ]);
+          }
+          return;
+        }
+      }
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const lowerKey = event.key.toLowerCase();
+        if (lowerKey === "z" && !event.shiftKey) {
+          if (canUndo) {
+            event.preventDefault();
+            onUndo();
+          }
+          return;
+        }
+        if ((lowerKey === "z" && event.shiftKey) || lowerKey === "y") {
+          if (canRedo) {
+            event.preventDefault();
+            onRedo();
+          }
+          return;
+        }
+      }
+
+      if (mode !== "draw" || draftClosed) {
+        if (event.key === "Escape" && activeVertexIndex !== null) {
+          event.preventDefault();
+          setActiveVertexIndex(null);
         }
         return;
       }
@@ -259,16 +464,35 @@ export function ZoneCanvas({
       }
     };
 
+    const handleKeyUp = (event: KeyboardEvent): void => {
+      if (event.code === "Space" || event.key === " ") {
+        setSpacePanHeld(false);
+      }
+    };
+
+    const handleWindowBlur = (): void => {
+      setSpacePanHeld(false);
+    };
+
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
     };
   }, [
+    activeVertexIndex,
+    canRedo,
+    canUndo,
+    draftPolygon,
     mode,
     draftClosed,
-    draftPolygon.length,
     drawingDisabled,
-    onUndoDraftPoint,
+    onMoveVertex,
+    onRedo,
+    onUndo,
     onClearDraft,
     onCloseDraft,
   ]);
@@ -276,8 +500,13 @@ export function ZoneCanvas({
   const handleViewportPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
-    if (!activePanMode) {
+    const isMiddlePan = zoom > MIN_ZOOM && event.button === 1;
+    const isPrimaryPan = effectivePanMode && event.button === 0;
+    if (!isMiddlePan && !isPrimaryPan) {
       return;
+    }
+    if (isMiddlePan) {
+      event.preventDefault();
     }
     const viewportEl = viewportRef.current;
     if (!viewportEl) {
@@ -303,13 +532,30 @@ export function ZoneCanvas({
   const handleViewportPointerMove = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
-    const pan = panDragRef.current;
     const viewportEl = viewportRef.current;
+    if (viewportEl) {
+      const rect = viewportEl.getBoundingClientRect();
+      pointerPosRef.current = {
+        inside: true,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
+      };
+    }
+
+    const pan = panDragRef.current;
     if (!pan || pan.pointerId !== event.pointerId || !viewportEl) {
       return;
     }
     viewportEl.scrollLeft = pan.startScrollLeft - (event.clientX - pan.startClientX);
     viewportEl.scrollTop = pan.startScrollTop - (event.clientY - pan.startClientY);
+  };
+
+  const handleViewportPointerLeave = (): void => {
+    pointerPosRef.current = {
+      inside: false,
+      offsetX: 0,
+      offsetY: 0,
+    };
   };
 
   const handleViewportPointerUp = (
@@ -334,7 +580,7 @@ export function ZoneCanvas({
       return;
     }
     const target = event.target as Element | null;
-    if (target?.getAttribute("data-interactive-zone") === "true") {
+    if (target?.closest('[data-interactive-zone="true"]')) {
       return;
     }
     const pt = clientToNormalized(event.clientX, event.clientY);
@@ -346,7 +592,7 @@ export function ZoneCanvas({
   const handlePolygonPointerDown = (
     event: ReactPointerEvent<SVGPolygonElement>,
   ): void => {
-    if (!canDragPolygon) {
+    if (!canDragPolygon || event.button === 1) {
       return;
     }
     event.stopPropagation();
@@ -354,10 +600,12 @@ export function ZoneCanvas({
     if (!startPoint) {
       return;
     }
+    const startPoly = draftPolygon.map((pt): NormalizedPoint => [pt[0], pt[1]]);
     polygonDragRef.current = {
       pointerId: event.pointerId,
       startPoint,
-      startPolygon: draftPolygon.map((pt): NormalizedPoint => [pt[0], pt[1]]),
+      startPolygon: startPoly,
+      lastPolygon: startPoly,
     };
     setIsDraggingPolygon(true);
     if (typeof event.currentTarget.setPointerCapture === "function") {
@@ -382,13 +630,20 @@ export function ZoneCanvas({
     }
     const dx = currentPoint[0] - drag.startPoint[0];
     const dy = currentPoint[1] - drag.startPoint[1];
-    onTranslatePolygon(translatePolygonClamped(drag.startPolygon, dx, dy));
+    const nextPoly = translatePolygonClamped(drag.startPolygon, dx, dy);
+    drag.lastPolygon = nextPoly;
+    if (onPreviewPolygon) {
+      onPreviewPolygon(nextPoly);
+    } else {
+      onTranslatePolygon(nextPoly);
+    }
   };
 
   const handlePolygonPointerUp = (
     event: ReactPointerEvent<SVGPolygonElement>,
   ): void => {
-    if (polygonDragRef.current?.pointerId !== event.pointerId) {
+    const drag = polygonDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
       return;
     }
     if (typeof event.currentTarget.releasePointerCapture === "function") {
@@ -400,13 +655,14 @@ export function ZoneCanvas({
     }
     polygonDragRef.current = null;
     setIsDraggingPolygon(false);
+    onCommitPolygon?.(drag.startPolygon, drag.lastPolygon);
   };
 
   const handleVertexPointerDown = (
     index: number,
     event: ReactPointerEvent<SVGCircleElement>,
   ): void => {
-    if (activePanMode) {
+    if (effectivePanMode || event.button === 1) {
       return;
     }
     event.stopPropagation();
@@ -419,6 +675,14 @@ export function ZoneCanvas({
       onCloseDraft();
       return;
     }
+    const startPoly = draftPolygon.map((pt): NormalizedPoint => [pt[0], pt[1]]);
+    vertexDragRef.current = {
+      pointerId: event.pointerId,
+      index,
+      startPolygon: startPoly,
+      lastPolygon: startPoly,
+    };
+    setActiveVertexIndex(index);
     setDraggingIndex(index);
     if (typeof event.currentTarget.setPointerCapture === "function") {
       try {
@@ -433,18 +697,28 @@ export function ZoneCanvas({
     index: number,
     event: ReactPointerEvent<SVGCircleElement>,
   ): void => {
-    if (draggingIndex !== index) {
+    const drag = vertexDragRef.current;
+    if (!drag || drag.index !== index || draggingIndex !== index) {
       return;
     }
     const pt = clientToNormalized(event.clientX, event.clientY);
     if (pt) {
-      onMoveVertex(index, pt);
+      const nextPoly = drag.lastPolygon.map((existing, i) =>
+        i === index ? pt : existing,
+      );
+      drag.lastPolygon = nextPoly;
+      if (onPreviewVertex) {
+        onPreviewVertex(index, pt);
+      } else {
+        onMoveVertex(index, pt);
+      }
     }
   };
 
   const handleVertexPointerUp = (
     event: ReactPointerEvent<SVGCircleElement>,
   ): void => {
+    const drag = vertexDragRef.current;
     if (typeof event.currentTarget.releasePointerCapture === "function") {
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
@@ -452,7 +726,11 @@ export function ZoneCanvas({
         // Ignore release errors.
       }
     }
+    vertexDragRef.current = null;
     setDraggingIndex(null);
+    if (drag) {
+      onCommitPolygon?.(drag.startPolygon, drag.lastPolygon);
+    }
   };
 
   const viewWidth = containerSize.width > 0 ? containerSize.width : 640;
@@ -473,76 +751,108 @@ export function ZoneCanvas({
     .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(" ");
 
-  const dimNonActiveLabels = mode === "edit" && selectedZoneId !== null;
+  const dimNonActiveZones = mode === "edit" && selectedZoneId !== null;
 
   return (
-    <section className="card zone-canvas" aria-label="Khung vẽ vùng đa giác">
+    <section className="card card--compact zone-canvas" aria-label="Khung vẽ vùng đa giác">
       <div className="zone-canvas__toolbar">
         <div className="zone-canvas__controls">
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={onUndoDraftPoint}
-            disabled={draftPolygon.length === 0 || draftClosed || mode === "edit"}
+          <span className="zone-canvas__mode-pill" data-mode={mode}>
+            {mode === "edit" ? "Đang sửa" : "Vẽ mới"}
+          </span>
+
+          <div
+            className="zone-canvas__segmented"
+            role="group"
+            aria-label="Lịch sử chỉnh sửa"
           >
-            <Undo2 size={14} aria-hidden="true" />
-            <span>Hoàn tác đỉnh</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={onClearDraft}
-            disabled={draftPolygon.length === 0 || mode === "edit"}
-          >
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Xóa nháp</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm btn--primary"
-            onClick={onCloseDraft}
-            disabled={
-              mode === "edit" ||
-              draftClosed ||
-              draftPolygon.length < 3 ||
-              drawingDisabled
-            }
-          >
-            <CheckSquare size={14} aria-hidden="true" />
-            <span>Đóng đa giác</span>
-          </button>
+            <button
+              type="button"
+              className="zone-canvas__seg-btn"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label="Hoàn tác"
+              title="Hoàn tác (Ctrl+Z)"
+            >
+              <Undo2 size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="zone-canvas__seg-btn"
+              onClick={onRedo}
+              disabled={!canRedo}
+              aria-label="Làm lại"
+              title="Làm lại (Ctrl+Shift+Z / Ctrl+Y)"
+            >
+              <Redo2 size={14} aria-hidden="true" />
+            </button>
+          </div>
+
+          {mode === "draw" ? (
+            <>
+              <button
+                type="button"
+                className="btn btn--sm zone-canvas__tool-btn"
+                onClick={onClearDraft}
+                disabled={draftPolygon.length === 0}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Xóa nháp</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm btn--primary zone-canvas__tool-btn"
+                onClick={onCloseDraft}
+                disabled={
+                  draftClosed || draftPolygon.length < 3 || drawingDisabled
+                }
+              >
+                <CheckSquare size={13} aria-hidden="true" />
+                <span>Đóng đa giác</span>
+              </button>
+            </>
+          ) : null}
         </div>
 
         <div className="zone-canvas__controls">
-          <div className="zone-canvas__zoom-group" role="group" aria-label="Thu phóng ảnh">
+          <div
+            className="zone-canvas__segmented zone-canvas__zoom-group"
+            role="group"
+            aria-label="Thu phóng ảnh"
+          >
             <button
               type="button"
-              className="btn btn--sm"
+              className="zone-canvas__seg-btn"
               aria-label="Thu nhỏ ảnh"
+              title="Thu nhỏ ảnh"
               onClick={() => {
-                applyZoom(zoom - ZOOM_STEP);
+                applyZoom(zoom - BUTTON_ZOOM_STEP);
               }}
               disabled={zoom <= MIN_ZOOM}
             >
-              <Minus size={14} aria-hidden="true" />
+              <Minus size={13} aria-hidden="true" />
             </button>
-            <span className="zone-canvas__zoom-value" aria-live="polite">
+            <span
+              className="zone-canvas__zoom-value tabular-nums"
+              aria-live="polite"
+            >
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
-              className="btn btn--sm"
+              className="zone-canvas__seg-btn"
               aria-label="Phóng to ảnh"
+              title="Phóng to ảnh"
               onClick={() => {
-                applyZoom(zoom + ZOOM_STEP);
+                applyZoom(zoom + BUTTON_ZOOM_STEP);
               }}
               disabled={zoom >= MAX_ZOOM}
             >
-              <Plus size={14} aria-hidden="true" />
+              <Plus size={13} aria-hidden="true" />
             </button>
             <button
               type="button"
-              className="btn btn--sm"
+              className="zone-canvas__seg-btn zone-canvas__seg-btn--text"
               onClick={() => {
                 applyZoom(MIN_ZOOM);
               }}
@@ -555,41 +865,43 @@ export function ZoneCanvas({
           {zoom > MIN_ZOOM ? (
             <button
               type="button"
-              className={`btn btn--sm${activePanMode ? " btn--primary" : ""}`}
+              className={`btn btn--sm zone-canvas__tool-btn${activePanMode ? " btn--primary" : ""}`}
               aria-pressed={activePanMode}
               onClick={() => {
                 setPanMode((prev) => !prev);
               }}
             >
-              <Hand size={14} aria-hidden="true" />
+              <Hand size={13} aria-hidden="true" />
               <span>Kéo ảnh</span>
             </button>
           ) : null}
 
           <button
             type="button"
-            className="btn btn--sm"
+            className="btn btn--sm zone-canvas__tool-btn"
             aria-pressed={!showLabels}
             onClick={() => {
               setShowLabels((prev) => !prev);
             }}
           >
             {showLabels ? (
-              <EyeOff size={14} aria-hidden="true" />
+              <EyeOff size={13} aria-hidden="true" />
             ) : (
-              <Eye size={14} aria-hidden="true" />
+              <Eye size={13} aria-hidden="true" />
             )}
             <span>{showLabels ? "Ẩn nhãn" : "Hiện nhãn"}</span>
           </button>
 
           <button
             type="button"
-            className="btn btn--sm"
+            className="btn btn--sm zone-canvas__tool-btn"
+            aria-label={snapshotLoading ? "Đang tải ảnh…" : "Tải lại ảnh"}
+            title="Tải lại ảnh"
             onClick={onReloadSnapshot}
             disabled={snapshotLoading}
           >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>{snapshotLoading ? "Đang tải ảnh…" : "Tải lại ảnh"}</span>
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{snapshotLoading ? "Đang tải…" : "Tải lại"}</span>
           </button>
         </div>
       </div>
@@ -611,15 +923,23 @@ export function ZoneCanvas({
 
       <div
         ref={viewportRef}
-        className={`zone-canvas__viewport${activePanMode ? " zone-canvas__viewport--pan" : ""}${isPanning ? " zone-canvas__viewport--panning" : ""}`}
+        className={`zone-canvas__viewport${effectivePanMode ? " zone-canvas__viewport--pan" : ""}${isPanning ? " zone-canvas__viewport--panning" : ""}`}
+        data-testid="zone-canvas-viewport"
+        onMouseDown={(event) => {
+          if (event.button === 1 && zoom > MIN_ZOOM) {
+            event.preventDefault();
+          }
+        }}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
+        onPointerLeave={handleViewportPointerLeave}
         onPointerUp={handleViewportPointerUp}
         onPointerCancel={handleViewportPointerUp}
       >
         <div
           className="media-frame zone-canvas__frame"
           ref={frameRef}
+          data-testid="zone-canvas-frame"
           style={{ width: `${zoom * 100}%` }}
         >
           {blobUrl ? (
@@ -638,7 +958,7 @@ export function ZoneCanvas({
                 {snapshotLoading
                   ? "Đang tải ảnh tham chiếu từ camera…"
                   : snapshotOffline
-                    ? "Chưa có khung hình tham chiếu (Camera OFFLINE)"
+                    ? "Chưa có khung hình tham chiếu (Camera mất kết nối)"
                     : "Không có ảnh tham chiếu"}
               </p>
               <p className="zone-canvas__placeholder-desc">
@@ -693,7 +1013,7 @@ export function ZoneCanvas({
                   className="zone-canvas__zone-group"
                   data-testid={`canvas-zone-${zone.zone_id}`}
                   onClick={(event) => {
-                    if (activePanMode || isActivelyDrawing) {
+                    if (effectivePanMode || isActivelyDrawing) {
                       return;
                     }
                     event.stopPropagation();
@@ -707,6 +1027,11 @@ export function ZoneCanvas({
                     strokeWidth={5}
                     strokeDasharray={isNoParking ? "8 5" : undefined}
                     strokeLinejoin="round"
+                    className={
+                      dimNonActiveZones
+                        ? "zone-canvas__polygon--dimmed"
+                        : undefined
+                    }
                     data-interactive-zone={isActivelyDrawing ? undefined : "true"}
                   />
                   <polygon
@@ -716,12 +1041,17 @@ export function ZoneCanvas({
                     strokeWidth={2.5}
                     strokeDasharray={isNoParking ? "8 5" : undefined}
                     strokeLinejoin="round"
+                    className={
+                      dimNonActiveZones
+                        ? "zone-canvas__polygon--dimmed"
+                        : undefined
+                    }
                     data-interactive-zone={isActivelyDrawing ? undefined : "true"}
                   />
                   {showLabels ? (
                     <g
                       className={
-                        dimNonActiveLabels
+                        dimNonActiveZones
                           ? "zone-canvas__label-group--dimmed"
                           : undefined
                       }
@@ -809,61 +1139,90 @@ export function ZoneCanvas({
               )
             ) : null}
 
-            {draftPixelPoints.map((pt, index) => (
-              <g key={index}>
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={7}
-                  fill="var(--media-bg)"
-                  stroke={activeStroke}
-                  strokeWidth={2.5}
-                  className="zone-canvas__handle"
-                  data-interactive-zone="true"
-                  data-testid={`draft-vertex-${index}`}
-                  onClick={(event) => {
-                    if (activePanMode) {
-                      return;
-                    }
-                    event.stopPropagation();
-                    if (
-                      index === 0 &&
-                      mode === "draw" &&
-                      !draftClosed &&
-                      draftPolygon.length >= 3
-                    ) {
-                      onCloseDraft();
-                    }
-                  }}
-                  onPointerDown={(event) => {
-                    handleVertexPointerDown(index, event);
-                  }}
-                  onPointerMove={(event) => {
-                    handleVertexPointerMove(index, event);
-                  }}
-                  onPointerUp={handleVertexPointerUp}
-                  onPointerCancel={handleVertexPointerUp}
-                />
-                <text
-                  x={pt.x}
-                  y={pt.y + 3.5}
-                  textAnchor="middle"
-                  className="zone-canvas__label-text zone-canvas__handle-text"
-                >
-                  {index + 1}
-                </text>
-              </g>
-            ))}
+            {draftPixelPoints.map((pt, index) => {
+              const isActiveVertex = activeVertexIndex === index;
+              return (
+                <g key={index}>
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={12}
+                    fill="transparent"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Đỉnh ${index + 1}`}
+                    aria-pressed={isActiveVertex}
+                    className="zone-canvas__handle"
+                    data-interactive-zone="true"
+                    data-testid={`draft-vertex-${index}`}
+                    onFocus={() => {
+                      setActiveVertexIndex(index);
+                    }}
+                    onClick={(event) => {
+                      if (effectivePanMode) {
+                        return;
+                      }
+                      event.stopPropagation();
+                      setActiveVertexIndex(index);
+                      if (
+                        index === 0 &&
+                        mode === "draw" &&
+                        !draftClosed &&
+                        draftPolygon.length >= 3
+                      ) {
+                        onCloseDraft();
+                      }
+                    }}
+                    onPointerDown={(event) => {
+                      handleVertexPointerDown(index, event);
+                    }}
+                    onPointerMove={(event) => {
+                      handleVertexPointerMove(index, event);
+                    }}
+                    onPointerUp={handleVertexPointerUp}
+                    onPointerCancel={handleVertexPointerUp}
+                  />
+                  {isActiveVertex ? (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={8.5}
+                      fill="none"
+                      stroke="var(--focus-ring)"
+                      strokeWidth={2}
+                      pointerEvents="none"
+                    />
+                  ) : null}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={5.5}
+                    fill="var(--media-bg)"
+                    stroke={activeStroke}
+                    strokeWidth={2}
+                    pointerEvents="none"
+                  />
+                  <text
+                    x={pt.x}
+                    y={pt.y + 3}
+                    textAnchor="middle"
+                    className="zone-canvas__label-text zone-canvas__handle-text"
+                  >
+                    {index + 1}
+                  </text>
+                </g>
+              );
+            })}
           </svg>
         </div>
       </div>
 
       <p className="field-hint zone-canvas__hint">
         {mode === "edit"
-          ? "Chế độ chỉnh sửa: kéo đỉnh, kéo cả đa giác, dùng Ctrl + cuộn chuột hoặc nút thu phóng, hoặc tinh chỉnh bằng bảng tọa độ."
+          ? "Kéo đỉnh hoặc cả vùng để chỉnh · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"
           : draftClosed
-            ? "Đã đóng đa giác. Bạn có thể kéo các đỉnh hoặc kéo cả vùng để tinh chỉnh rồi nhấn Lưu vùng."
-            : "Chế độ vẽ mới: nhấp vào ảnh tham chiếu để thêm đỉnh (tối thiểu 3 đỉnh), sau đó nhấn \"Đóng đa giác\" hoặc nhập trực tiếp tọa độ bên phải."}
+            ? "Đã đóng đa giác — kéo đỉnh để tinh chỉnh · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"
+            : "Nhấp ảnh để thêm đỉnh (≥ 3) · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"}
       </p>
     </section>
   );

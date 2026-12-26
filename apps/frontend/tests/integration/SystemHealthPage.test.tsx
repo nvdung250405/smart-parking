@@ -160,13 +160,11 @@ describe("SystemHealthPage", () => {
     const logsSection = screen.getByRole("region", {
       name: "Nhật ký hệ thống và camera",
     });
+    const labelMatches = await within(logsSection).findAllByText("Đổi kết nối");
+    expect(labelMatches.length).toBeGreaterThanOrEqual(2);
     expect(
-      (
-        await within(logsSection).findAllByText(
-          "Đổi kết nối (CONNECTIVITY_CHANGE)",
-        )
-      ).length,
-    ).toBeGreaterThanOrEqual(2);
+      labelMatches.some((el) => el.getAttribute("title") === "CONNECTIVITY_CHANGE"),
+    ).toBe(true);
   });
 
   it("opens ConfirmDialog before sending DELETE /api/v1/cameras/{id}", async () => {

@@ -23,11 +23,23 @@ export interface StatusBadgeProps {
   tone: BadgeTone;
   icon: ReactNode;
   label: string;
+  title?: string | undefined;
+  dataStatus?: string | undefined;
 }
 
-export function StatusBadge({ tone, icon, label }: StatusBadgeProps) {
+export function StatusBadge({
+  tone,
+  icon,
+  label,
+  title,
+  dataStatus,
+}: StatusBadgeProps) {
   return (
-    <span className={`badge badge--${tone}`}>
+    <span
+      className={`badge badge--${tone}`}
+      title={title}
+      data-status={dataStatus}
+    >
       <span className="badge__symbol" aria-hidden="true">
         {icon}
       </span>
@@ -75,7 +87,9 @@ export function ConnectivityBadge({
       <StatusBadge
         tone="empty"
         icon={<Wifi size={14} aria-hidden="true" />}
-        label="ONLINE"
+        label="Trực tuyến"
+        title="ONLINE"
+        dataStatus="ONLINE"
       />
     );
   }
@@ -83,7 +97,9 @@ export function ConnectivityBadge({
     <StatusBadge
       tone="occupied"
       icon={<WifiOff size={14} aria-hidden="true" />}
-      label="OFFLINE"
+      label="Mất kết nối"
+      title="OFFLINE"
+      dataStatus="OFFLINE"
     />
   );
 }
@@ -95,7 +111,9 @@ export function ViolationStatusBadge({ status }: { status: ViolationStatus }) {
         <StatusBadge
           tone="violation"
           icon={<AlertTriangle size={14} aria-hidden="true" />}
-          label="Mở"
+          label="Đang mở"
+          title="OPEN"
+          dataStatus="OPEN"
         />
       );
     case "ACKNOWLEDGED":
@@ -104,6 +122,8 @@ export function ViolationStatusBadge({ status }: { status: ViolationStatus }) {
           tone="info"
           icon={<Clock size={14} aria-hidden="true" />}
           label="Đã xác nhận"
+          title="ACKNOWLEDGED"
+          dataStatus="ACKNOWLEDGED"
         />
       );
     case "RESOLVED":
@@ -112,6 +132,8 @@ export function ViolationStatusBadge({ status }: { status: ViolationStatus }) {
           tone="empty"
           icon={<CheckCircle2 size={14} aria-hidden="true" />}
           label="Đã đóng"
+          title="RESOLVED"
+          dataStatus="RESOLVED"
         />
       );
   }
@@ -124,7 +146,9 @@ export function WorkerStatusBadge({ status }: { status: WorkerStatus }) {
         <StatusBadge
           tone="empty"
           icon={<CheckCircle2 size={14} aria-hidden="true" />}
-          label="READY"
+          label="Sẵn sàng"
+          title="READY"
+          dataStatus="READY"
         />
       );
     case "NO_CAMERAS":
@@ -132,7 +156,9 @@ export function WorkerStatusBadge({ status }: { status: WorkerStatus }) {
         <StatusBadge
           tone="unknown"
           icon={<CircleOff size={14} aria-hidden="true" />}
-          label="NO_CAMERAS"
+          label="Chưa có camera"
+          title="NO_CAMERAS"
+          dataStatus="NO_CAMERAS"
         />
       );
     case "DEGRADED":
@@ -140,7 +166,9 @@ export function WorkerStatusBadge({ status }: { status: WorkerStatus }) {
         <StatusBadge
           tone="violation"
           icon={<AlertTriangle size={14} aria-hidden="true" />}
-          label="DEGRADED"
+          label="Giảm hiệu năng"
+          title="DEGRADED"
+          dataStatus="DEGRADED"
         />
       );
   }

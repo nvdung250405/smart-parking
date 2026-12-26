@@ -30,6 +30,7 @@ export function ConfirmDialog({
     <Modal
       open={open}
       variant="alertdialog"
+      showCloseButton={false}
       busy={busy}
       title={title}
       description={message}

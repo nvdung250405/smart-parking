@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import type {
   SlotStatus,
   SlotStatusDetail,
@@ -57,6 +57,13 @@ function estimatePillWidth(text: string): number {
   return Math.max(44, Math.round(text.length * 7.2 + 16));
 }
 
+interface HoveredTip {
+  x: number;
+  y: number;
+  text: string;
+  stroke: string;
+}
+
 export const PolygonOverlay = memo(function PolygonOverlay({
   slots,
   noParkingZones = [],
@@ -65,6 +72,14 @@ export const PolygonOverlay = memo(function PolygonOverlay({
   rect,
   containerSize,
 }: PolygonOverlayProps) {
+  const [hoveredTip, setHoveredTip] = useState<HoveredTip | null>(null);
+
+  useEffect(() => {
+    if (showLabels) {
+      setHoveredTip(null);
+    }
+  }, [showLabels]);
+
   const viewWidth = containerSize.width > 0 ? containerSize.width : 640;
   const viewHeight = containerSize.height > 0 ? containerSize.height : 360;
   const effectiveRect: PixelRect =
@@ -102,6 +117,11 @@ export const PolygonOverlay = memo(function PolygonOverlay({
           showSublabel ? estimatePillWidth(style.statusText) : 0,
         );
         const pillHeight = showSublabel ? 32 : 20;
+        const confidenceSuffix =
+          effectiveStatus !== "UNKNOWN" && slot.confidence !== null
+            ? ` · ${Math.round(slot.confidence * 100)}%`
+            : "";
+        const datatipText = `${style.symbol} ${slot.label} · ${style.statusText}${confidenceSuffix}`;
 
         return (
           <g
@@ -122,6 +142,26 @@ export const PolygonOverlay = memo(function PolygonOverlay({
               stroke={style.stroke}
               strokeWidth={2.5}
               strokeLinejoin="round"
+              className={!showLabels ? "polygon-overlay__interactive" : undefined}
+              onMouseEnter={
+                !showLabels
+                  ? () => {
+                      setHoveredTip({
+                        x: center.x,
+                        y: center.y,
+                        text: datatipText,
+                        stroke: style.stroke,
+                      });
+                    }
+                  : undefined
+              }
+              onMouseLeave={
+                !showLabels
+                  ? () => {
+                      setHoveredTip(null);
+                    }
+                  : undefined
+              }
             />
             {showLabels ? (
               <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
@@ -193,6 +233,26 @@ export const PolygonOverlay = memo(function PolygonOverlay({
               strokeWidth={2.5}
               strokeDasharray="8 5"
               strokeLinejoin="round"
+              className={!showLabels ? "polygon-overlay__interactive" : undefined}
+              onMouseEnter={
+                !showLabels
+                  ? () => {
+                      setHoveredTip({
+                        x: center.x,
+                        y: center.y,
+                        text: `! ${zone.label} · Vùng cấm đỗ`,
+                        stroke: "var(--overlay-noparking-stroke)",
+                      });
+                    }
+                  : undefined
+              }
+              onMouseLeave={
+                !showLabels
+                  ? () => {
+                      setHoveredTip(null);
+                    }
+                  : undefined
+              }
             />
             {showLabels ? (
               <g transform={`translate(${center.x.toFixed(1)}, ${center.y.toFixed(1)})`}>
@@ -219,6 +279,48 @@ export const PolygonOverlay = memo(function PolygonOverlay({
           </g>
         );
       })}
+      {!showLabels && hoveredTip
+        ? (() => {
+            const tipWidth = estimatePillWidth(hoveredTip.text);
+            const tipHeight = 22;
+            const halfW = tipWidth / 2;
+            const clampedX = Math.min(
+              Math.max(hoveredTip.x, halfW + 4),
+              Math.max(halfW + 4, viewWidth - halfW - 4),
+            );
+            const clampedY = Math.min(
+              Math.max(hoveredTip.y, tipHeight / 2 + 4),
+              Math.max(tipHeight / 2 + 4, viewHeight - tipHeight / 2 - 4),
+            );
+            return (
+              <g
+                className="polygon-overlay__datatip"
+                data-testid="polygon-datatip"
+                transform={`translate(${clampedX.toFixed(1)}, ${clampedY.toFixed(1)})`}
+                pointerEvents="none"
+              >
+                <rect
+                  x={-halfW}
+                  y={-tipHeight / 2}
+                  width={tipWidth}
+                  height={tipHeight}
+                  rx={5}
+                  className="overlay-label-bg"
+                  stroke={hoveredTip.stroke}
+                  strokeWidth={1.25}
+                />
+                <text
+                  x={0}
+                  y={4}
+                  textAnchor="middle"
+                  className="overlay-label-text"
+                >
+                  {hoveredTip.text}
+                </text>
+              </g>
+            );
+          })()
+        : null}
     </svg>
   );
 });

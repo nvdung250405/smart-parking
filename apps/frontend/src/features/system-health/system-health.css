@@ -55,8 +55,8 @@
 
 .health-tabs__trigger[data-state="active"] {
   background-color: var(--bg-surface);
-  color: var(--brand-primary);
-  border-color: var(--border-strong);
+  color: var(--text-brand);
+  border-color: var(--brand-border-subtle);
   box-shadow: var(--shadow-sm);
 }
 
