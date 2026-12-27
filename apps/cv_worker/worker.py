@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import os
 import re
 import signal
@@ -47,6 +48,8 @@ _BATCH_RETRY_BACKOFF_SEC = (0.5, 1.0, 2.0, 5.0)
 _UPLOAD_FAIL_WARN_INTERVAL_SEC = 5.0
 MAX_BATCH_EVENTS = 100
 MAX_PENDING_EVENTS = 500
+DEFAULT_CPU_MAX_FPS = 1.5
+_UNLIMITED_FPS_VALUES = frozenset({"0", "none", "off", "unlimited"})
 _WIN32_DLL_LOCK = threading.Lock()
 _WIN32_KERNEL32: Any = None
 _WIN32_PSAPI: Any = None
@@ -69,6 +72,31 @@ def resolve_worker_id(env: Mapping[str, str] | None = None) -> str:
     """Resolve non-empty worker ID from environment or generate a random fallback."""
     source = os.environ if env is None else env
     return source.get("APP_WORKER_ID", "").strip() or f"wrk-{uuid4().hex[:8]}"
+
+
+def resolve_worker_max_fps(
+    provider: ExecutionProviderName,
+    env: Mapping[str, str] | None = None,
+) -> float | None:
+    """Resolve per-camera max inference FPS from APP_WORKER_MAX_FPS or provider default."""
+    source = os.environ if env is None else env
+    raw_val = source.get("APP_WORKER_MAX_FPS")
+    if raw_val is None:
+        for key, value in source.items():
+            if key.upper() == "APP_WORKER_MAX_FPS":
+                raw_val = value
+                break
+    cleaned = (raw_val or "").strip().lower()
+    if cleaned in _UNLIMITED_FPS_VALUES:
+        return None
+    if cleaned:
+        try:
+            parsed = float(cleaned)
+        except ValueError:
+            parsed = float("nan")
+        if math.isfinite(parsed):
+            return None if parsed <= 0.0 else parsed
+    return DEFAULT_CPU_MAX_FPS if provider == "CPU" else None
 
 
 def _cap_pending_events(
@@ -354,6 +382,7 @@ class _CameraPipelineState:
     last_frame_at: str | None = None
     last_heartbeat_mono: float = 0.0
     last_processed_mono: float | None = None
+    last_infer_mono: float | None = None
     fps: float = 0.0
     inference_ms: float = 0.0
     pending_events: list[dict[str, Any]] = field(default_factory=list)
@@ -397,6 +426,7 @@ class CVWorkerApp:
         heartbeat_interval_sec: float = 2.0,
         poll_interval_sec: float = 0.05,
         reader_factory: ReaderFactory | None = None,
+        max_fps: float | None = None,
     ) -> None:
         self._reporter = reporter
         self._detector = detector
@@ -404,6 +434,11 @@ class CVWorkerApp:
         self._heartbeat_interval_sec = max(0.1, heartbeat_interval_sec)
         self._poll_interval_sec = max(0.005, poll_interval_sec)
         self._reader_factory = reader_factory or CameraStreamReader
+        self._min_infer_interval_sec: float = (
+            (1.0 / float(max_fps))
+            if (max_fps is not None and math.isfinite(max_fps) and max_fps > 0.0)
+            else 0.0
+        )
         self._stop_event = threading.Event()
         self._config_version: int = 0
         self._settings = EngineSettings()
@@ -500,6 +535,7 @@ class CVWorkerApp:
                 existing.connectivity = "OFFLINE"
                 existing.last_frame_at = None
                 existing.last_processed_mono = None
+                existing.last_infer_mono = None
                 existing.fps = 0.0
                 existing.pending_events.clear()
                 _reset_retry_state(existing)
@@ -582,92 +618,100 @@ class CVWorkerApp:
                     }
                 )
 
-        captured = pipeline.reader.buffer.pop_latest()
-        if captured is not None:
-            detections = self._detector.detect(captured.frame_bgr)
-            pipeline.inference_ms = float(detections.inference_ms)
+        throttled = (
+            self._min_infer_interval_sec > 0.0
+            and pipeline.last_infer_mono is not None
+            and (current_mono - pipeline.last_infer_mono) < self._min_infer_interval_sec
+        )
 
-            if pipeline.connectivity != "ONLINE":
-                prev_conn = pipeline.connectivity
-                pipeline.connectivity = "ONLINE"
-                pipeline.pending_events.append(
-                    {
-                        "event_id": _new_event_id("con"),
-                        "event_type": "CONNECTIVITY_CHANGE",
-                        "occurred_at": captured.captured_utc,
-                        "previous_connectivity": prev_conn,
-                        "new_connectivity": "ONLINE",
-                        "message": "Camera stream connected and delivering frames.",
-                    }
-                )
+        if not throttled:
+            captured = pipeline.reader.buffer.pop_latest()
+            if captured is not None:
+                pipeline.last_infer_mono = current_mono
+                detections = self._detector.detect(captured.frame_bgr)
+                pipeline.inference_ms = float(detections.inference_ms)
 
-            pipeline.last_frame_at = captured.captured_utc
-            if pipeline.last_processed_mono is not None:
-                dt = captured.captured_mono - pipeline.last_processed_mono
-                if dt > 1e-4:
-                    inst_fps = 1.0 / dt
-                    if pipeline.fps <= 0.0:
-                        pipeline.fps = inst_fps
-                    else:
-                        pipeline.fps = 0.7 * pipeline.fps + 0.3 * inst_fps
-            pipeline.last_processed_mono = captured.captured_mono
-
-            step_result = pipeline.engine.process_frame_detections(
-                detections.vehicles,
-                captured.captured_mono,
-                captured.captured_utc,
-            )
-            pipeline.pending_events.extend(
-                _step_result_to_events(
-                    step_result,
-                    now_utc=captured.captured_utc,
-                    frame_bgr=captured.frame_bgr,
-                    vehicles=detections.vehicles,
-                    persons=detections.persons,
-                    zones_by_id=pipeline.zones_by_id,
-                    bottom_band_ratio=self._settings.bottom_band_ratio,
-                )
-            )
-
-            if pipeline.stream_needed:
-                try:
-                    jpeg_bytes = encode_jpeg_bounded(captured.frame_bgr, max_height=720)
-                    uploaded = self._reporter.upload_frame(pipeline.camera_id, jpeg_bytes)
-                    if not uploaded and (
-                        pipeline.last_upload_warn_mono <= 0.0
-                        or current_mono - pipeline.last_upload_warn_mono
-                        >= _UPLOAD_FAIL_WARN_INTERVAL_SEC
-                    ):
-                        pipeline.last_upload_warn_mono = current_mono
-                        LOGGER.warning(
-                            "Upload frame returned non-2xx status for camera_id=%s",
-                            pipeline.camera_id,
-                        )
-                except Exception as exc:
-                    LOGGER.warning(
-                        "Failed to upload frame for camera_id=%s type=%s error=%s",
-                        pipeline.camera_id,
-                        type(exc).__name__,
-                        mask_sensitive_text(str(exc)),
+                if pipeline.connectivity != "ONLINE":
+                    prev_conn = pipeline.connectivity
+                    pipeline.connectivity = "ONLINE"
+                    pipeline.pending_events.append(
+                        {
+                            "event_id": _new_event_id("con"),
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": captured.captured_utc,
+                            "previous_connectivity": prev_conn,
+                            "new_connectivity": "ONLINE",
+                            "message": "Camera stream connected and delivering frames.",
+                        }
                     )
-        elif pipeline.connectivity == "ONLINE":
-            offline_result = pipeline.engine.check_offline_timeout(current_mono, current_utc)
-            if offline_result is not None:
-                pipeline.connectivity = "OFFLINE"
-                pipeline.fps = 0.0
+
+                pipeline.last_frame_at = captured.captured_utc
+                if pipeline.last_processed_mono is not None:
+                    dt = captured.captured_mono - pipeline.last_processed_mono
+                    if dt > 1e-4:
+                        inst_fps = 1.0 / dt
+                        if pipeline.fps <= 0.0:
+                            pipeline.fps = inst_fps
+                        else:
+                            pipeline.fps = 0.7 * pipeline.fps + 0.3 * inst_fps
+                pipeline.last_processed_mono = captured.captured_mono
+
+                step_result = pipeline.engine.process_frame_detections(
+                    detections.vehicles,
+                    captured.captured_mono,
+                    captured.captured_utc,
+                )
                 pipeline.pending_events.extend(
-                    _step_result_to_events(offline_result, now_utc=current_utc)
+                    _step_result_to_events(
+                        step_result,
+                        now_utc=captured.captured_utc,
+                        frame_bgr=captured.frame_bgr,
+                        vehicles=detections.vehicles,
+                        persons=detections.persons,
+                        zones_by_id=pipeline.zones_by_id,
+                        bottom_band_ratio=self._settings.bottom_band_ratio,
+                    )
                 )
-                pipeline.pending_events.append(
-                    {
-                        "event_id": _new_event_id("con"),
-                        "event_type": "CONNECTIVITY_CHANGE",
-                        "occurred_at": current_utc,
-                        "previous_connectivity": "ONLINE",
-                        "new_connectivity": "OFFLINE",
-                        "message": "Camera frame timeout exceeded; transitioned to OFFLINE.",
-                    }
-                )
+
+                if pipeline.stream_needed:
+                    try:
+                        jpeg_bytes = encode_jpeg_bounded(captured.frame_bgr, max_height=720)
+                        uploaded = self._reporter.upload_frame(pipeline.camera_id, jpeg_bytes)
+                        if not uploaded and (
+                            pipeline.last_upload_warn_mono <= 0.0
+                            or current_mono - pipeline.last_upload_warn_mono
+                            >= _UPLOAD_FAIL_WARN_INTERVAL_SEC
+                        ):
+                            pipeline.last_upload_warn_mono = current_mono
+                            LOGGER.warning(
+                                "Upload frame returned non-2xx status for camera_id=%s",
+                                pipeline.camera_id,
+                            )
+                    except Exception as exc:
+                        LOGGER.warning(
+                            "Failed to upload frame for camera_id=%s type=%s error=%s",
+                            pipeline.camera_id,
+                            type(exc).__name__,
+                            mask_sensitive_text(str(exc)),
+                        )
+            elif pipeline.connectivity == "ONLINE":
+                offline_result = pipeline.engine.check_offline_timeout(current_mono, current_utc)
+                if offline_result is not None:
+                    pipeline.connectivity = "OFFLINE"
+                    pipeline.fps = 0.0
+                    pipeline.pending_events.extend(
+                        _step_result_to_events(offline_result, now_utc=current_utc)
+                    )
+                    pipeline.pending_events.append(
+                        {
+                            "event_id": _new_event_id("con"),
+                            "event_type": "CONNECTIVITY_CHANGE",
+                            "occurred_at": current_utc,
+                            "previous_connectivity": "ONLINE",
+                            "new_connectivity": "OFFLINE",
+                            "message": "Camera frame timeout exceeded; transitioned to OFFLINE.",
+                        }
+                    )
 
         should_heartbeat = (
             current_mono - pipeline.last_heartbeat_mono >= self._heartbeat_interval_sec
@@ -965,7 +1009,19 @@ def main() -> int:
         worker_id=worker_id,
     )
     detector = _build_detector_from_env()
-    app = CVWorkerApp(reporter=reporter, detector=detector, parent_pid=parent_pid)
+    max_fps = resolve_worker_max_fps(detector.provider)
+    LOGGER.info(
+        "Starting cv_worker worker_id=%s provider=%s max_fps=%s",
+        worker_id,
+        detector.provider,
+        "unlimited" if max_fps is None else f"{max_fps:g}",
+    )
+    app = CVWorkerApp(
+        reporter=reporter,
+        detector=detector,
+        parent_pid=parent_pid,
+        max_fps=max_fps,
+    )
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
         app.stop()

@@ -604,6 +604,27 @@ def test_build_session_options_cpu_mem_arena_defaults_off_and_env_override(
         assert opts.enable_cpu_mem_arena is False
 
 
+def test_build_session_options_ort_spinning_defaults_off_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_WORKER_ORT_SPINNING", raising=False)
+    default_opts = _build_session_options()
+    assert default_opts.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+    assert default_opts.get_session_config_entry("session.inter_op.allow_spinning") == "0"
+
+    for truthy in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv("APP_WORKER_ORT_SPINNING", truthy)
+        opts = _build_session_options()
+        assert opts.get_session_config_entry("session.intra_op.allow_spinning") == "1"
+        assert opts.get_session_config_entry("session.inter_op.allow_spinning") == "1"
+
+    for falsy in ("0", "false", "no", "off", ""):
+        monkeypatch.setenv("APP_WORKER_ORT_SPINNING", falsy)
+        opts = _build_session_options()
+        assert opts.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+        assert opts.get_session_config_entry("session.inter_op.allow_spinning") == "0"
+
+
 def test_decode_yolo_output_applies_class_agnostic_vehicle_nms_but_keeps_person() -> None:
     anchors = np.zeros((3, 84), dtype=np.float32)
 

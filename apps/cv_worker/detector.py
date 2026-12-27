@@ -327,6 +327,11 @@ def _build_session_options() -> ort.SessionOptions:
     sess_options.enable_cpu_mem_arena = enable_cpu_mem_arena
     sess_options.enable_mem_reuse = True
     sess_options.enable_mem_pattern = True
+    raw_spin = os.environ.get("APP_WORKER_ORT_SPINNING", "").strip().lower()
+    allow_spinning = raw_spin in _TRUTHY_ENV_VALUES
+    spin_val = "1" if allow_spinning else "0"
+    sess_options.add_session_config_entry("session.intra_op.allow_spinning", spin_val)
+    sess_options.add_session_config_entry("session.inter_op.allow_spinning", spin_val)
     raw_intra = os.environ.get("APP_WORKER_INTRA_THREADS", "").strip()
     if raw_intra:
         try:
