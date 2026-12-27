@@ -35,6 +35,7 @@ _VEHICLE_CLASS_LABELS: dict[int, str] = {
 _PERSON_CLASS_ID = 0
 _COCO_OUTPUT_DIM = 84
 _LETTERBOX_PAD_VALUE = (114, 114, 114)
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 @dataclass(frozen=True)
@@ -317,10 +318,15 @@ def _infer_static_square_input_size(
 
 
 def _build_session_options() -> ort.SessionOptions:
-    """Build tuned ONNX Runtime SessionOptions with optional intra-op thread override."""
+    """Build memory-efficient ONNX Runtime SessionOptions with optional env overrides."""
     sess_options = ort.SessionOptions()
     sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     sess_options.inter_op_num_threads = 1
+    raw_arena = os.environ.get("APP_WORKER_CPU_MEM_ARENA", "").strip().lower()
+    enable_cpu_mem_arena = raw_arena in _TRUTHY_ENV_VALUES
+    sess_options.enable_cpu_mem_arena = enable_cpu_mem_arena
+    sess_options.enable_mem_reuse = True
+    sess_options.enable_mem_pattern = True
     raw_intra = os.environ.get("APP_WORKER_INTRA_THREADS", "").strip()
     if raw_intra:
         try:

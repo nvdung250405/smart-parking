@@ -541,8 +541,13 @@ def test_main_keeps_backend_alive_on_edge_startup_boost_early_exit(
     browser_proc = MagicMock()
     browser_proc.poll.return_value = 0
 
+    seen_browser_cmds: list[list[str]] = []
+
     def _popen_pair(cmd: list[str], **_kwargs: Any) -> MagicMock:
-        return backend_proc if "uvicorn" in cmd else browser_proc
+        if "uvicorn" in cmd:
+            return backend_proc
+        seen_browser_cmds.append(list(cmd))
+        return browser_proc
 
     profile_path = tmp_path / "smart-parking-profile-boost"
 
@@ -573,6 +578,10 @@ def test_main_keeps_backend_alive_on_edge_startup_boost_early_exit(
         mock_stop.assert_called_once()
 
     assert "Startup Boost" in capsys.readouterr().out
+    assert len(seen_browser_cmds) == 1
+    assert "--disable-extensions" in seen_browser_cmds[0]
+    assert "--disable-background-networking" in seen_browser_cmds[0]
+    assert "--disable-component-update" in seen_browser_cmds[0]
     assert not profile_path.exists()
 
 

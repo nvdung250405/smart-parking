@@ -199,6 +199,63 @@ def test_camera_stream_reader_sets_ffmpeg_env_in_init_only_for_rtsp(
     assert "rtsp_transport;tcp" in os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS", "")
 
 
+def test_camera_stream_reader_open_capture_sets_decode_threads_for_video_and_rtsp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    def _fake_video_capture(*args: Any) -> object:
+        calls.append(args)
+        return object()
+
+    monkeypatch.setattr("apps.cv_worker.ingestion.cv2.VideoCapture", _fake_video_capture)
+    monkeypatch.delenv("APP_WORKER_DECODE_THREADS", raising=False)
+
+    video_reader = CameraStreamReader(
+        camera_id="cam-video",
+        source_type="VIDEO_FILE",
+        source_uri="demo.mp4",
+        loop_enabled=True,
+    )
+    video_reader._open_capture()
+
+    rtsp_reader = CameraStreamReader(
+        camera_id="cam-rtsp",
+        source_type="RTSP",
+        source_uri="rtsp://127.0.0.1:8554/stream",
+        loop_enabled=False,
+    )
+    rtsp_reader._open_capture()
+
+    assert len(calls) == 2
+    assert calls[0][0] == "demo.mp4"
+    assert calls[0][1] == cv2.CAP_FFMPEG
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        assert calls[0][2] == [cv2.CAP_PROP_N_THREADS, 2]
+
+    assert calls[1][0] == "rtsp://127.0.0.1:8554/stream"
+    assert calls[1][1] == cv2.CAP_FFMPEG
+    rtsp_params = calls[1][2]
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        assert rtsp_params[:2] == [cv2.CAP_PROP_N_THREADS, 2]
+    if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC") and hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+        assert cv2.CAP_PROP_OPEN_TIMEOUT_MSEC in rtsp_params
+        assert cv2.CAP_PROP_READ_TIMEOUT_MSEC in rtsp_params
+
+    monkeypatch.setenv("APP_WORKER_DECODE_THREADS", "4")
+    calls.clear()
+    video_reader._open_capture()
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        assert calls[0][2] == [cv2.CAP_PROP_N_THREADS, 4]
+
+    for invalid_val in ("0", "-1", "abc"):
+        monkeypatch.setenv("APP_WORKER_DECODE_THREADS", invalid_val)
+        calls.clear()
+        video_reader._open_capture()
+        if hasattr(cv2, "CAP_PROP_N_THREADS"):
+            assert calls[0][2] == [cv2.CAP_PROP_N_THREADS, 2]
+
+
 def test_camera_stream_reader_deadline_pacing_and_grab_catchup() -> None:
     stats = {"reads": 0, "grabs": 0}
     total_frames = 20

@@ -25,6 +25,19 @@ _STOP_POLL_SLICE_SEC = 0.05
 _RTSP_OPEN_TIMEOUT_MS = 5000
 _RTSP_READ_TIMEOUT_MS = 5000
 _MAX_CATCHUP_SKIP_FRAMES = 8
+_DEFAULT_DECODE_THREADS = 2
+
+
+def _resolve_decode_threads() -> int:
+    raw = os.environ.get("APP_WORKER_DECODE_THREADS", "").strip()
+    if raw:
+        try:
+            threads = int(raw)
+            if threads >= 1:
+                return threads
+        except ValueError:
+            pass
+    return _DEFAULT_DECODE_THREADS
 
 
 def mask_rtsp_uri(text: str) -> str:
@@ -211,28 +224,33 @@ class CameraStreamReader:
     def _open_capture(self) -> Any:
         if self._capture_factory is not None:
             return self._capture_factory(self._source_uri)
-        if self.source_type == "RTSP":
-            params: list[int] = []
-            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC") and hasattr(
-                cv2, "CAP_PROP_READ_TIMEOUT_MSEC"
-            ):
-                params = [
+        params: list[int] = []
+        if hasattr(cv2, "CAP_PROP_N_THREADS"):
+            params.extend([cv2.CAP_PROP_N_THREADS, _resolve_decode_threads()])
+        if (
+            self.source_type == "RTSP"
+            and hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC")
+            and hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC")
+        ):
+            params.extend(
+                [
                     cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
                     _RTSP_OPEN_TIMEOUT_MS,
                     cv2.CAP_PROP_READ_TIMEOUT_MSEC,
                     _RTSP_READ_TIMEOUT_MS,
                 ]
-            ffmpeg_backend = getattr(cv2, "CAP_FFMPEG", None)
-            if ffmpeg_backend is not None and params:
-                try:
-                    return cv2.VideoCapture(self._source_uri, ffmpeg_backend, params)
-                except TypeError:
-                    pass
-            if ffmpeg_backend is not None:
-                try:
-                    return cv2.VideoCapture(self._source_uri, ffmpeg_backend)
-                except TypeError:
-                    pass
+            )
+        ffmpeg_backend = getattr(cv2, "CAP_FFMPEG", None)
+        if ffmpeg_backend is not None and params:
+            try:
+                return cv2.VideoCapture(self._source_uri, ffmpeg_backend, params)
+            except TypeError:
+                pass
+        if ffmpeg_backend is not None:
+            try:
+                return cv2.VideoCapture(self._source_uri, ffmpeg_backend)
+            except TypeError:
+                pass
         return cv2.VideoCapture(self._source_uri)
 
     def _record_error(self, error_code: str, raw_message: str) -> None:
