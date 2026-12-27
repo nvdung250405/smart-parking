@@ -10,7 +10,7 @@ info:
     - **Chống DNS Rebinding:** Middleware kiểm tra allowlist header `Host` cho **100% yêu cầu HTTP (bao gồm cả `GET`)**.
     - **Bảo vệ thao tác ghi:** Mọi `POST`/`PUT`/`PATCH`/`DELETE` trên `/api/v1/*` bắt buộc có cookie phiên cục bộ `sp_session` (`HttpOnly; SameSite=Strict`) hợp lệ và vượt qua kiểm tra `Origin`/`Host` cùng origin.
     - **Kênh nội bộ tách biệt:** `/__internal/worker/*` xác thực bằng `X-Worker-Token`; `/__internal/shutdown` xác thực bằng `X-Shutdown-Token`.
-    - **Security Headers bắt buộc trên phản hồi:** `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+    - **Security Headers bắt buộc trên phản hồi:** `Content-Security-Policy`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy`.
     - **Chuẩn thời gian & tọa độ:** Mọi mốc thời gian dùng ISO-8601 UTC tròn giây hậu tố `Z` (`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`); mọi tọa độ đa giác chuẩn hóa trong đoạn `[0.0, 1.0]` (`BR-07`).
 
 servers:

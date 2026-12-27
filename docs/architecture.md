@@ -2,7 +2,7 @@
 id: DOC-ARCH
 status: draft
 owner: nvdung
-updated: 2026-12-26
+updated: 2026-12-27
 inputs:
   - spec.md
 ---
@@ -26,7 +26,7 @@ inputs:
 | 5 | **Khả năng bảo trì & Tiến hóa** | `NFR-08`, `FR-05`, `BR-07` | Modular Monolith theo domain, hợp đồng JSON rõ ràng (`Desktop Shell Seam`, `cv-pipeline.schema.json`), tọa độ chuẩn hóa `[0..1]`, tách rời `training/`. |
 
 ### 1.2. Ràng buộc kiến trúc
-- **Vận hành & Chi phí:** 1 người phát triển (8–10 tuần), chi phí hạ tầng $0, chạy toàn bộ trên 1 laptop cục bộ (16 GB RAM, GPU RTX 3050 Ti) và bắt buộc chạy được ở chế độ CPU-only (`1–2 FPS/camera`).
+- **Vận hành & Chi phí:** 1 người phát triển (8–10 tuần), chi phí hạ tầng $0, phát triển/kiểm định trên 1 laptop cục bộ (16 GB RAM, GPU RTX 3050 Ti) và tối ưu runtime để vận hành ổn định trên máy chốt bảo vệ **4–8 GB RAM** ở chế độ CPU-only (`1–2 FPS/camera`).
 - **Môi trường Python:** Dùng **Python 3.11 hoặc 3.12** trong `.venv` riêng (không dùng Python 3.14 ở runtime do tương thích wheel của OpenCV/ONNX Runtime/CUDA).
 - **Giới hạn MVP:** Không xây dựng tài khoản/đăng nhập đa người dùng; không dùng PostgreSQL, Docker, Kafka hay microservices; khởi tạo sẵn 1 `ParkingLot` mặc định (`spec.md` mục 1.3 & 3.1).
 
@@ -171,7 +171,7 @@ smart-parking/
 
 | Cấu hình | Execution Provider | Độ phân giải suy luận | Tốc độ mục tiêu | Ghi chú |
 | --- | --- | --- | --- | --- |
-| **CPU-only (Fallback)** | `OpenVINO` → `CPUExecutionProvider` | 416–960 px (FP32/INT8) | **1–2 FPS / camera** | Bỏ khung dư qua `drop-oldest`; tắt MJPEG khi không mở Live. Theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md), thực đo `yolo11s@960` CPU trên `i5-12450H` đạt `2.41 FPS/cam`, ~`689 MB` RAM worker (2 luồng `1080p` + MJPEG). |
+| **CPU-only (Fallback)** | `OpenVINO` → `CPUExecutionProvider` | 416–960 px (FP32/INT8) | **1–2 FPS / camera** | Bỏ khung dư qua `drop-oldest`; tắt MJPEG khi không mở Live. Cấu hình tối ưu mặc định hiện hành cho `yolo11s@960` (`cv2.dnn.blobFromImage`, `enable_cpu_mem_arena=False`, `allow_spinning=0`, `CAP_PROP_N_THREADS=2`, `APP_WORKER_MAX_FPS=1.5`): thực đo 2 camera `1080p`/`720p` trên `i5-12450H` đạt **`1.43 FPS/cam`**, **`~199 MB` RAM worker** (giảm `~67%` so với `~689 MB` gốc ở `ST-10`) và **`~30%` CPU** (giảm `~53%` so với chế độ không giới hạn/spinning). Tham chiếu lịch sử `ST-10` 30 phút gốc theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md) (trước khi bật giới hạn nhịp & tắt arena): `2.41 FPS/cam`, `~689 MB` RAM worker. |
 | **GPU Laptop (RTX 3050 Ti)** | `CUDAExecutionProvider` | 640 px (FP16) | **≥ 5 FPS / camera** | Tận dụng VRAM 4 GB; giới hạn batch=1 để giữ RAM ổn định. |
 
 ### 5.3. Lộ trình tiến hóa không phá vỡ lõi
@@ -183,13 +183,15 @@ smart-parking/
 ## 6. Cross-Cutting Concepts
 
 - **Conventions:** Tên trường JSON dùng `snake_case`; thời gian dùng **ISO-8601 UTC** (`2026-12-24T03:00:00Z`); tọa độ đa giác `Zone` chuẩn hóa trong đoạn `[0.0, 1.0]` (`BR-07`); API công khai gắn tiền tố `/api/v1/...`; lỗi trả về định dạng JSON thống nhất (`error_code`, `message`, `details`, `request_id`); lịch sử vi phạm (`FR-04`) hỗ trợ phân trang (`limit`, `offset`/`cursor`).
-- **Resiliency:** Hàng đợi khung hình hữu hạn (`drop-oldest`) chống dồn RAM; 1 tiến trình `cv_worker/` dùng chung 1 ONNX session với luồng ingestion cô lập ngoại lệ cho từng camera và Windows Job Object / parent-PID guard; `Heartbeat Watchdog & Supervisor` tại `backend/` (timeout 10s + giới hạn số lần restart/phút); RTSP reconnect backoff; SQLite `WAL` + `busy_timeout=5000` + `foreign_keys=ON`; tắt sạch có timeout rơi về `terminate()`/`kill()`.
-- **Security & Privacy (`NFR-06`, `NFR-07`, `BR-06` — Kiểm soát STRIDE):**
+- **Resiliency & Performance:** Hàng đợi khung hình hữu hạn (`drop-oldest`) chống dồn RAM; 1 tiến trình `cv_worker/` dùng chung 1 ONNX session với luồng ingestion cô lập ngoại lệ cho từng camera và Windows Job Object / parent-PID guard; `Heartbeat Watchdog & Supervisor` tại `backend/` (timeout 10s + giới hạn số lần restart/phút); RTSP reconnect backoff; SQLite `WAL` + `busy_timeout=5000` + `foreign_keys=ON` + `temp_store=MEMORY` + `cache_size=-8000`; tắt sạch có timeout rơi về `terminate()`/`kill()`. Tối ưu hiệu năng bổ sung ở 4 lớp: (a) *Frontend* tách chunk `vendor-*` (`vendor-react`, `vendor-radix`, `vendor-icons`) + lazy-load route/modal, áp dụng `Cache-Control` (`no-cache` cho SPA HTML, `public, max-age=31536000, immutable` cho `/assets/*`), tự ngắt giải mã MJPEG khi ẩn tab (`visibilitychange`), `requestAnimationFrame` throttling cho `ZoneCanvas` và SSE; (b) *Backend* pre-decode ảnh JPEG vi phạm trước khi mở `write_transaction()`, khử truy vấn N+1 khi đồng bộ ô đỗ bằng `executemany`, cache `is_camera_enabled` / `camera_offline_timeout_sec` trên hot path và tự động tỉa bảng `camera_status_logs` (giữ tối đa `10.000` dòng / `30` ngày); (c) *CV Worker* tối ưu tiền xử lý bằng `cv2.dnn.blobFromImage`, tắt mặc định `enable_cpu_mem_arena` & thread pool spinning, giới hạn `CAP_PROP_N_THREADS=2` và `APP_WORKER_MAX_FPS=1.5` trên CPU; (d) *Desktop* mở Edge/Chrome `--app` với cờ tắt extension/background networking/component update.
+- **Security & Privacy (`NFR-06`, `NFR-07`, `BR-06` — Kiểm soát OWASP ASVS 5.0.0 / STRIDE):**
   - Mặc định `backend/` chỉ bind `127.0.0.1`. Áp dụng kiểm tra **allowlist header `Host` cho 100% yêu cầu HTTP (kể cả `GET`)** để chống DNS Rebinding. Nếu bật chế độ LAN cho `External Consumer App` (`FR-05`), chỉ mở nhóm endpoint chỉ đọc kèm xác thực `X-API-Key`.
-  - Mọi yêu cầu ghi (`POST`/`PUT`/`PATCH`/`DELETE`) trên `/api/*` bắt buộc có cookie phiên cục bộ (`HttpOnly; SameSite=Strict`) hợp lệ và vượt qua kiểm tra header `Origin`/`Host` cùng origin.
-  - Kênh nội bộ giữa `cv_worker/` và `backend/` tách riêng hoàn toàn khỏi `/api/*` tại `POST /__internal/worker/events`, `GET /__internal/worker/config` và `PUT /__internal/worker/cameras/{id}/frame`, xác thực bằng header `X-Worker-Token` (token ngẫu nhiên do `backend/` sinh và truyền qua env khi spawn `cv_worker/`).
+  - Phiên cục bộ khởi tạo qua `GET /__launch?t=<token>` với **`launch_token` dùng 1 lần có TTL tối đa `120s`**. Mọi yêu cầu ghi (`POST`/`PUT`/`PATCH`/`DELETE`) trên `/api/*` bắt buộc có cookie phiên cục bộ (`HttpOnly; SameSite=Strict`) hợp lệ và vượt qua kiểm tra header `Origin`/`Host` cùng origin.
+  - Kênh nội bộ giữa `cv_worker/` và `backend/` tách riêng hoàn toàn khỏi `/api/*` tại `POST /__internal/worker/events`, `GET /__internal/worker/config` và `PUT /__internal/worker/cameras/{id}/frame`, xác thực bằng header `X-Worker-Token` (token ngẫu nhiên do `backend/` sinh và truyền qua env khi spawn `cv_worker/`). `WorkerSupervisor` lọc bỏ tường minh `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_EXTERNAL_API_KEY` khỏi môi trường tiến trình con `cv_worker/`, đồng thời `cv_worker/` gắn formatter che bí mật toàn cục trên mọi log đầu ra.
+  - **Giới hạn kích thước body & biên độ đầu vào (chống DoS):** Áp dụng kiểm tra trên cả `Content-Length` và luồng chunked body (`256 KB` cho thao tác ghi `/api/v1/*`, `16 MB` cho `/__internal/worker/events`, `512 KB` cho `/__internal/worker/cameras/*/frame` → trả `413 PAYLOAD_TOO_LARGE` kèm security headers), kết hợp giới hạn độ dài chuỗi (`lot_id ≤ 64`, `name ≤ 128`, `label ≤ 64`, `source_uri ≤ 1024`) và tối đa `64` đỉnh cho mỗi đa giác `Zone`.
   - **Bảo vệ `source_uri`:** Ẩn/mask mật khẩu trong RTSP `source_uri` trước khi trả về API đọc (`FR-01`), ghi log hoặc hiện thông báo lỗi; xác thực chặt chỉ cho phép scheme `rtsp://` hoặc `rtsps://` với nguồn RTSP và chỉ cho phép tệp video hợp lệ (`.mp4`, `.mkv`, `.avi`) với `VIDEO_FILE` để tránh đọc tệp tùy ý/SSRF.
-  - Gắn sẵn security headers: `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+  - **7 Security Headers bắt buộc trên phản hồi HTTP:** `Content-Security-Policy` (`default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`), `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+  - **Phòng thủ phía Client (SPA):** Mọi yêu cầu `fetch` có timeout `15s` (phân biệt hủy chủ động với quá giờ), chặn tải ảnh ngoài đường dẫn tương đối cùng origin `/api/v1/`, kiểm tra runtime schema guard cho mọi payload SSE, và tắt `autoComplete`/`spellCheck` trên ô nhập RTSP URI nhạy cảm.
   - Ảnh `Snapshot` được che mờ biển số/khuôn mặt **trong RAM trước khi ghi đĩa**; job nền trong `backend/` định kỳ xóa file ảnh quá hạn TTL (7–30 ngày) **song song với hạn mức dung lượng đĩa tối đa cho `data/snapshots/` (mặc định 500 MB, tự xóa FIFO ảnh cũ nhất kèm ghi log cảnh báo khi vượt ngưỡng)** nhưng giữ siêu dữ liệu `Violation`.
 - **Observability (`NFR-08`):** Ghi log xoay vòng (`RotatingFileHandler`) vào `data/logs/`; thu thập và hiển thị trên `Camera & System Health` các chỉ số FPS thực tế, độ trễ xử lý, mức tiêu thụ RAM, Execution Provider đang dùng và nhật ký đổi trạng thái kết nối camera.
 - **Architecture Fitness Functions (kiểm chứng tự động khi triển khai):**

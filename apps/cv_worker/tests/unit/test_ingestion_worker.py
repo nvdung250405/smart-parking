@@ -25,6 +25,7 @@ from apps.cv_worker.ingestion import (
 from apps.cv_worker.reporter import WorkerReporter
 from apps.cv_worker.spatial import NormalizedBBox, VehicleDetection
 from apps.cv_worker.worker import (
+    DEFAULT_CPU_MAX_FPS,
     MAX_BATCH_EVENTS,
     CVWorkerApp,
     _cap_pending_events,
@@ -35,6 +36,7 @@ from apps.cv_worker.worker import (
     is_process_alive,
     mask_sensitive_text,
     resolve_worker_id,
+    resolve_worker_max_fps,
 )
 
 
@@ -712,3 +714,107 @@ def test_worker_secret_masking_formatter_masks_rtsp_and_worker_token() -> None:
     assert "rtsp://operator:***@10.0.0.9:554/stream" in formatted
     assert "***" in formatted
     assert formatter.converter is time.gmtime
+
+
+def test_resolve_worker_max_fps_defaults_and_overrides() -> None:
+    assert resolve_worker_max_fps("CPU", {}) == pytest.approx(DEFAULT_CPU_MAX_FPS)
+    assert resolve_worker_max_fps("CUDA", {}) is None
+    assert resolve_worker_max_fps("OPENVINO", {}) is None
+
+    assert resolve_worker_max_fps("CPU", {"APP_WORKER_MAX_FPS": "2.5"}) == pytest.approx(2.5)
+    assert resolve_worker_max_fps("CUDA", {"APP_WORKER_MAX_FPS": "3.0"}) == pytest.approx(3.0)
+
+    for unlimited_val in ("0", "0.0", "-2", "none", "OFF", "unlimited", " Unlimited "):
+        assert resolve_worker_max_fps("CPU", {"APP_WORKER_MAX_FPS": unlimited_val}) is None
+
+    for invalid_val in ("abc", "nan", "inf", "-inf", ""):
+        assert resolve_worker_max_fps("CPU", {"APP_WORKER_MAX_FPS": invalid_val}) == pytest.approx(
+            DEFAULT_CPU_MAX_FPS
+        )
+        assert resolve_worker_max_fps("CUDA", {"APP_WORKER_MAX_FPS": invalid_val}) is None
+        assert resolve_worker_max_fps("OPENVINO", {"APP_WORKER_MAX_FPS": invalid_val}) is None
+
+
+def test_worker_max_fps_pacing_throttles_inference_without_delaying_eof_signals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CountingDetector(_StubDetector):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
+            self.calls += 1
+            return super().detect(frame_bgr)
+
+    detector = _CountingDetector()
+    reporter = _MockReporter(_base_config())
+    worker = CVWorkerApp(
+        reporter=reporter,  # type: ignore[arg-type]
+        detector=detector,
+        reader_factory=_DummyReader,  # type: ignore[arg-type]
+        max_fps=1.5,
+    )
+    worker.sync_config(now_mono=0.0, now_utc="2026-12-25T00:00:00Z")
+    pipeline = worker._pipelines["cam-1"]
+
+    offline_checks = 0
+    real_check_offline = pipeline.engine.check_offline_timeout
+
+    def _spy_offline(now_mono: float, now_utc: str) -> Any:
+        nonlocal offline_checks
+        offline_checks += 1
+        return real_check_offline(now_mono, now_utc)
+
+    monkeypatch.setattr(pipeline.engine, "check_offline_timeout", _spy_offline)
+    frame = np.full((32, 32, 3), 100, dtype=np.uint8)
+
+    # Frame 1 at t=1.0 -> processed immediately.
+    pipeline.reader.buffer.put(
+        CapturedFrame(
+            camera_id="cam-1",
+            frame_bgr=frame,
+            captured_mono=1.0,
+            captured_utc="2026-12-25T00:00:01Z",
+            frame_seq=1,
+        )
+    )
+    worker.process_once(now_mono=1.0, now_utc="2026-12-25T00:00:01Z")
+    assert detector.calls == 1
+    assert pipeline.connectivity == "ONLINE"
+    assert offline_checks == 0
+
+    # Frame 2 pushed, tick at t=1.3 (< 1.0 + 1/1.5) -> throttled, frame stays buffered,
+    # and check_offline_timeout is not invoked.
+    pipeline.reader.buffer.put(
+        CapturedFrame(
+            camera_id="cam-1",
+            frame_bgr=frame,
+            captured_mono=1.3,
+            captured_utc="2026-12-25T00:00:01Z",
+            frame_seq=2,
+        )
+    )
+    worker.process_once(now_mono=1.3, now_utc="2026-12-25T00:00:01Z")
+    assert detector.calls == 1
+    assert offline_checks == 0
+
+    # Tick at t=1.7 (>= 1.0 + 0.667) -> pacing window elapsed, Frame 2 is popped and processed.
+    worker.process_once(now_mono=1.7, now_utc="2026-12-25T00:00:02Z")
+    assert detector.calls == 2
+    assert offline_checks == 0
+
+    # While throttled at t=1.9 (< 1.7 + 0.667), EOF_LOOP_RESET signal is still drained immediately.
+    pipeline.reader.buffer.push_signal_and_clear_frame(
+        ReaderSignal(
+            kind="EOF_LOOP_RESET",
+            occurred_at="2026-12-25T00:00:02Z",
+            message="Reached EOF",
+            loop_count=1,
+        )
+    )
+    worker.process_once(now_mono=1.9, now_utc="2026-12-25T00:00:02Z")
+    assert detector.calls == 2
+    assert offline_checks == 0
+    sent_types = [ev["event_type"] for batch in reporter.batches for ev in batch["events"]]
+    assert "EOF_LOOP_RESET" in sent_types
