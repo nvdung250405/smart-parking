@@ -579,6 +579,9 @@ def main() -> int:
             f"--app={launch_url}",
             "--no-first-run",
             "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-component-update",
         ]
         started_at = time.monotonic()
         try:

@@ -15,6 +15,7 @@ from apps.cv_worker.detector import (
     FrameDetections,
     NullDetector,
     OnnxYoloDetector,
+    _build_session_options,
     _infer_static_square_input_size,
     decode_yolo_output,
     letterbox_bgr,
@@ -557,6 +558,7 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
         "apps.cv_worker.detector.select_execution_providers",
         lambda: (["CPUExecutionProvider"], "CPU"),
     )
+    monkeypatch.delenv("APP_WORKER_CPU_MEM_ARENA", raising=False)
     monkeypatch.setenv("APP_WORKER_INTRA_THREADS", "4")
 
     detector = OnnxYoloDetector(model_path=tmp_path / "fp16.onnx")  # type: ignore[operator]
@@ -565,6 +567,9 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
     assert sess_opts is not None
     assert sess_opts.inter_op_num_threads == 1
     assert sess_opts.intra_op_num_threads == 4
+    assert sess_opts.enable_cpu_mem_arena is False
+    assert sess_opts.enable_mem_reuse is True
+    assert sess_opts.enable_mem_pattern is True
     frame = np.zeros((360, 640, 3), dtype=np.uint8)
     result = detector.detect(frame)
 
@@ -572,6 +577,31 @@ def test_onnx_yolo_detector_casts_blob_to_float16_for_fp16_model(
     assert result.vehicles == ()
     assert result.persons == ()
     detector.close()
+
+
+def test_build_session_options_cpu_mem_arena_defaults_off_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APP_WORKER_CPU_MEM_ARENA", raising=False)
+    monkeypatch.delenv("APP_WORKER_INTRA_THREADS", raising=False)
+
+    default_opts = _build_session_options()
+    assert default_opts.enable_cpu_mem_arena is False
+    assert default_opts.enable_mem_reuse is True
+    assert default_opts.enable_mem_pattern is True
+    assert default_opts.inter_op_num_threads == 1
+
+    for truthy in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv("APP_WORKER_CPU_MEM_ARENA", truthy)
+        opts = _build_session_options()
+        assert opts.enable_cpu_mem_arena is True
+        assert opts.enable_mem_reuse is True
+        assert opts.enable_mem_pattern is True
+
+    for falsy in ("0", "false", "no", "off", ""):
+        monkeypatch.setenv("APP_WORKER_CPU_MEM_ARENA", falsy)
+        opts = _build_session_options()
+        assert opts.enable_cpu_mem_arena is False
 
 
 def test_decode_yolo_output_applies_class_agnostic_vehicle_nms_but_keeps_person() -> None:
