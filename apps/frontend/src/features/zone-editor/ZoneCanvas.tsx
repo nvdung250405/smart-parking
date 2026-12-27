@@ -881,7 +881,7 @@ export const ZoneCanvas = memo(function ZoneCanvas({
                 }
               >
                 <CheckSquare size={13} aria-hidden="true" />
-                <span>Đóng đa giác</span>
+                <span>Khép kín vùng</span>
               </button>
             </>
           ) : null}
@@ -1295,7 +1295,7 @@ export const ZoneCanvas = memo(function ZoneCanvas({
         {mode === "edit"
           ? "Kéo đỉnh hoặc cả vùng để chỉnh · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"
           : draftClosed
-            ? "Đã đóng đa giác — kéo đỉnh để tinh chỉnh · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"
+            ? "Đã khép kín khung vùng — kéo đỉnh để tinh chỉnh · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"
             : "Nhấp ảnh để thêm đỉnh (≥ 3) · Cuộn chuột để thu phóng · Giữ Space + kéo để di chuyển ảnh"}
       </p>
     </section>

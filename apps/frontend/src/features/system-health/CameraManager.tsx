@@ -98,13 +98,13 @@ function validateCameraForm(
 
   if ((!isEditing || sourceTypeChanged) && !trimmedUri) {
     errors.source_uri = sourceTypeChanged
-      ? "Vui lòng nhập nguồn video / RTSP URI mới khi đổi loại nguồn."
-      : "Nguồn video / RTSP URI không được để trống.";
+      ? "Vui lòng nhập đường dẫn camera mới khi đổi loại nguồn."
+      : "Đường dẫn camera không được để trống.";
   } else if (trimmedUri) {
     if (form.sourceType === "RTSP") {
       if (!/^rtsps?:\/\//i.test(trimmedUri)) {
         errors.source_uri =
-          "URI RTSP phải bắt đầu bằng rtsp:// hoặc rtsps://.";
+          "Đường dẫn RTSP phải bắt đầu bằng rtsp:// hoặc rtsps://.";
       }
     } else if (trimmedUri.includes("://")) {
       errors.source_uri =
@@ -536,7 +536,7 @@ export function CameraManager({
         <div>
           <h2 className="section-header__title">Danh sách camera</h2>
           <p className="section-header__subtitle">
-            URI nguồn luôn được che thông tin nhạy cảm khi hiển thị.
+            Mật khẩu trong đường dẫn camera luôn được ẩn tự động khi hiển thị.
           </p>
         </div>
         <button
@@ -625,7 +625,7 @@ export function CameraManager({
 
           <div className="field-group camera-form__full">
             <label className="field-label" htmlFor="camera-source-uri">
-              Nguồn video / RTSP URI
+              Đường dẫn camera (RTSP) hoặc tệp video
             </label>
             <input
               id="camera-source-uri"
@@ -769,11 +769,15 @@ export function CameraManager({
               <tr>
                 <th scope="col">Camera &amp; Nguồn</th>
                 <th scope="col">Kết nối</th>
-                <th scope="col" className="camera-num-cell">
-                  FPS
+                <th
+                  scope="col"
+                  className="camera-num-cell"
+                  title="Số khung hình xử lý mỗi giây (FPS)"
+                >
+                  Tốc độ
                 </th>
                 <th scope="col" className="camera-num-cell">
-                  Độ trễ (ms)
+                  Xử lý / khung
                 </th>
                 <th scope="col">Khung cuối</th>
                 <th scope="col" className="camera-actions-head">
@@ -829,7 +833,7 @@ export function CameraManager({
                       />
                     </td>
                     <td className="mono tabular-nums camera-num-cell">
-                      {health ? health.fps.toFixed(1) : "—"}
+                      {health ? `${health.fps.toFixed(1)}/s` : "—"}
                     </td>
                     <td className="mono tabular-nums camera-num-cell">
                       {health ? `${health.inference_ms.toFixed(1)} ms` : "—"}

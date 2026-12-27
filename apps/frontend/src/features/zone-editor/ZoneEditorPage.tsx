@@ -992,7 +992,7 @@ export function ZoneEditorPage({
                                 · {zone.polygon.length} đỉnh
                                 {zone.zone_type === "NO_PARKING" &&
                                 zone.violation_threshold_sec !== null
-                                  ? ` · T=${zone.violation_threshold_sec}s`
+                                  ? ` · Quá ${zone.violation_threshold_sec}s`
                                   : ""}
                               </span>
                             </div>

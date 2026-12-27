@@ -47,7 +47,8 @@ function ExecutionProviderBadge({
         <StatusBadge
           tone="empty"
           icon={<Cpu size={14} aria-hidden="true" />}
-          label="GPU"
+          label="Card đồ họa (GPU)"
+          title="CUDA"
         />
       );
     case "OPENVINO":
@@ -55,7 +56,8 @@ function ExecutionProviderBadge({
         <StatusBadge
           tone="info"
           icon={<Cpu size={14} aria-hidden="true" />}
-          label="OpenVINO"
+          label="Tăng tốc Intel"
+          title="OpenVINO"
         />
       );
     case "CPU":
@@ -63,7 +65,8 @@ function ExecutionProviderBadge({
         <StatusBadge
           tone="violation"
           icon={<AlertTriangle size={14} aria-hidden="true" />}
-          label="CPU-only"
+          label="Chạy bằng CPU"
+          title="CPU-only"
         />
       );
     case "NONE":
@@ -72,6 +75,7 @@ function ExecutionProviderBadge({
           tone="unknown"
           icon={<CircleOff size={14} aria-hidden="true" />}
           label="Chưa chạy"
+          title="NONE"
         />
       );
   }
@@ -82,13 +86,13 @@ function getExecutionProviderDescription(
 ): string {
   switch (provider) {
     case "CUDA":
-      return "Đang tăng tốc phần cứng (CUDA)";
+      return "Đang tăng tốc bằng card đồ họa";
     case "OPENVINO":
-      return "Đang tăng tốc suy luận (OpenVINO)";
+      return "Đang tăng tốc xử lý (Intel OpenVINO)";
     case "CPU":
-      return "Đang chạy chế độ CPU-only";
+      return "Đang xử lý bằng CPU";
     case "NONE":
-      return "Chưa có worker hoạt động";
+      return "Bộ xử lý AI chưa hoạt động";
   }
 }
 
@@ -254,8 +258,8 @@ export function SystemHealthPage({
         <div>
           <h1 className="page-header__title">Camera &amp; Hệ thống</h1>
           <p className="page-header__subtitle">
-            Theo dõi sức khỏe worker AI, dung lượng ảnh bằng chứng, quản lý
-            camera và cấu hình toàn cục.
+            Theo dõi trạng thái bộ xử lý AI, dung lượng lưu ảnh, quản lý camera
+            và cài đặt hệ thống.
           </p>
         </div>
         <div className="health-page__header-actions">
@@ -358,14 +362,17 @@ export function SystemHealthPage({
               >
                 <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
-                    <span>Trạng thái worker AI</span>
+                    <span>Trạng thái bộ xử lý AI</span>
                   </div>
                   <div className="health-kpi-card__badge-row">
                     <WorkerStatusBadge status={health.worker_status} />
                   </div>
                   <div className="health-kpi-card__footer">
-                    <span className="health-kpi-card__version mono tabular-nums">
-                      v{health.config_version}
+                    <span
+                      className="health-kpi-card__version mono tabular-nums"
+                      title={`config_version v${health.config_version}`}
+                    >
+                      Cấu hình #{health.config_version}
                     </span>
                     <span className="health-kpi-card__sub tabular-nums">
                       Cập nhật: {formatLocalTime(health.server_time)}
@@ -375,7 +382,7 @@ export function SystemHealthPage({
 
                 <article className="kpi-card health-kpi-card">
                   <div className="kpi-card__label">
-                    <span>Thiết bị suy luận</span>
+                    <span>Thiết bị xử lý</span>
                   </div>
                   <div className="health-kpi-card__badge-row">
                     <ExecutionProviderBadge
@@ -387,23 +394,22 @@ export function SystemHealthPage({
                   </span>
                 </article>
 
-                <article className="kpi-card health-kpi-card">
+                <article
+                  className="kpi-card health-kpi-card"
+                  title={`RSS: ${health.worker_rss_mb !== null ? `${health.worker_rss_mb.toFixed(1)} MB` : "—"} · PID: ${health.worker_pid ?? "—"}`}
+                >
                   <div className="kpi-card__label">
-                    <span>Tiến trình &amp; Bộ nhớ Worker</span>
+                    <span>Bộ nhớ đang dùng</span>
                   </div>
                   <div className="health-kpi-card__value-sm mono tabular-nums">
-                    {health.worker_pid !== null
-                      ? `PID ${health.worker_pid}`
-                      : health.worker_rss_mb !== null
-                        ? `${health.worker_rss_mb.toFixed(1)} MB`
-                        : "—"}
+                    {health.worker_rss_mb !== null
+                      ? `${health.worker_rss_mb.toFixed(1)} MB`
+                      : "—"}
                   </div>
-                  <span className="health-kpi-card__sub mono tabular-nums">
-                    {health.worker_pid !== null
-                      ? `RSS: ${health.worker_rss_mb !== null ? `${health.worker_rss_mb.toFixed(1)} MB` : "—"}`
-                      : health.worker_rss_mb !== null
-                        ? "PID: — · Bộ nhớ RSS"
-                        : "PID: — · RSS: —"}
+                  <span className="health-kpi-card__sub">
+                    {health.worker_rss_mb !== null
+                      ? "RAM bộ xử lý AI"
+                      : "Chưa có dữ liệu RAM"}
                   </span>
                 </article>
 

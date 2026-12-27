@@ -1029,7 +1029,7 @@ describe("LiveMonitorPage", () => {
     expect(srcAssignments).toContain("");
     expect(img.getAttribute("src")).toBeNull();
     expect(
-      screen.queryByText("Không thể tải khung hình MJPEG"),
+      screen.queryByText("Không thể tải hình ảnh trực tiếp"),
     ).not.toBeInTheDocument();
 
     rerender(
@@ -1040,7 +1040,7 @@ describe("LiveMonitorPage", () => {
       />,
     );
     expect(
-      screen.queryByText("Không thể tải khung hình MJPEG"),
+      screen.queryByText("Không thể tải hình ảnh trực tiếp"),
     ).not.toBeInTheDocument();
   });
 
@@ -1288,7 +1288,7 @@ describe("LiveMonitorPage", () => {
         screen.queryByAltText("Luồng camera trực tiếp Camera Cổng A"),
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByText("Không thể tải khung hình MJPEG"),
+        screen.queryByText("Không thể tải hình ảnh trực tiếp"),
       ).not.toBeInTheDocument();
 
       currentVisibility = "visible";
@@ -1303,7 +1303,7 @@ describe("LiveMonitorPage", () => {
         "/api/v1/cameras/cam-1/stream",
       );
       expect(
-        screen.queryByText("Không thể tải khung hình MJPEG"),
+        screen.queryByText("Không thể tải hình ảnh trực tiếp"),
       ).not.toBeInTheDocument();
     } finally {
       if (originalDescriptor) {

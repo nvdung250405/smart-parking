@@ -245,11 +245,11 @@ describe("ViolationsPage", () => {
     await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByText(
-        "Ảnh bằng chứng đã tự động xóa theo chính sách lưu trữ (TTL)",
-      ),
-    ).toBeInTheDocument();
+    const ttlNotice = await within(dialog).findByText(
+      "Ảnh bằng chứng đã tự động xóa do hết thời hạn lưu trữ",
+    );
+    expect(ttlNotice).toBeInTheDocument();
+    expect(ttlNotice).toHaveAttribute("title", "Đã hết thời hạn lưu trữ (TTL)");
     expect(within(dialog).getByText("Cổng B")).toBeInTheDocument();
     expect(within(dialog).getByText("NP-TTL")).toBeInTheDocument();
     expect(within(dialog).getByText("vio-ttl")).toBeInTheDocument();
@@ -295,11 +295,14 @@ describe("ViolationsPage", () => {
     await user.click(screen.getByRole("button", { name: "Xem chi tiết" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByText(
-        "Ảnh bằng chứng đã bị gỡ theo hạn mức dung lượng đĩa FIFO",
-      ),
-    ).toBeInTheDocument();
+    const quotaNotice = await within(dialog).findByText(
+      "Ảnh bằng chứng cũ đã được xóa tự động do đầy dung lượng lưu trữ",
+    );
+    expect(quotaNotice).toBeInTheDocument();
+    expect(quotaNotice).toHaveAttribute(
+      "title",
+      "Đã thu hồi theo cơ chế FIFO",
+    );
     expect(within(dialog).getByText("Cổng C")).toBeInTheDocument();
     expect(within(dialog).getByText("NP-FIFO")).toBeInTheDocument();
     expect(within(dialog).getByText("vio-quota")).toBeInTheDocument();

@@ -165,8 +165,11 @@ export function EvidenceImage({
 
       {state.kind === "deleted_ttl" ? (
         <div className="evidence-box__notice" role="status">
-          <p className="evidence-box__notice-title">
-            Ảnh bằng chứng đã tự động xóa theo chính sách lưu trữ (TTL)
+          <p
+            className="evidence-box__notice-title"
+            title="Đã hết thời hạn lưu trữ (TTL)"
+          >
+            Ảnh bằng chứng đã tự động xóa do hết thời hạn lưu trữ
           </p>
           {state.deletedAt ? (
             <p className="evidence-box__notice-text">
@@ -178,8 +181,11 @@ export function EvidenceImage({
 
       {state.kind === "deleted_quota" ? (
         <div className="evidence-box__notice" role="status">
-          <p className="evidence-box__notice-title">
-            Ảnh bằng chứng đã bị gỡ theo hạn mức dung lượng đĩa FIFO
+          <p
+            className="evidence-box__notice-title"
+            title="Đã thu hồi theo cơ chế FIFO"
+          >
+            Ảnh bằng chứng cũ đã được xóa tự động do đầy dung lượng lưu trữ
           </p>
           {state.deletedAt ? (
             <p className="evidence-box__notice-text">
@@ -250,8 +256,8 @@ export function EvidenceImage({
           </p>
           {snapshot ? (
             <p className="evidence-box__caption tabular-nums">
-              Chụp lúc {formatLocalTime(snapshot.captured_at)} · Hết hạn TTL:{" "}
-              {formatLocalTime(snapshot.expires_at)}
+              Chụp lúc {formatLocalTime(snapshot.captured_at)} · Tự động xóa
+              sau: {formatLocalTime(snapshot.expires_at)}
             </p>
           ) : null}
 

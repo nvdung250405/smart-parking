@@ -292,7 +292,9 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     await page.getByRole("button", { name: "Thêm camera", exact: true }).click();
     await page.getByLabel("Tên camera").fill("Cổng A — E2E");
     await page.getByLabel("Loại nguồn").selectOption("VIDEO_FILE");
-    await page.getByLabel("Nguồn video / RTSP URI").fill(sampleVideoPath);
+    await page
+      .getByLabel("Đường dẫn camera (RTSP) hoặc tệp video")
+      .fill(sampleVideoPath);
     await page.getByRole("button", { name: "Tạo camera" }).click();
     await expect(page.getByText('Đã thêm camera "Cổng A — E2E".')).toBeVisible();
 
@@ -301,7 +303,9 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     const ttlInput = page.getByLabel(/Thời gian lưu ảnh bằng chứng/);
     await ttlInput.fill("21");
     await page.getByRole("button", { name: "Mượt (2.5)" }).click();
-    const fpsInput = page.getByLabel("Giới hạn nhịp suy luận mỗi camera (FPS)");
+    const fpsInput = page.getByLabel(
+      "Giới hạn tốc độ xử lý mỗi camera (khung/giây)",
+    );
     await expect(fpsInput).toHaveValue("2.5");
     await assertNoSeriousA11yViolations(page, "System Health Settings (light)");
     await page.getByRole("tab", { name: /Nhật ký sự kiện/ }).click();
@@ -404,10 +408,10 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     await clickNorm(0.88, 0.52);
     await clickNorm(0.88, 0.86);
     await clickNorm(0.55, 0.86);
-    await page.getByRole("button", { name: "Đóng đa giác" }).click();
+    await page.getByRole("button", { name: "Khép kín vùng" }).click();
     await page.getByLabel("Tên vùng").fill("NP-01");
     await page.getByLabel("Loại vùng").selectOption("NO_PARKING");
-    await page.getByLabel("Ngưỡng vi phạm T (giây)").fill("15");
+    await page.getByLabel("Thời gian đỗ tối đa (giây)").fill("15");
     await page.getByRole("button", { name: "Lưu vùng" }).click();
     await expect(page.getByText('Đã tạo vùng "NP-01".')).toBeVisible();
 

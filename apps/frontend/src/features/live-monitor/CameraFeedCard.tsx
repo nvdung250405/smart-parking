@@ -325,7 +325,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
                 ? "Camera đang tạm tắt"
                 : camera.connectivity === "OFFLINE"
                   ? "Mất kết nối camera"
-                  : "Luồng MJPEG đang tạm dừng"}
+                  : "Hình ảnh trực tiếp đang tạm dừng"}
             </p>
             <p className="camera-card__placeholder-desc">
               {isOffline
@@ -341,7 +341,7 @@ export const CameraFeedCard = memo(function CameraFeedCard({
             role="status"
           >
             <p className="camera-card__placeholder-title">
-              Không thể tải khung hình MJPEG
+              Không thể tải hình ảnh trực tiếp
             </p>
             <p className="camera-card__placeholder-desc">
               {autoRetryExhausted

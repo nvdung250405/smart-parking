@@ -96,8 +96,8 @@ export function SystemLogsPanel({ cameras }: SystemLogsPanelProps) {
         <div>
           <h2 className="section-header__title">Nhật ký sự kiện</h2>
           <p className="section-header__subtitle">
-            Theo dõi thay đổi kết nối camera, lỗi luồng video và khởi động lại
-            worker AI.
+            Theo dõi thay đổi kết nối camera, lỗi luồng video và các lần bộ xử
+            lý AI khởi động lại.
           </p>
         </div>
         <button
