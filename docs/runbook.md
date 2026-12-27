@@ -2,7 +2,7 @@
 id: DOC-RUNBOOK
 status: draft
 owner: nvdung
-updated: 2026-12-25
+updated: 2026-12-27
 inputs:
   - spec.md
   - architecture.md
@@ -22,6 +22,7 @@ inputs:
 | **Python** | **3.11 hoặc 3.12** (64-bit) | **Tránh Python 3.14**: `pyproject.toml` khóa `>=3.11,<3.13` do thiếu wheel dựng sẵn cho `onnxruntime` / `opencv-python-headless` trên Windows. |
 | **Node.js** | **Node 22 LTS** | Chỉ cần khi build hoặc kiểm tra `apps/frontend/`; khi vận hành runtime chỉ cần bản build tĩnh `apps/frontend/dist/`. |
 | **CPU / GPU** | **CPU-only bắt buộc**; GPU RTX 3050 Ti (4 GB VRAM) tùy chọn | Mặc định ưu tiên `CUDA → OpenVINO → CPU`; luôn vận hành được khi không có GPU (`1–2 FPS/camera` theo `NFR-04`). |
+| **RAM** | Tối thiểu **4–8 GB RAM** cho vận hành cục bộ; khuyến nghị **16 GB RAM** khi phát triển & huấn luyện | Cấu hình mặc định đã tối ưu mức chiếm dụng runtime (`~200 MB` `cv_worker` + `~86 MB` `backend` + `~120–160 MB` Edge `--app`). |
 | **Trình duyệt Desktop Shell** | Microsoft Edge hoặc Google Chrome | Dùng cho `Browser App-Mode Shell` (`--app` kèm `--user-data-dir` tạm riêng). |
 | **Hệ điều hành** | Windows 10/11 (khuyến nghị PowerShell 5.1+) | Có thể chạy `backend/` và `cv_worker/` trên Linux/macOS để phát triển. |
 
@@ -61,7 +62,7 @@ Kết quả build nằm tại `apps/frontend/dist/` và được `backend/` ph�
    ```powershell
    Copy-Item .env.example .env
    ```
-   Sửa `.env` để tùy biến `APP_HOST`, `APP_PORT`, `APP_DB_PATH`, `APP_MODEL_PATH`, `APP_WORKER_INPUT_SIZE`, `APP_ALLOWED_HOSTS`, `APP_EXTERNAL_API_KEY` hoặc `APP_WORKER_SPAWN_ENABLED`.
+   Sửa `.env` để tùy biến `APP_HOST`, `APP_PORT`, `APP_DB_PATH`, `APP_MODEL_PATH`, `APP_WORKER_INPUT_SIZE`, `APP_ALLOWED_HOSTS`, `APP_EXTERNAL_API_KEY`, `APP_WORKER_SPAWN_ENABLED` hoặc các biến tinh chỉnh hiệu năng `cv_worker/` bên dưới.
    - **Thứ tự ưu tiên cấu hình:** biến môi trường shell `>` tệp `.env` `>` giá trị mặc định.
    - **Bảo mật phiên:** tuyệt đối **không** đặt `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_WORKER_TOKEN` vào `.env`; launcher/backend luôn tự sinh ngẫu nhiên mỗi phiên và bỏ qua nếu phát hiện trong `.env`.
    - Tệp `.env` chỉ được nạp trong `apps/desktop/launcher.py` (không nạp trong `backend/` hay `cv_worker/` để tránh nhiễm môi trường `pytest`/`soak_test.py`).
@@ -71,10 +72,20 @@ Kết quả build nằm tại `apps/frontend/dist/` và được `backend/` ph�
    ```
    - Tự kiểm tra `.venv`, tự build `apps/frontend/dist/` nếu thiếu (hoặc ép build lại bằng `.\start.ps1 -BuildFrontend`), hỗ trợ chọn tệp cấu hình riêng (`.\start.ps1 -EnvFile .env.lan`).
    - Có thể chạy trực tiếp entrypoint sau khi cài editable (`pip install -e ".[dev,cv]"`): `.\.venv\Scripts\smart-parking.exe` hoặc `.\.venv\Scripts\python.exe -m apps.desktop.launcher`.
-- Launcher (`apps/desktop/launcher.py`) tôn trọng `APP_HOST` (mặc định `127.0.0.1`) và `APP_PORT` (để trống = tự chọn cổng trống), sinh `APP_LAUNCH_TOKEN` / `APP_SHUTDOWN_TOKEN`, poll `GET /api/health/ready` và mở cửa sổ `Browser App-Mode Shell`.
+- Launcher (`apps/desktop/launcher.py`) tôn trọng `APP_HOST` (mặc định `127.0.0.1`) và `APP_PORT` (để trống = tự chọn cổng trống), sinh `APP_LAUNCH_TOKEN` (hiệu lực **dùng 1 lần trong tối đa 120 giây**) và `APP_SHUTDOWN_TOKEN`, poll `GET /api/health/ready` và mở cửa sổ `Browser App-Mode Shell` kèm bộ cờ tối giản tiến trình nền (`--disable-extensions`, `--disable-background-networking`, `--disable-component-update`) trong `--user-data-dir` tạm riêng.
 - Khi không khai báo `APP_MODEL_PATH`, `apps/cv_worker/worker.py` tự tìm `models/yolo.onnx`. Nếu tệp không tồn tại, worker rơi về `NullDetector` (CPU) kèm cảnh báo log.
 - Các biến môi trường `Desktop Shell Seam` chuẩn: `APP_HOST`, `APP_PORT`, `APP_LAUNCH_TOKEN`, `APP_SHUTDOWN_TOKEN`, `APP_DB_PATH` (tùy chọn `APP_ENV_FILE`, `APP_WORKER_INPUT_SIZE`, `APP_WORKER_SPAWN_ENABLED`).
 - `APP_WORKER_INPUT_SIZE` là biến **tùy chọn**: khi bỏ trống hoặc không đặt, `cv_worker/` tự suy diễn kích thước đầu vào hình vuông tĩnh từ tensor đầu vào của `models/yolo.onnx` (ví dụ tự nhận `960` với `yolo11s@960` theo [ADR-0006](adr/0006-yolo11s-960-inter-area.md)); chỉ đặt khi cần ghi đè tường minh.
+
+**Biến tinh chỉnh hiệu năng `cv_worker/` (tùy chọn):**
+
+| Biến | Mặc định | Tác dụng / Khi nào nên đổi |
+| --- | --- | --- |
+| `APP_WORKER_MAX_FPS` | `1.5` trên `CPU`; không giới hạn trên `CUDA`/`OpenVINO` | Giới hạn trần nhịp suy luận theo từng camera để giữ tải CPU dài hạn thấp (đạt `~1.43 FPS/cam`); đặt `0` hoặc `unlimited` để tắt giới hạn. |
+| `APP_WORKER_CPU_MEM_ARENA` | `false` | Tắt CPU Memory Arena của ONNX Runtime để tiết kiệm `~300 MB` RAM; đặt `true` trên máy dư RAM nếu ưu tiên giảm `~15–20 ms` độ trễ suy luận. |
+| `APP_WORKER_ORT_SPINNING` | `false` | Tắt busy-spin thread pool của ONNX Runtime để giảm tải CPU khi nghỉ pacing từ `~64%` xuống `~30%`; đặt `true` nếu cần giảm độ trễ đánh thức luồng. |
+| `APP_WORKER_DECODE_THREADS` | `2` | Giới hạn số luồng giải mã FFmpeg/OpenCV mỗi camera (`CAP_PROP_N_THREADS`), giảm `~118 MB` RAM so với mở toàn bộ luồng CPU; tăng nếu cần giải mã luồng bitrate rất cao. |
+| `APP_WORKER_INTRA_THREADS` | Để trống (tự động ORT) | Ghi đè `intra_op_num_threads` của ONNX Runtime khi cần ép số luồng cố định trên máy đặc thù. |
 
 ### 3.2. Tắt sạch (Graceful Shutdown)
 
@@ -134,6 +145,7 @@ Script dựng bản chạy cô lập với cơ sở dữ liệu trống để th
 ### 5.2. Dọn dẹp log và ảnh cục bộ
 
 - **`data/logs/`:** Đã xoay vòng tự động (`RotatingFileHandler`); chỉ xóa thủ công các tệp log cũ đã nén/đóng khi không còn sử dụng.
+- **Bảng `camera_status_logs` (SQLite):** Được tác vụ nền `_run_storage_cleanup` trong `backend/` tự động tỉa định kỳ (giữ tối đa **10.000 dòng mới nhất** trong vòng **30 ngày**) để chống phình kích thước cơ sở dữ liệu khi vận hành dài ngày.
 - **`data/snapshots/`:** Tự động dọn nền theo TTL (7–30 ngày, mặc định 14 ngày) và hạn mức **500 MB FIFO**. Nếu cần dọn cưỡng bức môi trường thử nghiệm, tắt sạch ứng dụng trước khi xóa nội dung trong `data/snapshots/` (tránh lệch trạng thái khi test).
 - **Cấm commit:** Không bao giờ `git add` các tệp `.db`, `-wal`, `-shm`, `.onnx`, ảnh/video thật hay log vào Git.
 
