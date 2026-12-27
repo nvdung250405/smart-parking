@@ -87,7 +87,7 @@ function validateSettingsDraft(draft: SettingsDraft): {
     ttlDays < 7 ||
     ttlDays > 30
   ) {
-    errors.ttl_days = "Thời gian lưu ảnh (TTL) phải là số nguyên từ 7 đến 30 ngày.";
+    errors.ttl_days = "Thời gian lưu ảnh phải là số nguyên từ 7 đến 30 ngày.";
   }
 
   const debounceOccupied = parseStrictNumber(draft.debounce_occupied_sec);
@@ -159,7 +159,7 @@ function validateSettingsDraft(draft: SettingsDraft): {
       !(parsedMaxFps === 0 || (parsedMaxFps >= 0.5 && parsedMaxFps <= 30))
     ) {
       errors.worker_max_fps =
-        "Để trống (Tự động), nhập 0 (Không giới hạn) hoặc số từ 0.5 đến 30 FPS/camera.";
+        "Để trống (Tự động), nhập 0 (Không giới hạn) hoặc số từ 0.5 đến 30 khung/giây.";
     } else {
       workerMaxFps = parsedMaxFps === 0 ? 0 : parsedMaxFps;
     }
@@ -302,7 +302,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
       }
       setSavedSettings(updated);
       setDraft(toDraft(updated));
-      const message = `Đã lưu cấu hình thành công (config_version: ${updated.config_version}).`;
+      const message = `Đã lưu cấu hình thành công (bản #${updated.config_version}).`;
       setSuccessMessage(message);
       showToast({ tone: "success", message });
       onSaved?.(updated);
@@ -366,10 +366,17 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
       <div className="section-header">
         <div>
           <h2 className="section-header__title">Cấu hình hệ thống</h2>
-          <p className="section-header__subtitle">
+          <p
+            className="section-header__subtitle"
+            title={
+              savedSettings
+                ? `config_version: ${savedSettings.config_version}`
+                : undefined
+            }
+          >
             {savedSettings
-              ? `Phiên bản đang lưu: config_version ${savedSettings.config_version} · Cập nhật lúc ${formatLocalTime(savedSettings.updated_at)}`
-              : "Thiết lập ngưỡng nhận diện, thời gian lưu trữ ảnh và hạn mức đĩa."}
+              ? `Đang áp dụng bản cấu hình #${savedSettings.config_version} · Cập nhật lúc ${formatLocalTime(savedSettings.updated_at)}`
+              : "Thiết lập thời gian nhận diện, tốc độ xử lý, lưu trữ ảnh và chia sẻ mạng nội bộ."}
           </p>
         </div>
       </div>
@@ -435,7 +442,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     className="field-label"
                     htmlFor="setting-debounce-occupied"
                   >
-                    Debounce chuyển sang có xe (giây)
+                    Thời gian xác nhận xe đã đỗ (giây)
                   </label>
                   <input
                     id="setting-debounce-occupied"
@@ -461,7 +468,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     id="setting-debounce-occupied-hint"
                     className="field-hint"
                   >
-                    Tối thiểu 1 giây.
+                    Xe đứng ổn định tối thiểu chừng này giây mới tính là đã đỗ
+                    (từ 1 giây).
                   </span>
                   <FieldError
                     id="setting-debounce-occupied-error"
@@ -474,7 +482,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     className="field-label"
                     htmlFor="setting-debounce-empty"
                   >
-                    Debounce chuyển sang trống (giây)
+                    Thời gian xác nhận ô đã trống (giây)
                   </label>
                   <input
                     id="setting-debounce-empty"
@@ -494,7 +502,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     }}
                   />
                   <span id="setting-debounce-empty-hint" className="field-hint">
-                    Tối thiểu 1 giây.
+                    Ô trống ổn định tối thiểu chừng này giây mới chuyển sang
+                    trống (từ 1 giây).
                   </span>
                   <FieldError
                     id="setting-debounce-empty-error"
@@ -507,7 +516,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     className="field-label"
                     htmlFor="setting-default-violation-threshold"
                   >
-                    Ngưỡng vi phạm mặc định (giây)
+                    Thời gian đỗ tối đa mặc định ở vùng cấm (giây)
                   </label>
                   <input
                     id="setting-default-violation-threshold"
@@ -535,7 +544,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     id="setting-default-violation-threshold-hint"
                     className="field-hint"
                   >
-                    Tối thiểu 5 giây.
+                    Áp dụng cho vùng cấm chưa đặt mức riêng (tối thiểu 5 giây).
                   </span>
                   <FieldError
                     id="setting-default-violation-threshold-error"
@@ -548,7 +557,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     className="field-label"
                     htmlFor="setting-grace-period"
                   >
-                    Thời gian ân hạn vi phạm (giây)
+                    Thời gian giữ đếm khi xe bị khuất (giây)
                   </label>
                   <input
                     id="setting-grace-period"
@@ -568,7 +577,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     }}
                   />
                   <span id="setting-grace-period-hint" className="field-hint">
-                    Lớn hơn hoặc bằng 0 giây.
+                    Xe tạm bị che khuất trong khoảng này sẽ không bị đếm lại từ
+                    đầu (từ 0 giây).
                   </span>
                   <FieldError
                     id="setting-grace-period-error"
@@ -581,7 +591,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     className="field-label"
                     htmlFor="setting-camera-offline-timeout"
                   >
-                    Thời gian chờ mất tín hiệu camera (giây)
+                    Thời gian chờ trước khi báo mất tín hiệu (giây)
                   </label>
                   <input
                     id="setting-camera-offline-timeout"
@@ -609,7 +619,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     id="setting-camera-offline-timeout-hint"
                     className="field-hint"
                   >
-                    Tối thiểu 5 giây.
+                    Quá thời gian này không có khung hình mới sẽ báo mất kết nối
+                    (tối thiểu 5 giây).
                   </span>
                   <FieldError
                     id="setting-camera-offline-timeout-error"
@@ -618,8 +629,12 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 </div>
 
                 <div className="field-group">
-                  <label className="field-label" htmlFor="setting-bottom-band">
-                    Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)
+                  <label
+                    className="field-label"
+                    htmlFor="setting-bottom-band"
+                    title="Tỷ lệ phần đáy xe nằm trong ô (bottom_band_ratio)"
+                  >
+                    Độ phủ tối thiểu để tính có xe
                   </label>
                   <input
                     id="setting-bottom-band"
@@ -639,7 +654,8 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     }}
                   />
                   <span id="setting-bottom-band-hint" className="field-hint">
-                    Giá trị trong khoảng (0, 1].
+                    Tỷ lệ phần đáy xe nằm trong ô, từ 0.01 đến 1 (mặc định
+                    0.25).
                   </span>
                   <FieldError
                     id="setting-bottom-band-error"
@@ -651,11 +667,11 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
 
             <fieldset className="settings-section">
               <legend className="settings-section__legend">
-                Hiệu năng suy luận AI
+                Tốc độ xử lý AI
               </legend>
               <div className="field-group">
                 <label className="field-label" htmlFor="setting-worker-max-fps">
-                  Giới hạn nhịp suy luận mỗi camera (FPS)
+                  Giới hạn tốc độ xử lý mỗi camera (khung/giây)
                 </label>
                 <input
                   id="setting-worker-max-fps"
@@ -664,7 +680,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                   min="0"
                   max="30"
                   step="0.5"
-                  placeholder="Tự động (1.5 CPU / tối đa GPU)"
+                  placeholder="Tự động (1.5 trên CPU / tối đa trên GPU)"
                   className="field-input tabular-nums"
                   value={draft.worker_max_fps}
                   aria-invalid={Boolean(fieldErrors.worker_max_fps)}
@@ -680,7 +696,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                 <div
                   className="settings-fps-presets"
                   role="group"
-                  aria-label="Chọn nhanh giới hạn FPS"
+                  aria-label="Chọn nhanh tốc độ xử lý"
                 >
                   {WORKER_MAX_FPS_PRESETS.map((preset) => {
                     const isSelected =
@@ -705,9 +721,9 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                   })}
                 </div>
                 <span id="setting-worker-max-fps-hint" className="field-hint">
-                  Để trống = Tự động (1.5 FPS trên CPU, không giới hạn trên
-                  GPU); nhập 0 = Không giới hạn; hoặc nhập 0.5–30 FPS/cam. Áp
-                  dụng ngay không cần khởi động lại.
+                  Để trống = Tự động (1.5 khung/giây trên CPU, không giới hạn
+                  trên GPU); nhập 0 = Không giới hạn; hoặc nhập từ 0.5 đến 30.
+                  Áp dụng ngay không cần khởi động lại.
                 </span>
                 <FieldError
                   id="setting-worker-max-fps-error"
@@ -722,8 +738,12 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
               </legend>
               <div className="settings-grid">
                 <div className="field-group">
-                  <label className="field-label" htmlFor="setting-ttl-days">
-                    Thời gian lưu ảnh bằng chứng (TTL, ngày)
+                  <label
+                    className="field-label"
+                    htmlFor="setting-ttl-days"
+                    title="Tự động xóa ảnh quá hạn (TTL)"
+                  >
+                    Thời gian lưu ảnh bằng chứng (ngày)
                   </label>
                   <input
                     id="setting-ttl-days"
@@ -743,7 +763,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     }}
                   />
                   <span id="setting-ttl-days-hint" className="field-hint">
-                    Số nguyên từ 7 đến 30 ngày.
+                    Số nguyên từ 7 đến 30 ngày; ảnh quá hạn sẽ tự động xóa.
                   </span>
                   <FieldError
                     id="setting-ttl-days-error"
@@ -775,8 +795,12 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                       updateDraftField("snapshot_quota_mb", event.target.value);
                     }}
                   />
-                  <span id="setting-snapshot-quota-hint" className="field-hint">
-                    Tối thiểu 50 MB (dọn theo cơ chế FIFO khi vượt hạn mức).
+                  <span
+                    id="setting-snapshot-quota-hint"
+                    className="field-hint"
+                    title="Cơ chế xoay vòng FIFO"
+                  >
+                    Tối thiểu 50 MB (tự động xóa ảnh cũ nhất trước khi đầy).
                   </span>
                   <FieldError
                     id="setting-snapshot-quota-error"
@@ -788,7 +812,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
 
             <fieldset className="settings-section">
               <legend className="settings-section__legend">
-                Chia sẻ chỉ đọc qua mạng LAN
+                Chia sẻ trong mạng nội bộ (LAN)
               </legend>
               <div className="settings-lan-box">
                 <label className="checkbox-row">
@@ -810,11 +834,13 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                       );
                     }}
                   />
-                  <span>Cho phép xem chỉ đọc qua mạng LAN</span>
+                  <span>
+                    Cho phép các máy khác trong mạng nội bộ xem số chỗ trống
+                  </span>
                 </label>
                 <span id="setting-lan-readonly-hint" className="field-hint">
-                  Khi bật, các máy khác trong mạng nội bộ chỉ có thể xem trạng
-                  thái ô đỗ (không thể cấu hình hoặc xử lý vi phạm).
+                  Khi bật, thiết bị khác trong mạng LAN chỉ có thể xem trạng
+                  thái bãi xe, không thể thay đổi cài đặt hay xử lý vi phạm.
                 </span>
                 <FieldError
                   id="setting-lan-readonly-error"
@@ -828,7 +854,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
             <div className="settings-form__status">
               <span className="field-hint">
                 {savedSettings
-                  ? `Đang giữ cấu hình v${savedSettings.config_version}.`
+                  ? `Cấu hình hiện tại: #${savedSettings.config_version}.`
                   : ""}
               </span>
               {isDirty ? (
@@ -867,7 +893,7 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
         title="Khôi phục cấu hình đã lưu?"
         message="Mọi thay đổi cấu hình bạn vừa chỉnh sửa sẽ bị hủy bỏ và quay về phiên bản đã lưu gần nhất."
         subject={
-          savedSettings ? `Cấu hình v${savedSettings.config_version}` : undefined
+          savedSettings ? `Cấu hình #${savedSettings.config_version}` : undefined
         }
         confirmLabel="Khôi phục"
         cancelLabel="Giữ thay đổi"

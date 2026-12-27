@@ -142,19 +142,24 @@ describe("SystemHealthPage", () => {
     vi.restoreAllMocks();
   });
 
-  it("displays CPU-only note and snapshot storage usage", async () => {
+  it("displays plain-language CPU status, RAM usage, tooltips with technical details, and snapshot storage usage", async () => {
     const user = userEvent.setup();
     mockDefaultApi();
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
     expect(
-      await screen.findByText("Đang chạy chế độ CPU-only"),
+      await screen.findByText("Đang xử lý bằng CPU"),
     ).toBeInTheDocument();
+    const cpuBadge = screen.getByTitle("CPU-only");
+    expect(cpuBadge).toHaveTextContent("Chạy bằng CPU");
     expect(screen.getByText("120 / 500 MB")).toBeInTheDocument();
-    expect(screen.getByText("PID 4321")).toBeInTheDocument();
-    expect(screen.getByText("RSS: 312.5 MB")).toBeInTheDocument();
-    expect(screen.getByText("v3")).toBeInTheDocument();
+    expect(screen.getByText("312.5 MB")).toBeInTheDocument();
+    expect(screen.getByText("RAM bộ xử lý AI")).toBeInTheDocument();
+    const ramCard = screen.getByTitle("RSS: 312.5 MB · PID: 4321");
+    expect(ramCard).toHaveTextContent("312.5 MB");
+    const versionChip = screen.getByText("Cấu hình #3");
+    expect(versionChip).toHaveAttribute("title", "config_version v3");
 
     await user.click(screen.getByRole("tab", { name: /Nhật ký sự kiện/ }));
 
@@ -231,7 +236,7 @@ describe("SystemHealthPage", () => {
 
     expect(
       await screen.findByText(
-        /Thời gian lưu ảnh \(TTL\) phải là số nguyên từ 7 đến 30 ngày/,
+        /Thời gian lưu ảnh phải là số nguyên từ 7 đến 30 ngày/,
       ),
     ).toBeInTheDocument();
     expect(ttlInput).toHaveAttribute("aria-invalid", "true");
@@ -243,7 +248,7 @@ describe("SystemHealthPage", () => {
 
     expect(
       await screen.findByText(
-        /Thời gian lưu ảnh \(TTL\) phải là số nguyên từ 7 đến 30 ngày/,
+        /Thời gian lưu ảnh phải là số nguyên từ 7 đến 30 ngày/,
       ),
     ).toBeInTheDocument();
     expect(patchCalls).toHaveLength(0);
@@ -266,7 +271,7 @@ describe("SystemHealthPage", () => {
     await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
 
     const debounceInput = await screen.findByLabelText(
-      /Debounce chuyển sang có xe/,
+      /Thời gian xác nhận xe đã đỗ/,
     );
     const saveBtn = screen.getByRole("button", { name: "Lưu cấu hình" });
 
@@ -294,7 +299,7 @@ describe("SystemHealthPage", () => {
     mockDefaultApi();
 
     const { unmount } = render(<SystemHealthPage onNavigate={vi.fn()} />);
-    await screen.findByText("Đang chạy chế độ CPU-only");
+    await screen.findByText("Đang xử lý bằng CPU");
 
     const healthCalls = setIntervalSpy.mock.calls
       .map((args, index) => ({
@@ -336,7 +341,7 @@ describe("SystemHealthPage", () => {
 
     try {
       render(<SystemHealthPage onNavigate={vi.fn()} />);
-      await screen.findByText("Đang chạy chế độ CPU-only");
+      await screen.findByText("Đang xử lý bằng CPU");
       expect(healthFetchCount).toBe(1);
 
       const healthIntervalCall = setIntervalSpy.mock.calls.find(
@@ -431,26 +436,26 @@ describe("SystemHealthPage", () => {
     await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
 
     const hintLinkedFields = [
-      ["Debounce chuyển sang có xe (giây)", "setting-debounce-occupied-hint"],
-      ["Debounce chuyển sang trống (giây)", "setting-debounce-empty-hint"],
-      ["Thời gian ân hạn vi phạm (giây)", "setting-grace-period-hint"],
+      ["Thời gian xác nhận xe đã đỗ (giây)", "setting-debounce-occupied-hint"],
+      ["Thời gian xác nhận ô đã trống (giây)", "setting-debounce-empty-hint"],
+      ["Thời gian giữ đếm khi xe bị khuất (giây)", "setting-grace-period-hint"],
       [
-        "Ngưỡng vi phạm mặc định (giây)",
+        "Thời gian đỗ tối đa mặc định ở vùng cấm (giây)",
         "setting-default-violation-threshold-hint",
       ],
       [
-        "Thời gian chờ mất tín hiệu camera (giây)",
+        "Thời gian chờ trước khi báo mất tín hiệu (giây)",
         "setting-camera-offline-timeout-hint",
       ],
+      ["Độ phủ tối thiểu để tính có xe", "setting-bottom-band-hint"],
       [
-        "Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)",
-        "setting-bottom-band-hint",
-      ],
-      [
-        "Giới hạn nhịp suy luận mỗi camera (FPS)",
+        "Giới hạn tốc độ xử lý mỗi camera (khung/giây)",
         "setting-worker-max-fps-hint",
       ],
-      ["Cho phép xem chỉ đọc qua mạng LAN", "setting-lan-readonly-hint"],
+      [
+        "Cho phép các máy khác trong mạng nội bộ xem số chỗ trống",
+        "setting-lan-readonly-hint",
+      ],
     ] as const;
 
     for (const [label, hintId] of hintLinkedFields) {
@@ -559,7 +564,7 @@ describe("SystemHealthPage", () => {
 
     expect(
       await within(editForm).findByText(
-        /Vui lòng nhập nguồn video \/ RTSP URI mới khi đổi loại nguồn/,
+        /Vui lòng nhập đường dẫn camera mới khi đổi loại nguồn/,
       ),
     ).toBeInTheDocument();
     expect(patchCalls).toBe(0);
@@ -660,8 +665,8 @@ describe("SystemHealthPage", () => {
     const { unmount } = render(<SystemHealthPage onNavigate={vi.fn()} />);
 
     expect(await screen.findByText("Chưa chạy")).toBeInTheDocument();
-    expect(screen.getByText("Chưa có worker hoạt động")).toBeInTheDocument();
-    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+    expect(screen.getByText("Bộ xử lý AI chưa hoạt động")).toBeInTheDocument();
+    expect(screen.queryByText("Card đồ họa (GPU)")).not.toBeInTheDocument();
     unmount();
 
     mockDefaultApi((method, url) => {
@@ -676,11 +681,12 @@ describe("SystemHealthPage", () => {
     });
 
     render(<SystemHealthPage onNavigate={vi.fn()} />);
-    expect(await screen.findByText("OpenVINO")).toBeInTheDocument();
+    const openvinoBadge = await screen.findByTitle("OpenVINO");
+    expect(openvinoBadge).toHaveTextContent("Tăng tốc Intel");
     expect(
-      screen.getByText("Đang tăng tốc suy luận (OpenVINO)"),
+      screen.getByText("Đang tăng tốc xử lý (Intel OpenVINO)"),
     ).toBeInTheDocument();
-    expect(screen.queryByText("GPU")).not.toBeInTheDocument();
+    expect(screen.queryByText("Card đồ họa (GPU)")).not.toBeInTheDocument();
   });
 
   it("defers GET /api/v1/system/logs until user switches to Nhật ký sự kiện tab", async () => {
@@ -698,7 +704,7 @@ describe("SystemHealthPage", () => {
     render(<SystemHealthPage onNavigate={vi.fn()} />);
 
     expect(
-      await screen.findByText("Đang chạy chế độ CPU-only"),
+      await screen.findByText("Đang xử lý bằng CPU"),
     ).toBeInTheDocument();
     expect(logsFetchCount).toBe(0);
 
@@ -731,7 +737,9 @@ describe("SystemHealthPage", () => {
       screen.getByLabelText("Loại nguồn"),
       "VIDEO_FILE",
     );
-    const uriInput = screen.getByLabelText("Nguồn video / RTSP URI");
+    const uriInput = screen.getByLabelText(
+      "Đường dẫn camera (RTSP) hoặc tệp video",
+    );
     await user.type(uriInput, "file:///demo.mp4");
     await user.click(screen.getByRole("button", { name: "Tạo camera" }));
 
@@ -790,8 +798,9 @@ describe("SystemHealthPage", () => {
     });
     expect(within(kpiSection).getAllByRole("article")).toHaveLength(4);
     expect(within(kpiSection).getByText("318.8 MB")).toBeInTheDocument();
+    expect(within(kpiSection).getByText("RAM bộ xử lý AI")).toBeInTheDocument();
     expect(
-      within(kpiSection).getByText("PID: — · Bộ nhớ RSS"),
+      within(kpiSection).getByTitle("RSS: 318.8 MB · PID: —"),
     ).toBeInTheDocument();
 
     const cameraSection = screen.getByRole("region", {
@@ -817,12 +826,12 @@ describe("SystemHealthPage", () => {
     expect(
       screen.getByText("Nhận diện & Cảnh báo vi phạm"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Hiệu năng suy luận AI")).toBeInTheDocument();
+    expect(screen.getByText("Tốc độ xử lý AI")).toBeInTheDocument();
     expect(
       screen.getByText("Lưu trữ ảnh bằng chứng & Quyền riêng tư"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Chia sẻ chỉ đọc qua mạng LAN"),
+      screen.getByText("Chia sẻ trong mạng nội bộ (LAN)"),
     ).toBeInTheDocument();
   });
 
@@ -858,7 +867,7 @@ describe("SystemHealthPage", () => {
     expect(
       within(dialog).getByText("Khôi phục cấu hình đã lưu?"),
     ).toBeInTheDocument();
-    expect(within(dialog).getByText("Cấu hình v3")).toBeInTheDocument();
+    expect(within(dialog).getByText("Cấu hình #3")).toBeInTheDocument();
 
     await user.click(
       within(dialog).getByRole("button", { name: "Giữ thay đổi" }),
@@ -889,7 +898,9 @@ describe("SystemHealthPage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Thêm camera" }),
     );
-    const uriInput = screen.getByLabelText("Nguồn video / RTSP URI");
+    const uriInput = screen.getByLabelText(
+      "Đường dẫn camera (RTSP) hoặc tệp video",
+    );
     expect(uriInput).toHaveAttribute("autocomplete", "off");
     expect(uriInput).toHaveAttribute("autocorrect", "off");
     expect(uriInput).toHaveAttribute("autocapitalize", "none");
@@ -937,10 +948,10 @@ describe("SystemHealthPage", () => {
     await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
 
     const fpsInput = (await screen.findByLabelText(
-      "Giới hạn nhịp suy luận mỗi camera (FPS)",
+      "Giới hạn tốc độ xử lý mỗi camera (khung/giây)",
     )) as HTMLInputElement;
     const presetGroup = screen.getByRole("group", {
-      name: "Chọn nhanh giới hạn FPS",
+      name: "Chọn nhanh tốc độ xử lý",
     });
     const autoBtn = within(presetGroup).getByRole("button", {
       name: "Tự động",
@@ -962,7 +973,7 @@ describe("SystemHealthPage", () => {
     await user.click(saveBtn);
     expect(
       await screen.findByText(
-        /Để trống \(Tự động\), nhập 0 \(Không giới hạn\) hoặc số từ 0\.5 đến 30 FPS\/camera\./,
+        /Để trống \(Tự động\), nhập 0 \(Không giới hạn\) hoặc số từ 0\.5 đến 30 khung\/giây\./,
       ),
     ).toBeInTheDocument();
     expect(fpsInput).toHaveAttribute("aria-invalid", "true");

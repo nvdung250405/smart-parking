@@ -172,7 +172,7 @@ export const ZoneForm = memo(function ZoneForm({
 
     const polyResult = validateNormalizedPolygon(polygon);
     if (!polyResult.valid) {
-      nextErrors.polygon = polyResult.reason ?? "Đa giác không hợp lệ.";
+      nextErrors.polygon = polyResult.reason ?? "Khung vùng không hợp lệ.";
     }
 
     setLocalErrors(nextErrors);
@@ -320,7 +320,7 @@ export const ZoneForm = memo(function ZoneForm({
         {zoneType === "NO_PARKING" ? (
           <div className="field-group">
             <label htmlFor="zone-threshold-input" className="field-label">
-              Ngưỡng vi phạm T (giây)
+              Thời gian đỗ tối đa (giây)
             </label>
             <input
               id="zone-threshold-input"
@@ -340,7 +340,7 @@ export const ZoneForm = memo(function ZoneForm({
               disabled={busy}
             />
             <span id="zone-threshold-hint" className="field-hint">
-              Tối thiểu 5 giây. Áp dụng cho vùng cấm đỗ.
+              Quá thời gian này hệ thống sẽ báo vi phạm (tối thiểu 5 giây).
             </span>
             <FieldError id="zone-threshold-error" message={thresholdError} />
           </div>
@@ -371,7 +371,7 @@ export const ZoneForm = memo(function ZoneForm({
             <div className="zone-form__details-body">
               <div className="zone-form__coords-header">
                 <span className="field-hint">
-                  Tọa độ chuẩn hóa [0..1] ({polygon.length} đỉnh)
+                  Tọa độ tỷ lệ (0–1 theo khung ảnh) ({polygon.length} đỉnh)
                 </span>
                 <button
                   type="button"
@@ -600,9 +600,9 @@ export const ZoneForm = memo(function ZoneForm({
               aria-hidden="true"
             />
             <span>
-              Đa giác đang chạm hoặc chồng lấn với ô đỗ:{" "}
-              <strong>{overlappingSlotLabels.join(", ")}</strong>. Nên dùng
-              &quot;Thu gọn viền (-6%)&quot; để chừa khe đệm chống báo nhầm.
+              Khung vùng đang chạm hoặc đè lên ô đỗ:{" "}
+              <strong>{overlappingSlotLabels.join(", ")}</strong>. Nên bấm
+              &quot;Thu gọn viền (-6%)&quot; để chừa khe đệm tránh báo nhầm.
             </span>
           </div>
         ) : null}
@@ -614,7 +614,7 @@ export const ZoneForm = memo(function ZoneForm({
               className="btn btn--sm zone-form__inset-btn"
               onClick={onInsetPolygon}
               disabled={busy || polygon.length < 3}
-              title="Co nhẹ đa giác vào trong 6% để tạo khe đệm giữa các ô kề nhau, tránh báo nhầm do bbox xe lấn sang"
+              title="Co nhẹ khung vùng vào trong 6% để tạo khe đệm giữa các ô kề nhau, tránh báo nhầm khi xe đỗ sát vạch."
             >
               <Shrink size={14} aria-hidden="true" />
               <span>Thu gọn viền (-6%)</span>
@@ -624,7 +624,8 @@ export const ZoneForm = memo(function ZoneForm({
 
         {createDisabled ? (
           <p className="field-hint zone-form__empty-hint" role="status">
-            Cần ảnh tham chiếu từ camera ONLINE mới có thể tạo vùng mới.
+            Camera cần đang trực tuyến và có ảnh xem trước mới có thể tạo vùng
+            mới.
           </p>
         ) : null}
 

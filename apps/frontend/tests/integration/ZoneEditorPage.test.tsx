@@ -390,7 +390,7 @@ describe("ZoneEditorPage", () => {
 
     expect(screen.queryByTestId("active-zone-polygon")).not.toBeInTheDocument();
     const closePolygonBtn = screen.getByRole("button", {
-      name: "Đóng đa giác",
+      name: "Khép kín vùng",
     });
     expect(closePolygonBtn).toBeEnabled();
 
@@ -510,7 +510,7 @@ describe("ZoneEditorPage", () => {
     fireEvent.click(addVertexBtn);
 
     const closePolygonBtn = screen.getByRole("button", {
-      name: "Đóng đa giác",
+      name: "Khép kín vùng",
     });
     expect(closePolygonBtn).toBeEnabled();
     fireEvent.click(closePolygonBtn);
@@ -674,7 +674,7 @@ describe("ZoneEditorPage", () => {
 
     const warning = screen.getByRole("status");
     expect(warning).toHaveTextContent(
-      /Đa giác đang chạm hoặc chồng lấn với ô đỗ:\s*A-01/,
+      /Khung vùng đang chạm hoặc đè lên ô đỗ:\s*A-01/,
     );
     // Non-blocking: Save button must stay enabled
     expect(screen.getByRole("button", { name: "Lưu vùng" })).toBeEnabled();
@@ -697,7 +697,7 @@ describe("ZoneEditorPage", () => {
     // Clicking "Thu gọn viền (-6%)" insets left edge from 0.3 -> 0.306, creating a clean gap
     fireEvent.click(screen.getByRole("button", { name: "Thu gọn viền (-6%)" }));
     expect(
-      screen.queryByText(/Đa giác đang chạm hoặc chồng lấn với ô đỗ/),
+      screen.queryByText(/Khung vùng đang chạm hoặc đè lên ô đỗ/),
     ).not.toBeInTheDocument();
   });
 });
