@@ -194,6 +194,7 @@ class WorkerRuntimeSettings(BaseModel):
     camera_offline_timeout_sec: int
     bottom_band_ratio: float
     ttl_days: int
+    worker_max_fps: float | None = None
 
 
 class WorkerZoneConfig(BaseModel):

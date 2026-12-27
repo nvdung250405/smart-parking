@@ -296,13 +296,18 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     await page.getByRole("button", { name: "Tạo camera" }).click();
     await expect(page.getByText('Đã thêm camera "Cổng A — E2E".')).toBeVisible();
 
-    // Test Radix Tabs dirty preservation
+    // Test Radix Tabs dirty preservation + worker_max_fps preset & WCAG scan
     await page.getByRole("tab", { name: /Cấu hình hệ thống/ }).click();
     const ttlInput = page.getByLabel(/Thời gian lưu ảnh bằng chứng/);
     await ttlInput.fill("21");
+    await page.getByRole("button", { name: "Mượt (2.5)" }).click();
+    const fpsInput = page.getByLabel("Giới hạn nhịp suy luận mỗi camera (FPS)");
+    await expect(fpsInput).toHaveValue("2.5");
+    await assertNoSeriousA11yViolations(page, "System Health Settings (light)");
     await page.getByRole("tab", { name: /Nhật ký sự kiện/ }).click();
     await page.getByRole("tab", { name: /Cấu hình hệ thống/ }).click();
     await expect(ttlInput).toHaveValue("21");
+    await expect(fpsInput).toHaveValue("2.5");
     await page.getByRole("button", { name: "Lưu cấu hình" }).click();
     await expect(page.getByText(/Đã lưu cấu hình thành công/)).toBeVisible();
 
@@ -412,11 +417,13 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     });
     expect(configRes.status).toBe(200);
     const workerConfig = (await configRes.json()) as {
+      settings: { worker_max_fps: number | null };
       cameras: Array<{
         camera_id: string;
         zones: Array<{ zone_id: string; label: string }>;
       }>;
     };
+    expect(workerConfig.settings.worker_max_fps).toBe(2.5);
     const camCfg = workerConfig.cameras.find((c) => c.camera_id === cameraId);
     const slotZoneId = camCfg?.zones.find((z) => z.label === "A-01")?.zone_id;
     const noParkingZoneId = camCfg?.zones.find((z) => z.label === "NP-01")?.zone_id;

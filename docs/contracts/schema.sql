@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
     camera_offline_timeout_sec      INTEGER NOT NULL DEFAULT 10   CHECK (camera_offline_timeout_sec >= 5),
     bottom_band_ratio               REAL    NOT NULL DEFAULT 0.25 CHECK (bottom_band_ratio > 0.0 AND bottom_band_ratio <= 1.0),
     snapshot_quota_mb               INTEGER NOT NULL DEFAULT 500  CHECK (snapshot_quota_mb >= 50),
+    worker_max_fps                  REAL    DEFAULT NULL CHECK (worker_max_fps IS NULL OR worker_max_fps = 0.0 OR (worker_max_fps >= 0.5 AND worker_max_fps <= 30.0)),
     config_version                  INTEGER NOT NULL DEFAULT 1    CHECK (config_version >= 1),
     lan_readonly_enabled            INTEGER NOT NULL DEFAULT 0    CHECK (lan_readonly_enabled IN (0, 1)),
     updated_at                      TEXT    NOT NULL CHECK (length(trim(updated_at)) > 0)
@@ -344,6 +345,7 @@ INSERT OR IGNORE INTO system_settings (
     camera_offline_timeout_sec,
     bottom_band_ratio,
     snapshot_quota_mb,
+    worker_max_fps,
     config_version,
     lan_readonly_enabled,
     updated_at
@@ -358,6 +360,7 @@ VALUES (
     10,
     0.25,
     500,
+    NULL,
     1,
     0,
     strftime('%Y-%m-%dT%H:%M:%SZ', 'now')

@@ -55,6 +55,7 @@ def _base_config(
     source_uri: str = "clip_a.avi",
     zones: list[dict[str, Any]] | None = None,
     config_version: int = 1,
+    worker_max_fps: float | None = None,
 ) -> dict[str, Any]:
     return {
         "config_version": config_version,
@@ -66,6 +67,7 @@ def _base_config(
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": worker_max_fps,
         },
         "cameras": [
             {
@@ -818,3 +820,87 @@ def test_worker_max_fps_pacing_throttles_inference_without_delaying_eof_signals(
     assert offline_checks == 0
     sent_types = [ev["event_type"] for batch in reporter.batches for ev in batch["events"]]
     assert "EOF_LOOP_RESET" in sent_types
+
+
+def test_worker_hot_reloads_worker_max_fps_without_recreating_reader_or_detector() -> None:
+    class _CountingDetector(_StubDetector):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
+            self.calls += 1
+            return super().detect(frame_bgr)
+
+    created_readers: list[_DummyReader] = []
+
+    def _tracking_reader_factory(**kwargs: Any) -> _DummyReader:
+        reader = _DummyReader(**kwargs)
+        created_readers.append(reader)
+        return reader
+
+    detector = _CountingDetector()
+    reporter = _MockReporter(_base_config(config_version=1, worker_max_fps=None))
+    worker = CVWorkerApp(
+        reporter=reporter,  # type: ignore[arg-type]
+        detector=detector,
+        reader_factory=_tracking_reader_factory,  # type: ignore[arg-type]
+        max_fps=1.5,
+    )
+    worker.sync_config(now_mono=0.0, now_utc="2026-12-25T00:00:00Z")
+    assert len(created_readers) == 1
+    initial_reader = worker._pipelines["cam-1"].reader
+    assert worker._min_infer_interval_sec == pytest.approx(1.0 / 1.5)
+
+    # 1) Hot-reload to 1.0 FPS (interval = 1.0s) without recreating reader or detector
+    reporter.config = _base_config(config_version=2, worker_max_fps=1.0)
+    worker.sync_config(now_mono=0.5, now_utc="2026-12-25T00:00:00Z")
+    assert len(created_readers) == 1
+    assert worker._pipelines["cam-1"].reader is initial_reader
+    assert worker._detector is detector
+    assert worker._min_infer_interval_sec == pytest.approx(1.0)
+
+    frame = np.full((32, 32, 3), 100, dtype=np.uint8)
+    pipeline = worker._pipelines["cam-1"]
+    pipeline.reader.buffer.put(
+        CapturedFrame("cam-1", frame, 1.0, "2026-12-25T00:00:01Z", 1)
+    )
+    worker.process_once(now_mono=1.0, now_utc="2026-12-25T00:00:01Z")
+    assert detector.calls == 1
+
+    # At t=1.7 (< 1.0 + 1.0s), throttled under 1.0 FPS cap (would have run under 1.5 FPS).
+    pipeline.reader.buffer.put(
+        CapturedFrame("cam-1", frame, 1.7, "2026-12-25T00:00:01Z", 2)
+    )
+    worker.process_once(now_mono=1.7, now_utc="2026-12-25T00:00:01Z")
+    assert detector.calls == 1
+
+    worker.process_once(now_mono=2.05, now_utc="2026-12-25T00:00:02Z")
+    assert detector.calls == 2
+
+    # 2) Hot-reload to 0.0 (unlimited) -> immediate inference with zero interval
+    reporter.config = _base_config(config_version=3, worker_max_fps=0.0)
+    worker.sync_config(now_mono=2.06, now_utc="2026-12-25T00:00:02Z")
+    assert len(created_readers) == 1
+    assert worker._min_infer_interval_sec == 0.0
+
+    pipeline.reader.buffer.put(
+        CapturedFrame("cam-1", frame, 2.10, "2026-12-25T00:00:02Z", 3)
+    )
+    worker.process_once(now_mono=2.10, now_utc="2026-12-25T00:00:02Z")
+    assert detector.calls == 3
+
+    # 3) Hot-reload back to None (Auto) -> reverts to base_max_fps (1.5 FPS)
+    reporter.config = _base_config(config_version=4, worker_max_fps=None)
+    worker.sync_config(now_mono=2.15, now_utc="2026-12-25T00:00:02Z")
+    assert len(created_readers) == 1
+    assert worker._min_infer_interval_sec == pytest.approx(1.0 / 1.5)
+
+    pipeline.reader.buffer.put(
+        CapturedFrame("cam-1", frame, 2.30, "2026-12-25T00:00:02Z", 4)
+    )
+    worker.process_once(now_mono=2.30, now_utc="2026-12-25T00:00:02Z")
+    assert detector.calls == 3
+
+    worker.process_once(now_mono=2.80, now_utc="2026-12-25T00:00:03Z")
+    assert detector.calls == 4

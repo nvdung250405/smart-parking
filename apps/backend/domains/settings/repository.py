@@ -18,6 +18,7 @@ _SELECT_COLUMNS = """
     camera_offline_timeout_sec,
     bottom_band_ratio,
     snapshot_quota_mb,
+    worker_max_fps,
     config_version,
     lan_readonly_enabled,
     updated_at
@@ -34,6 +35,9 @@ def _row_to_settings(row: sqlite3.Row) -> dict[str, Any]:
         "camera_offline_timeout_sec": int(row["camera_offline_timeout_sec"]),
         "bottom_band_ratio": float(row["bottom_band_ratio"]),
         "snapshot_quota_mb": int(row["snapshot_quota_mb"]),
+        "worker_max_fps": (
+            float(row["worker_max_fps"]) if row["worker_max_fps"] is not None else None
+        ),
         "config_version": int(row["config_version"]),
         "lan_readonly_enabled": bool(row["lan_readonly_enabled"]),
         "updated_at": str(row["updated_at"]),

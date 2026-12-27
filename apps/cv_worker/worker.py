@@ -99,6 +99,29 @@ def resolve_worker_max_fps(
     return DEFAULT_CPU_MAX_FPS if provider == "CPU" else None
 
 
+def _fps_to_min_interval_sec(max_fps: float | None) -> float:
+    """Convert positive finite max_fps into minimum interval seconds, else 0.0."""
+    if max_fps is not None and math.isfinite(max_fps) and max_fps > 0.0:
+        return 1.0 / float(max_fps)
+    return 0.0
+
+
+def _resolve_effective_max_fps(
+    db_worker_max_fps: Any,
+    base_max_fps: float | None,
+) -> float | None:
+    """Resolve runtime max_fps with precedence: SQLite/UI (!= None) > env/provider base."""
+    if db_worker_max_fps is None or isinstance(db_worker_max_fps, bool):
+        return base_max_fps
+    try:
+        val = float(db_worker_max_fps)
+    except (TypeError, ValueError):
+        return base_max_fps
+    if not math.isfinite(val):
+        return base_max_fps
+    return None if val <= 0.0 else val
+
+
 def _cap_pending_events(
     events: list[dict[str, Any]],
     max_events: int = MAX_PENDING_EVENTS,
@@ -434,11 +457,14 @@ class CVWorkerApp:
         self._heartbeat_interval_sec = max(0.1, heartbeat_interval_sec)
         self._poll_interval_sec = max(0.005, poll_interval_sec)
         self._reader_factory = reader_factory or CameraStreamReader
-        self._min_infer_interval_sec: float = (
-            (1.0 / float(max_fps))
+        normalized_base_max_fps = (
+            float(max_fps)
             if (max_fps is not None and math.isfinite(max_fps) and max_fps > 0.0)
-            else 0.0
+            else None
         )
+        self._base_max_fps: float | None = normalized_base_max_fps
+        self._effective_max_fps: float | None = normalized_base_max_fps
+        self._min_infer_interval_sec: float = _fps_to_min_interval_sec(normalized_base_max_fps)
         self._stop_event = threading.Event()
         self._config_version: int = 0
         self._settings = EngineSettings()
@@ -570,6 +596,16 @@ class CVWorkerApp:
 
         self._settings = new_settings
         self._config_version = new_config_version
+        raw_db_max_fps = config.get("settings", {}).get("worker_max_fps")
+        next_max_fps = _resolve_effective_max_fps(raw_db_max_fps, self._base_max_fps)
+        self._min_infer_interval_sec = _fps_to_min_interval_sec(next_max_fps)
+        if next_max_fps != self._effective_max_fps:
+            self._effective_max_fps = next_max_fps
+            LOGGER.info(
+                "Updated worker effective max_fps=%s (config_version=%d)",
+                "unlimited" if next_max_fps is None else f"{next_max_fps:g}",
+                new_config_version,
+            )
 
     def _build_metrics(self, pipeline: _CameraPipelineState) -> dict[str, Any]:
         provider: ExecutionProviderName = self._detector.provider

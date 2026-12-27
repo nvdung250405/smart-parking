@@ -81,7 +81,7 @@ Kết quả build nằm tại `apps/frontend/dist/` và được `backend/` ph�
 
 | Biến | Mặc định | Tác dụng / Khi nào nên đổi |
 | --- | --- | --- |
-| `APP_WORKER_MAX_FPS` | `1.5` trên `CPU`; không giới hạn trên `CUDA`/`OpenVINO` | Giới hạn trần nhịp suy luận theo từng camera để giữ tải CPU dài hạn thấp (đạt `~1.43 FPS/cam`); đặt `0` hoặc `unlimited` để tắt giới hạn. |
+| `APP_WORKER_MAX_FPS` | `1.5` trên `CPU`; không giới hạn trên `CUDA`/`OpenVINO` | Giá trị fallback khi `worker_max_fps` trong màn hình **Camera & Hệ thống → Cấu hình hệ thống** đặt ở **Tự động (`null`)**. Có thể chỉnh trực tiếp `worker_max_fps` (`null` Tự động, `0` Không giới hạn, hoặc `0.5–30 FPS/cam`) ngay trên giao diện và áp dụng nóng tức thì mà không cần khởi động lại. |
 | `APP_WORKER_CPU_MEM_ARENA` | `false` | Tắt CPU Memory Arena của ONNX Runtime để tiết kiệm `~300 MB` RAM; đặt `true` trên máy dư RAM nếu ưu tiên giảm `~15–20 ms` độ trễ suy luận. |
 | `APP_WORKER_ORT_SPINNING` | `false` | Tắt busy-spin thread pool của ONNX Runtime để giảm tải CPU khi nghỉ pacing từ `~64%` xuống `~30%`; đặt `true` nếu cần giảm độ trễ đánh thức luồng. |
 | `APP_WORKER_DECODE_THREADS` | `2` | Giới hạn số luồng giải mã FFmpeg/OpenCV mỗi camera (`CAP_PROP_N_THREADS`), giảm `~118 MB` RAM so với mở toàn bộ luồng CPU; tăng nếu cần giải mã luồng bitrate rất cao. |

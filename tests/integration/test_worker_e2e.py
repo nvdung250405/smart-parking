@@ -309,6 +309,7 @@ def test_worker_generates_unique_violation_ids_across_restarts() -> None:
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         },
         "cameras": [
             {
@@ -399,6 +400,7 @@ def test_worker_retries_initial_sync_config_until_backend_ready() -> None:
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         },
         "cameras": [],
     }
@@ -427,6 +429,7 @@ def test_worker_isolates_per_camera_errors_so_other_cameras_continue() -> None:
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         },
         "cameras": [
             {
@@ -503,6 +506,7 @@ def test_worker_chunks_batches_retries_transient_errors_and_caps_overflow() -> N
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         },
         "cameras": [
             {
@@ -600,6 +604,7 @@ def test_worker_sync_config_resets_engine_on_source_change_and_defers_version_up
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         },
         "cameras": [
             {
