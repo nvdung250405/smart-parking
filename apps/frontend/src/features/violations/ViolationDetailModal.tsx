@@ -152,6 +152,7 @@ export function ViolationDetailModal({
   };
 
   const isBusy = submittingStatus !== null;
+  const isVehicleStillPresent = violation.ended_at === null;
 
   return (
     <>
@@ -337,13 +338,21 @@ export function ViolationDetailModal({
 
       <ConfirmDialog
         open={confirmResolveOpen}
-        title="Xác nhận đã xử lý vi phạm?"
-        message="Đánh dấu vi phạm này đã xử lý? Trạng thái đã xử lý không thể hoàn tác."
+        title={
+          isVehicleStillPresent
+            ? "Xe vẫn đang trong vùng cấm — Vẫn đánh dấu đã xử lý?"
+            : "Xác nhận đã xử lý vi phạm?"
+        }
+        message={
+          isVehicleStillPresent
+            ? 'Xe vẫn đang hiện diện trong vùng cấm. Đánh dấu Đã xử lý lúc này sẽ không phát cảnh báo mới cho đợt dừng này trừ khi xe rời đi rồi quay lại — bạn có chắc chắn (hoặc nên dùng "Xác nhận đã thấy")?'
+            : "Đánh dấu vi phạm này đã xử lý? Trạng thái đã xử lý không thể hoàn tác."
+        }
         subject={`${violation.camera_name_snapshot} · ${violation.zone_label_snapshot}`}
         tone="warning"
         confirmLabel="Đánh dấu đã xử lý"
         cancelLabel="Hủy"
-        danger={false}
+        danger={isVehicleStillPresent}
         busy={submittingStatus === "RESOLVED"}
         onCancel={() => {
           if (!isBusy) {

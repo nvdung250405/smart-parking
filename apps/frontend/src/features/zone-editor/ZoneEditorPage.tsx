@@ -32,6 +32,8 @@ import {
 import { isAbortError } from "../../lib/errors";
 import {
   duplicatePolygonOffset,
+  findOverlappingSlotLabels,
+  insetPolygon,
   roundNormalized,
   translatePolygonClamped,
 } from "../../lib/geometry";
@@ -510,6 +512,21 @@ export function ZoneEditorPage({
     [pushPolygon],
   );
 
+  const overlappingSlotLabels = useMemo(() => {
+    if (zoneType !== "PARKING_SLOT" || polygon.length < 3) {
+      return [];
+    }
+    return findOverlappingSlotLabels(polygon, zones, selectedZoneId);
+  }, [zoneType, polygon, zones, selectedZoneId]);
+
+  const handleInsetPolygon = useCallback(() => {
+    setNotice(null);
+    const shrunk = insetPolygon(polygon, 0.06);
+    if (!arePolygonsEqual(polygon, shrunk)) {
+      pushPolygon(shrunk);
+    }
+  }, [polygon, pushPolygon]);
+
   const handleDuplicateZone = useCallback(() => {
     if (!selectedZone) {
       return;
@@ -891,6 +908,7 @@ export function ZoneEditorPage({
                 deleting={deleting}
                 createDisabled={mode === "draw" && snapshotOffline}
                 duplicateDisabled={snapshotOffline}
+                overlappingSlotLabels={overlappingSlotLabels}
                 submitError={submitError}
                 fieldErrors={fieldErrors}
                 onLabelChange={setLabel}
@@ -898,6 +916,7 @@ export function ZoneEditorPage({
                 onThresholdChange={setThresholdSec}
                 onUpdateVertex={handleMoveVertex}
                 onNudgeWholePolygon={handleNudgeWholePolygon}
+                onInsetPolygon={handleInsetPolygon}
                 onRemoveVertex={handleRemoveVertex}
                 onAddVertex={handleAddVertexManual}
                 onDuplicateZone={handleDuplicateZone}

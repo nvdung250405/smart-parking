@@ -1,4 +1,4 @@
-import type { NormalizedPoint, NormalizedPolygon } from "../api/types";
+import type { NormalizedPoint, ZoneResponse } from "../api/types";
 
 export interface Size2D {
   width: number;
@@ -248,7 +248,9 @@ export function validateNormalizedPolygon(
   return { valid: true, reason: null };
 }
 
-export function polygonCentroid(polygon: NormalizedPolygon): NormalizedPoint {
+export function polygonCentroid(
+  polygon: readonly NormalizedPoint[],
+): NormalizedPoint {
   if (polygon.length === 0) {
     return [0.5, 0.5];
   }
@@ -259,6 +261,165 @@ export function polygonCentroid(polygon: NormalizedPolygon): NormalizedPoint {
     sy += pt[1];
   }
   return [sx / polygon.length, sy / polygon.length];
+}
+
+function pointInPolygon(
+  point: NormalizedPoint,
+  polygon: readonly NormalizedPoint[],
+): boolean {
+  const n = polygon.length;
+  if (n < 3) {
+    return false;
+  }
+  const [px, py] = point;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i, i += 1) {
+    const pi = polygon[i];
+    const pj = polygon[j];
+    if (!pi || !pj) {
+      continue;
+    }
+    if (Math.abs(orientation(pi, pj, point)) <= EPS && onSegment(pi, pj, point)) {
+      return true;
+    }
+    const [xi, yi] = pi;
+    const [xj, yj] = pj;
+    const crosses =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (crosses) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function polygonBounds(polygon: readonly NormalizedPoint[]): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+} {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of polygon) {
+    if (pt[0] < minX) {
+      minX = pt[0];
+    }
+    if (pt[0] > maxX) {
+      maxX = pt[0];
+    }
+    if (pt[1] < minY) {
+      minY = pt[1];
+    }
+    if (pt[1] > maxY) {
+      maxY = pt[1];
+    }
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+export function insetPolygon(
+  polygon: readonly NormalizedPoint[],
+  ratio = 0.06,
+): NormalizedPoint[] {
+  const copy = polygon.map((pt): NormalizedPoint => [pt[0], pt[1]]);
+  if (
+    copy.length < 3 ||
+    !Number.isFinite(ratio) ||
+    ratio <= 0 ||
+    ratio >= 0.5
+  ) {
+    return copy;
+  }
+  const [cx, cy] = polygonCentroid(copy);
+  const factor = 1 - ratio;
+  const shrunk = copy.map(
+    (pt): NormalizedPoint => [
+      roundNormalized(cx + (pt[0] - cx) * factor),
+      roundNormalized(cy + (pt[1] - cy) * factor),
+    ],
+  );
+  if (!validateNormalizedPolygon(shrunk).valid) {
+    return copy;
+  }
+  return shrunk;
+}
+
+export function doPolygonsOverlap(
+  a: readonly NormalizedPoint[],
+  b: readonly NormalizedPoint[],
+): boolean {
+  if (a.length < 3 || b.length < 3) {
+    return false;
+  }
+  const boundsA = polygonBounds(a);
+  const boundsB = polygonBounds(b);
+  if (
+    boundsA.maxX + EPS < boundsB.minX ||
+    boundsB.maxX + EPS < boundsA.minX ||
+    boundsA.maxY + EPS < boundsB.minY ||
+    boundsB.maxY + EPS < boundsA.minY
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < a.length; i += 1) {
+    const a1 = a[i];
+    const a2 = a[(i + 1) % a.length];
+    if (!a1 || !a2) {
+      continue;
+    }
+    for (let j = 0; j < b.length; j += 1) {
+      const b1 = b[j];
+      const b2 = b[(j + 1) % b.length];
+      if (b1 && b2 && segmentsIntersect(a1, a2, b1, b2)) {
+        return true;
+      }
+    }
+  }
+
+  for (const pt of a) {
+    if (pointInPolygon(pt, b)) {
+      return true;
+    }
+  }
+  for (const pt of b) {
+    if (pointInPolygon(pt, a)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findOverlappingSlotLabels(
+  candidatePolygon: readonly NormalizedPoint[],
+  zones: readonly Pick<
+    ZoneResponse,
+    "zone_id" | "label" | "zone_type" | "polygon"
+  >[],
+  excludeZoneId?: string | null,
+): string[] {
+  if (candidatePolygon.length < 3) {
+    return [];
+  }
+  const overlapping: string[] = [];
+  for (const zone of zones) {
+    if (zone.zone_type !== "PARKING_SLOT") {
+      continue;
+    }
+    if (excludeZoneId && zone.zone_id === excludeZoneId) {
+      continue;
+    }
+    if (doPolygonsOverlap(candidatePolygon, zone.polygon)) {
+      overlapping.push(zone.label);
+    }
+  }
+  return overlapping.sort((a, b) =>
+    a.localeCompare(b, "vi", { numeric: true }),
+  );
 }
 
 export function translatePolygonClamped(

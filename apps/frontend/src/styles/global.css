@@ -355,6 +355,8 @@ a {
 }
 
 .btn--sm {
+  min-height: 28px;
+  min-width: 28px;
   padding: 0.3125rem 0.625rem;
   font-size: var(--text-sm);
 }
@@ -920,8 +922,8 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 1.5rem;
-  min-height: 1.5rem;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);

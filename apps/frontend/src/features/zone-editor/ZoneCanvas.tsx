@@ -1047,7 +1047,7 @@ export const ZoneCanvas = memo(function ZoneCanvas({
             className={`media-frame__overlay${canAddPoint ? " zone-canvas__svg--draw" : ""}`}
             viewBox={`0 0 ${viewWidth} ${viewHeight}`}
             preserveAspectRatio="none"
-            role="img"
+            role="group"
             aria-label={
               mode === "draw"
                 ? "Bản vẽ vùng mới — nhấp để thêm đỉnh"
@@ -1221,6 +1221,7 @@ export const ZoneCanvas = memo(function ZoneCanvas({
                     cy={pt.y}
                     r={12}
                     fill="transparent"
+                    stroke="none"
                     role="button"
                     tabIndex={0}
                     aria-label={`Đỉnh ${index + 1}`}

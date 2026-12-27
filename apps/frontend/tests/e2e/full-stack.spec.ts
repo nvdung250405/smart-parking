@@ -7,7 +7,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
 
 const REPO_ROOT = path.resolve(process.cwd(), "..", "..");
 const DIST_INDEX = path.resolve(process.cwd(), "dist", "index.html");
@@ -101,6 +102,38 @@ async function waitForBackendReady(
 
 function utcNowIso(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+async function assertNoSeriousA11yViolations(
+  page: Page,
+  contextLabel: string,
+): Promise<void> {
+  // Let short theme/hover CSS transitions settle so Axe measures steady-state contrast.
+  await page.evaluate(async () => {
+    const running = document.getAnimations();
+    if (running.length > 0) {
+      await Promise.all(running.map((anim) => anim.finished.catch(() => undefined)));
+    }
+  });
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  const severe = results.violations.filter(
+    (v) => v.impact === "critical" || v.impact === "serious",
+  );
+  const summary = severe.map((v) => ({
+    id: v.id,
+    impact: v.impact,
+    help: v.help,
+    nodes: v.nodes.map((n) => ({
+      target: n.target,
+      failureSummary: n.failureSummary,
+    })),
+  }));
+  expect(
+    summary,
+    `WCAG 2.2 AA critical/serious violations on ${contextLabel}`,
+  ).toEqual([]);
 }
 
 test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
@@ -234,9 +267,13 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
       page.getByText("Chưa có camera nào được cấu hình"),
     ).toBeVisible();
 
+    // WCAG 2.2 AA scan: Live Monitor (Light Mode)
+    await assertNoSeriousA11yViolations(page, "Live Monitor (light)");
+
     // Verify Dark Mode & Sidebar collapse work on real browser
     await page.getByRole("button", { name: /Chuyển sang chế độ tối/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await assertNoSeriousA11yViolations(page, "Live Monitor (dark)");
     await page.getByRole("button", { name: "Thu gọn thanh điều hướng" }).click();
     await expect(page.locator(".app-shell")).toHaveClass(/app-shell--collapsed/);
     await page.getByRole("button", { name: "Mở rộng thanh điều hướng" }).click();
@@ -247,6 +284,10 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     // 2) System Health -> create camera, verify Radix Tabs preserve dirty settings, save settings
     await page.getByRole("link", { name: "Camera & Hệ thống" }).click();
     await expect(page).toHaveURL(`${baseUrl}/health`);
+    await assertNoSeriousA11yViolations(page, "System Health (dark)");
+    await page.getByRole("button", { name: /Chuyển sang chế độ sáng/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await assertNoSeriousA11yViolations(page, "System Health (light)");
 
     await page.getByRole("button", { name: "Thêm camera", exact: true }).click();
     await page.getByLabel("Tên camera").fill("Cổng A — E2E");
@@ -341,13 +382,15 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
       await page.mouse.click(box!.x + box!.width * nx, box!.y + box!.height * ny);
     };
 
-    // Draw A-01 and close by clicking vertex #1
+    // Draw A-01, close by clicking vertex #1, and exercise "Thu gọn viền (-6%)"
     await clickNorm(0.12, 0.2);
     await clickNorm(0.38, 0.2);
     await clickNorm(0.38, 0.55);
     await clickNorm(0.12, 0.55);
     await page.getByTestId("draft-vertex-0").click();
+    await page.getByRole("button", { name: "Thu gọn viền (-6%)" }).click();
     await page.getByLabel("Tên vùng").fill("A-01");
+    await assertNoSeriousA11yViolations(page, "Zone Editor (light)");
     await page.getByRole("button", { name: "Lưu vùng" }).click();
     await expect(page.getByText('Đã tạo vùng "A-01".')).toBeVisible();
 
@@ -497,6 +540,7 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
 
     const vioRow = page.locator("tbody tr", { hasText: "NP-01" });
     await expect(vioRow).toBeVisible();
+    await assertNoSeriousA11yViolations(page, "Violations (light)");
     await vioRow.getByRole("button", { name: "Xem chi tiết" }).click();
 
     const dialog = page.getByRole("dialog");
@@ -522,6 +566,9 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     await dialog.getByRole("button", { name: "Đánh dấu đã xử lý" }).click();
     const confirmResolve = page.getByRole("alertdialog");
     await expect(confirmResolve).toBeVisible();
+    await expect(
+      confirmResolve.getByText(/Xe vẫn đang hiện diện trong vùng cấm/),
+    ).toBeVisible();
     await confirmResolve
       .getByRole("button", { name: "Đánh dấu đã xử lý" })
       .click();

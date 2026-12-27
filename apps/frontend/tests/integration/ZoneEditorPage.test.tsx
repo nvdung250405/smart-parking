@@ -636,4 +636,68 @@ describe("ZoneEditorPage", () => {
     expect(viewport.scrollLeft).toBeCloseTo(200, 0);
     expect(viewport.scrollTop).toBeCloseTo(112.5, 0);
   });
+
+  it("shrinks polygon with 'Thu gọn viền (-6%)' and restores exact coordinates on undo", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await waitForEditorReady();
+    fireEvent.click(zoneABtn);
+
+    const x1Input = screen.getByLabelText("Đỉnh 1 tọa độ x") as HTMLInputElement;
+    const y1Input = screen.getByLabelText("Đỉnh 1 tọa độ y") as HTMLInputElement;
+    const x2Input = screen.getByLabelText("Đỉnh 2 tọa độ x") as HTMLInputElement;
+    expect(x1Input.value).toBe("0.1");
+    expect(y1Input.value).toBe("0.2");
+    expect(x2Input.value).toBe("0.3");
+
+    const insetBtn = screen.getByRole("button", { name: "Thu gọn viền (-6%)" });
+    expect(insetBtn).toBeEnabled();
+    fireEvent.click(insetBtn);
+
+    expect(x1Input.value).toBe("0.106");
+    expect(y1Input.value).toBe("0.206");
+    expect(x2Input.value).toBe("0.294");
+
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn tác" }));
+    expect(x1Input.value).toBe("0.1");
+    expect(y1Input.value).toBe("0.2");
+    expect(x2Input.value).toBe("0.3");
+  });
+
+  it("shows non-blocking overlap warning against A-01 and clears it after shrinking gap", async () => {
+    render(<ZoneEditorPage onNavigate={vi.fn()} />);
+
+    const zoneABtn = await waitForEditorReady();
+    fireEvent.click(zoneABtn);
+    // Duplicate A-01 ([0.1,0.2]..[0.3,0.4]) -> shifted to [0.13,0.23]..[0.33,0.43] which overlaps A-01
+    fireEvent.click(screen.getByRole("button", { name: "Nhân bản vùng" }));
+
+    const warning = screen.getByRole("status");
+    expect(warning).toHaveTextContent(
+      /Đa giác đang chạm hoặc chồng lấn với ô đỗ:\s*A-01/,
+    );
+    // Non-blocking: Save button must stay enabled
+    expect(screen.getByRole("button", { name: "Lưu vùng" })).toBeEnabled();
+
+    // Move right so the duplicated slot touches A-01 along x = 0.3 ([0.3,0.2]..[0.5,0.4])
+    fireEvent.change(screen.getByLabelText("Đỉnh 1 tọa độ x"), {
+      target: { value: "0.3" },
+    });
+    fireEvent.change(screen.getByLabelText("Đỉnh 2 tọa độ x"), {
+      target: { value: "0.5" },
+    });
+    fireEvent.change(screen.getByLabelText("Đỉnh 3 tọa độ x"), {
+      target: { value: "0.5" },
+    });
+    fireEvent.change(screen.getByLabelText("Đỉnh 4 tọa độ x"), {
+      target: { value: "0.3" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/A-01/);
+
+    // Clicking "Thu gọn viền (-6%)" insets left edge from 0.3 -> 0.306, creating a clean gap
+    fireEvent.click(screen.getByRole("button", { name: "Thu gọn viền (-6%)" }));
+    expect(
+      screen.queryByText(/Đa giác đang chạm hoặc chồng lấn với ô đỗ/),
+    ).not.toBeInTheDocument();
+  });
 });

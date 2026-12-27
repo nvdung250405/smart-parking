@@ -760,4 +760,103 @@ describe("ViolationsPage", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(requestedUrls).toContain("PATCH /api/v1/violations/vio-quick");
   });
+
+  it("warns explicitly in ConfirmDialog when resolving an ongoing violation (ended_at === null) vs ended violation", async () => {
+    const user = userEvent.setup();
+    const ongoingViolation = makeViolation({
+      violation_id: "vio-ongoing",
+      zone_label_snapshot: "NP-LIVE",
+      ended_at: null,
+      termination_reason: null,
+      status: "OPEN",
+      snapshot: null,
+    });
+    const endedViolation = makeViolation({
+      violation_id: "vio-ended",
+      zone_label_snapshot: "NP-DONE",
+      ended_at: "2026-05-01T09:05:00Z",
+      termination_reason: "VEHICLE_LEFT",
+      status: "ACKNOWLEDGED",
+      acknowledged_at: "2026-05-01T09:02:00Z",
+      snapshot: null,
+    });
+
+    const patchIds: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameraList());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/violations?")) {
+        return jsonResponse({
+          items: [ongoingViolation, endedViolation],
+          pagination: { limit: 20, next_cursor: null, has_more: false },
+        } satisfies ViolationListResponse);
+      }
+      if (method === "PATCH" && url === "/api/v1/violations/vio-ongoing") {
+        patchIds.push("vio-ongoing");
+        return jsonResponse({
+          ...ongoingViolation,
+          status: "RESOLVED",
+          resolved_at: "2026-05-01T09:10:00Z",
+        } satisfies ViolationResponse);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<ViolationsPage />);
+    expect(await screen.findByText("NP-LIVE")).toBeInTheDocument();
+
+    // 1) Ongoing violation (ended_at === null) shows vehicle-still-present warning
+    const ongoingRow = screen.getByText("NP-LIVE").closest("tr") as HTMLTableRowElement;
+    await user.click(within(ongoingRow).getByRole("button", { name: "Xem chi tiết" }));
+    const ongoingDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(ongoingDialog).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+
+    const warningConfirm = await screen.findByRole("alertdialog");
+    expect(
+      within(warningConfirm).getByText(/Xe vẫn đang trong vùng cấm/),
+    ).toBeInTheDocument();
+    expect(
+      within(warningConfirm).getByText(/không phát cảnh báo mới cho đợt dừng này/),
+    ).toBeInTheDocument();
+
+    await user.click(within(warningConfirm).getByRole("button", { name: "Hủy" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(patchIds).toEqual([]);
+
+    await user.click(
+      within(ongoingDialog).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+    const warningConfirm2 = await screen.findByRole("alertdialog");
+    await user.click(
+      within(warningConfirm2).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+    await waitFor(() => {
+      expect(patchIds).toEqual(["vio-ongoing"]);
+    });
+    await user.click(
+      within(ongoingDialog).getByRole("button", { name: "Đóng cửa sổ" }),
+    );
+
+    // 2) Ended violation (ended_at !== null) shows standard confirmation text
+    const endedRow = screen.getByText("NP-DONE").closest("tr") as HTMLTableRowElement;
+    await user.click(within(endedRow).getByRole("button", { name: "Xem chi tiết" }));
+    const endedDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(endedDialog).getByRole("button", { name: "Đánh dấu đã xử lý" }),
+    );
+
+    const standardConfirm = await screen.findByRole("alertdialog");
+    expect(
+      within(standardConfirm).getByText("Xác nhận đã xử lý vi phạm?"),
+    ).toBeInTheDocument();
+    expect(
+      within(standardConfirm).queryByText(/Xe vẫn đang hiện diện trong vùng cấm/),
+    ).not.toBeInTheDocument();
+  });
 });
