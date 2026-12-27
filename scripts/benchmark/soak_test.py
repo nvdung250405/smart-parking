@@ -38,6 +38,7 @@ _SAMPLE_FIELDNAMES = (
     "avg_fps",
     "api_latency_ms",
 )
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _PROCESS_QUERY_LIMITED_AND_VM_READ = 0x1010
 _TH32CS_SNAPPROCESS = 0x00000002
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
@@ -270,7 +271,7 @@ def resolve_real_process_pid(
         for child_pid, exe_name in candidates:
             if exe_name.startswith("python"):
                 return child_pid
-        return candidates[0][0]
+        return pid
     finally:
         kernel32.CloseHandle(snapshot)
 
@@ -283,18 +284,22 @@ def get_pid_rss_mb(pid: int) -> float | None:
         kernel32 = _get_win32_kernel32()
         psapi = _get_win32_psapi()
 
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_AND_VM_READ, False, pid)
-        if not handle:
-            return None
-        try:
-            counters = _ProcessMemoryCounters()
-            counters.cb = ctypes.sizeof(counters)
-            ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-            if not ok:
-                return None
-            return float(counters.WorkingSetSize) / (1024.0 * 1024.0)
-        finally:
-            kernel32.CloseHandle(handle)
+        for access_mask in (
+            _PROCESS_QUERY_LIMITED_AND_VM_READ,
+            _PROCESS_QUERY_LIMITED_INFORMATION,
+        ):
+            handle = kernel32.OpenProcess(access_mask, False, pid)
+            if not handle:
+                continue
+            try:
+                counters = _ProcessMemoryCounters()
+                counters.cb = ctypes.sizeof(counters)
+                ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+                if ok:
+                    return float(counters.WorkingSetSize) / (1024.0 * 1024.0)
+            finally:
+                kernel32.CloseHandle(handle)
+        return None
 
     status_path = Path(f"/proc/{pid}/status")
     try:
@@ -306,6 +311,19 @@ def get_pid_rss_mb(pid: int) -> float | None:
     except OSError:
         return None
     return None
+
+
+def sample_backend_rss_mb(
+    pid: int,
+    *,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> float | None:
+    """Measure backend RSS with fallback to the launcher PID if child resolution misses."""
+    resolved_pid = resolve_real_process_pid(pid, exclude_pids=exclude_pids)
+    rss_mb = get_pid_rss_mb(resolved_pid)
+    if rss_mb is None and resolved_pid != pid:
+        rss_mb = get_pid_rss_mb(pid)
+    return rss_mb
 
 
 def _get_wal_size_mb(db_path: Path) -> float:
@@ -724,6 +742,7 @@ def run_soak_benchmark(
                 start_mono = time.monotonic()
                 warmup_end_mono = start_mono + resolved_warmup
                 deadline_mono = start_mono + duration_sec
+                last_exclude_pids: frozenset[int] = frozenset()
                 while True:
                     if proc.poll() is not None:
                         if not backend_crashed:
@@ -759,12 +778,12 @@ def run_soak_benchmark(
                         if isinstance(worker_pid, int) and not isinstance(worker_pid, bool)
                         else frozenset()
                     )
+                    last_exclude_pids = exclude_pids
                     if proc.poll() is None:
-                        real_backend_pid = resolve_real_process_pid(
+                        backend_rss_mb = sample_backend_rss_mb(
                             proc.pid,
                             exclude_pids=exclude_pids,
                         )
-                        backend_rss_mb = get_pid_rss_mb(real_backend_pid)
                     else:
                         backend_rss_mb = None
                     wal_size_mb = _get_wal_size_mb(db_path)
@@ -818,6 +837,30 @@ def run_soak_benchmark(
                     if remaining <= 0.0 or backend_crashed:
                         break
                     time.sleep(min(sample_interval_sec, remaining))
+
+                if proc.poll() is None and not any(
+                    sample["backend_rss_mb"] is not None for sample in samples
+                ):
+                    final_rss = sample_backend_rss_mb(proc.pid, exclude_pids=last_exclude_pids)
+                    if final_rss is not None:
+                        rounded_rss = round(float(final_rss), 3)
+                        if samples:
+                            samples[-1]["backend_rss_mb"] = rounded_rss
+                        else:
+                            samples.append(
+                                {
+                                    "elapsed_sec": round(time.monotonic() - start_mono, 3),
+                                    "in_warmup": False,
+                                    "worker_status": prev_worker_status or "UNKNOWN",
+                                    "worker_pid": prev_worker_pid,
+                                    "worker_rss_mb": None,
+                                    "backend_rss_mb": rounded_rss,
+                                    "wal_size_mb": _get_wal_size_mb(db_path),
+                                    "execution_provider": "NONE",
+                                    "avg_fps": 0.0,
+                                    "api_latency_ms": 0.0,
+                                }
+                            )
         finally:
             stop_event.set()
             _shutdown_process(proc, base_url, shutdown_token)
