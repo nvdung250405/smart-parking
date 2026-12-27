@@ -9,6 +9,10 @@ import type {
   SystemSettingsResponse,
 } from "../../src/api/types";
 import { SystemHealthPage } from "../../src/features/system-health/SystemHealthPage";
+import {
+  cloneSystemHealthResponse,
+  cloneSystemSettingsResponse,
+} from "../fixtures/contractFixtures";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -21,27 +25,7 @@ function makeHealth(
   overrides: Partial<SystemHealthResponse> = {},
 ): SystemHealthResponse {
   return {
-    worker_status: "READY",
-    worker_pid: 4321,
-    worker_rss_mb: 312.5,
-    execution_provider: "CPU",
-    snapshot_storage_used_mb: 120,
-    snapshot_quota_mb: 500,
-    config_version: 3,
-    server_time: "2026-05-01T10:00:00Z",
-    cameras: [
-      {
-        camera_id: "cam-1",
-        name: "Cổng A",
-        enabled: true,
-        connectivity: "ONLINE",
-        fps: 12.4,
-        inference_ms: 48.2,
-        last_frame_at: "2026-05-01T09:59:59Z",
-        last_heartbeat_at: "2026-05-01T10:00:00Z",
-        last_error_message: null,
-      },
-    ],
+    ...cloneSystemHealthResponse(),
     ...overrides,
   };
 }
@@ -69,20 +53,7 @@ function makeCameras(): CameraListResponse {
 }
 
 function makeSettings(): SystemSettingsResponse {
-  return {
-    ttl_days: 14,
-    debounce_occupied_sec: 2,
-    debounce_empty_sec: 2,
-    grace_period_sec: 3,
-    default_violation_threshold_sec: 30,
-    camera_offline_timeout_sec: 15,
-    bottom_band_ratio: 0.25,
-    snapshot_quota_mb: 500,
-    worker_max_fps: null,
-    config_version: 3,
-    lan_readonly_enabled: false,
-    updated_at: "2026-05-01T09:00:00Z",
-  };
+  return cloneSystemSettingsResponse();
 }
 
 function makeLogs(): CameraStatusLogListResponse {

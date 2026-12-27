@@ -9,76 +9,29 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CameraListResponse, ZoneListResponse } from "../../src/api/types";
 import { ZoneEditorPage } from "../../src/features/zone-editor/ZoneEditorPage";
+import {
+  cloneCameraListResponse,
+  cloneZoneListResponse,
+} from "../fixtures/contractFixtures";
+
+const CAM1_BASE = cloneCameraListResponse().items[0];
+if (!CAM1_BASE) {
+  throw new Error("Missing canonical camera fixture");
+}
 
 const SAMPLE_CAMERAS: CameraListResponse = {
   items: [
+    CAM1_BASE,
     {
-      camera_id: "cam-1",
-      lot_id: "default-lot",
-      name: "Camera Cổng A",
-      source_type: "RTSP",
-      source_uri_masked: "rtsp://***@192.168.1.10/stream",
-      loop_enabled: false,
-      enabled: true,
-      connectivity: "ONLINE",
-      last_frame_at: "2026-12-24T10:00:00Z",
-      last_heartbeat_at: "2026-12-24T10:00:00Z",
-      last_error_message: null,
-      created_at: "2026-12-24T09:00:00Z",
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-    {
+      ...CAM1_BASE,
       camera_id: "cam-2",
-      lot_id: "default-lot",
       name: "Camera Cổng B",
-      source_type: "RTSP",
       source_uri_masked: "rtsp://***@192.168.1.11/stream",
-      loop_enabled: false,
-      enabled: true,
-      connectivity: "ONLINE",
-      last_frame_at: "2026-12-24T10:00:00Z",
-      last_heartbeat_at: "2026-12-24T10:00:00Z",
-      last_error_message: null,
-      created_at: "2026-12-24T09:00:00Z",
-      updated_at: "2026-12-24T10:00:00Z",
     },
   ],
 };
 
-const CAM1_ZONES: ZoneListResponse = {
-  items: [
-    {
-      zone_id: "z-1",
-      camera_id: "cam-1",
-      label: "A-01",
-      zone_type: "PARKING_SLOT",
-      polygon: [
-        [0.1, 0.2],
-        [0.3, 0.2],
-        [0.3, 0.4],
-        [0.1, 0.4],
-      ],
-      violation_threshold_sec: null,
-      created_at: "2026-12-24T09:00:00Z",
-      updated_at: "2026-12-24T09:00:00Z",
-    },
-    {
-      zone_id: "z-2",
-      camera_id: "cam-1",
-      label: "NP-01",
-      zone_type: "NO_PARKING",
-      polygon: [
-        [0.5, 0.5],
-        [0.7, 0.5],
-        [0.7, 0.7],
-        [0.5, 0.7],
-      ],
-      violation_threshold_sec: 45,
-      created_at: "2026-12-24T09:00:00Z",
-      updated_at: "2026-12-24T09:00:00Z",
-    },
-  ],
-};
+const CAM1_ZONES: ZoneListResponse = cloneZoneListResponse();
 
 const CAM2_ZONES: ZoneListResponse = {
   items: [

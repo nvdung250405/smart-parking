@@ -151,6 +151,10 @@ def test_find_occupying_vehicle_bboxes_uses_default_strip_ratio_and_filters_pers
     )
     assert at_threshold == (car_250.bbox,)
 
+    # Exact min_confidence equality boundary must be included (>= min_confidence).
+    exact_conf_car = VehicleDetection("car", 0.25, NormalizedBBox(0.60, 0.55, 0.90, 0.85))
+    assert filter_vehicle_detections([exact_conf_car], min_confidence=0.25) == (exact_conf_car,)
+
 
 def test_straddling_two_vertically_stacked_slots_marks_both_occupied() -> None:
     top_slot = ZoneGeometry("v-top", ((0.15, 0.40), (0.65, 0.40), (0.65, 0.70), (0.15, 0.70)))
@@ -184,3 +188,64 @@ def test_slanted_horizontal_slots_straddle_and_clean_empty_neighbor() -> None:
     assert obs_neat["h-left"].occupied is True
     assert obs_neat["h-right"].occupied is False
     assert obs_neat["h-right"].coverage_ratio == pytest.approx(0.0, abs=1e-6)
+
+
+def test_validation_guards_and_touching_edge_rejection() -> None:
+    from apps.cv_worker.spatial import clip_polygon_to_rect, polygon_area
+
+    assert polygon_area(((0.1, 0.1), (0.2, 0.2))) == 0.0
+
+    # NormalizedBBox validation guards and width property
+    box = NormalizedBBox(0.1, 0.2, 0.6, 0.8)
+    assert box.width == pytest.approx(0.5)
+    for args in (
+        (math.nan, 0.2, 0.6, 0.8),
+        (-0.1, 0.2, 0.6, 0.8),
+        (0.1, 0.2, 1.1, 0.8),
+        (0.6, 0.2, 0.6, 0.8),
+        (0.1, 0.8, 0.6, 0.8),
+    ):
+        with pytest.raises(ValueError):
+            NormalizedBBox(*args)
+
+    # VehicleDetection and ZoneGeometry validation guards
+    with pytest.raises(ValueError):
+        VehicleDetection("   ", 0.9, box)
+    with pytest.raises(ValueError):
+        VehicleDetection("car", math.inf, box)
+    with pytest.raises(ValueError):
+        VehicleDetection("car", 1.2, box)
+    with pytest.raises(ValueError):
+        ZoneGeometry("   ", ((0.1, 0.1), (0.5, 0.1), (0.5, 0.5)))
+
+    # Ratio and confidence validation guards
+    with pytest.raises(ValueError):
+        filter_vehicle_detections([], min_confidence=-0.1)
+    with pytest.raises(ValueError):
+        compute_bottom_band_coverage(box, ((0.1, 0.1), (0.5, 0.1), (0.5, 0.5)), 0.0)
+    with pytest.raises(ValueError):
+        compute_bottom_band_coverage(box, ((0.1, 0.1), (0.5, 0.1), (0.5, 0.5)), math.nan)
+
+    # Malformed vertices and non-adjacent edges touching at a vertex (figure-8 pinch / T-junction)
+    for bad in (
+        "not-a-polygon",
+        [(0.1, 0.1, 0.2), (0.4, 0.1), (0.4, 0.4)],
+        [(0.1, 0.1), (0.1, 0.1), (0.4, 0.1), (0.4, 0.4)],
+        # Vertex touches non-adjacent horizontal edge (T-junction)
+        [(0.1, 0.1), (0.9, 0.1), (0.9, 0.5), (0.5, 0.1), (0.1, 0.5)],
+        # Non-adjacent vertex touches start of first edge
+        [(0.5, 0.1), (0.9, 0.1), (0.9, 0.5), (0.1, 0.5), (0.1, 0.1), (0.5, 0.1)],
+    ):
+        with pytest.raises(ValueError):
+            validate_normalized_polygon(bad)  # type: ignore[arg-type]
+
+    # Axis-aligned polygon clipped against exact-matching vertical/horizontal rect edges
+    clipped = clip_polygon_to_rect(
+        ((0.2, 0.2), (0.6, 0.2), (0.6, 0.6), (0.2, 0.6)),
+        (0.2, 0.2, 0.6, 0.6),
+    )
+    assert len(clipped) == 4
+    assert clip_polygon_to_rect(
+        ((0.0, 0.0), (0.1, 0.0), (0.1, 0.1)),
+        (0.5, 0.5, 0.8, 0.8),
+    ) == ()

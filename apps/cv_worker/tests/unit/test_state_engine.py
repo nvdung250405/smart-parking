@@ -384,3 +384,225 @@ def test_update_config_polygon_change_resets_pre_threshold_dwell_and_candidate_d
     _step(engine, 42.0, slot_1=True, np_1=True)
     assert _step(engine, 45.0, slot_1=True, np_1=True).slot_transitions == ()
     assert _step(engine, 67.0, slot_1=True, np_1=True).violations_opened == ()
+
+
+def test_exact_on_off_timing_boundaries() -> None:
+    """Verify exact On/Off boundaries for debounce, grace, threshold, and offline timeout."""
+    eps = 1e-3
+    cfg = EngineSettings(
+        debounce_occupied_sec=5.0,
+        debounce_empty_sec=3.0,
+        grace_period_sec=5.0,
+        default_violation_threshold_sec=60,
+        camera_offline_timeout_sec=10.0,
+    )
+    engine = CameraStateEngine("cam-bva", cfg, [_default_zones()[0], _default_zones()[2]])
+
+    # 1. debounce_occupied_sec: OFF (5.0 - eps) vs ON (5.0)
+    _step(engine, 0.0, slot_1=True)
+    assert _step(engine, 5.0 - eps, slot_1=True).slot_transitions == ()
+    on_occ = _step(engine, 5.0, slot_1=True)
+    assert len(on_occ.slot_transitions) == 1
+    assert on_occ.slot_transitions[0].status == "OCCUPIED"
+
+    # 2. debounce_empty_sec: OFF (3.0 - eps) vs ON (3.0)
+    _step(engine, 10.0, slot_1=False)
+    assert _step(engine, 13.0 - eps, slot_1=False).slot_transitions == ()
+    on_empty = _step(engine, 13.0, slot_1=False)
+    assert len(on_empty.slot_transitions) == 1
+    assert on_empty.slot_transitions[0].status == "EMPTY"
+
+    # 3. violation_threshold_sec: OFF (60.0 - eps) vs ON (60.0)
+    _step(engine, 20.0, np_1=True)
+    assert _step(engine, 80.0 - eps, np_1=True).violations_opened == ()
+    on_vio = _step(engine, 80.0, np_1=True)
+    assert len(on_vio.violations_opened) == 1
+    assert on_vio.violations_opened[0].duration_sec == 60
+
+    # 4. grace_period_sec: ON (absent == 5.0 stays open) vs OFF (absent == 5.0 + eps closes)
+    assert _step(engine, 85.0, np_1=False).violations_ended == ()
+    off_grace = _step(engine, 85.0 + eps, np_1=False)
+    assert len(off_grace.violations_ended) == 1
+    assert off_grace.violations_ended[0].termination_reason == "VEHICLE_LEFT"
+    assert off_grace.violations_ended[0].duration_sec == 60
+
+    # 5. camera_offline_timeout_sec: ON (10.0 -> None) vs OFF (10.0 + eps -> offline)
+    last_frame_t = 85.0 + eps
+    assert engine.check_offline_timeout(last_frame_t + 10.0, _utc_at(95)) is None
+    offline = engine.check_offline_timeout(last_frame_t + 10.0 + eps, _utc_at(96))
+    assert offline is not None
+    assert engine.get_slot_statuses() == {"slot-1": "UNKNOWN"}
+
+
+def test_settings_zone_validation_custom_id_factory_and_zone_type_change() -> None:
+    import pytest
+
+    poly = ((0.1, 0.1), (0.4, 0.1), (0.4, 0.4), (0.1, 0.4))
+
+    for bad_kwargs in (
+        {"debounce_occupied_sec": 0.5},
+        {"debounce_empty_sec": 0.5},
+        {"grace_period_sec": -1.0},
+        {"default_violation_threshold_sec": 4},
+        {"default_violation_threshold_sec": True},
+        {"camera_offline_timeout_sec": 4.0},
+        {"bottom_band_ratio": 0.0},
+        {"bottom_band_ratio": 1.5},
+    ):
+        with pytest.raises(ValueError):
+            EngineSettings(**bad_kwargs)  # type: ignore[arg-type]
+
+    for bad_zone in (
+        {"zone_id": " ", "label": "A", "zone_type": "PARKING_SLOT", "polygon": poly},
+        {"zone_id": "z1", "label": " ", "zone_type": "PARKING_SLOT", "polygon": poly},
+        {
+            "zone_id": "z1",
+            "label": "A",
+            "zone_type": "PARKING_SLOT",
+            "polygon": poly,
+            "violation_threshold_sec": 10,
+        },
+        {
+            "zone_id": "z1",
+            "label": "NP",
+            "zone_type": "NO_PARKING",
+            "polygon": poly,
+            "violation_threshold_sec": 4,
+        },
+        {
+            "zone_id": "z1",
+            "label": "NP",
+            "zone_type": "NO_PARKING",
+            "polygon": poly,
+            "violation_threshold_sec": True,
+        },
+        {"zone_id": "z1", "label": "X", "zone_type": "INVALID", "polygon": poly},
+    ):
+        with pytest.raises(ValueError):
+            ZoneDefinition(**bad_zone)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError):
+        CameraStateEngine(" ", EngineSettings(), [])
+
+    # Custom violation_id_factory + check_offline_timeout before any frame arrives
+    custom_ids = iter(["custom-vio-1"])
+    zones = [_default_zones()[0], _default_zones()[2]]
+    engine = CameraStateEngine(
+        "cam-custom",
+        EngineSettings(),
+        zones,
+        violation_id_factory=lambda: next(custom_ids),
+    )
+    assert engine.check_offline_timeout(100.0, _utc_at(100)) is None
+
+    _step(engine, 0.0, slot_1=True, np_1=True)
+    _step(engine, 5.0, slot_1=True, np_1=True)
+    opened = _step(engine, 60.0, slot_1=True, np_1=True).violations_opened
+    assert len(opened) == 1
+    assert opened[0].violation_id == "custom-vio-1"
+
+    # Flip zone types in update_config: np-1 -> PARKING_SLOT, slot-1 removed, new np-2 added
+    swapped_zones = [
+        ZoneDefinition(
+            zone_id="np-1",
+            label="Converted-Slot",
+            zone_type="PARKING_SLOT",
+            polygon=poly,
+            violation_threshold_sec=None,
+        ),
+        ZoneDefinition(
+            zone_id="np-2",
+            label="New-NP",
+            zone_type="NO_PARKING",
+            polygon=((0.5, 0.5), (0.8, 0.5), (0.8, 0.8), (0.5, 0.8)),
+            violation_threshold_sec=15,
+        ),
+    ]
+    res = engine.update_config(EngineSettings(), swapped_zones, now_mono=65.0, now_utc=_utc_at(65))
+    assert len(res.violations_ended) == 1
+    assert res.violations_ended[0].violation_id == "custom-vio-1"
+    assert engine.get_slot_statuses() == {"np-1": "UNKNOWN"}
+    assert engine.get_active_violation_ids() == {}
+
+
+def test_mutation_hardening_same_second_update_empty_slot_resets_and_grace_timestamps() -> None:
+    """Guard against subtle BR-04/BR-05/FR-01 edge cases surfaced by mutation audit."""
+    zones = [_default_zones()[0], _default_zones()[2]]
+    engine = CameraStateEngine("cam-mut", EngineSettings(), zones)
+
+    # 1. Confirm slot-1 transitions to EMPTY (confidence=None), then EOF resets EMPTY -> UNKNOWN.
+    _step(engine, 0.0, slot_1=False, np_1=False)
+    assert _step(engine, 3.0, slot_1=False, np_1=False).slot_transitions[0].status == "EMPTY"
+    eof_empty = engine.handle_eof_loop_reset(4.0, _utc_at(4))
+    assert len(eof_empty.slot_transitions) == 1
+    assert eof_empty.slot_transitions[0].status == "UNKNOWN"
+    assert engine.get_slot_statuses() == {"slot-1": "UNKNOWN"}
+
+    # 2. Sub-second repeat occupied frames must NOT emit duplicate ViolationUpdatedAction.
+    _step(engine, 10.0, slot_1=False, np_1=True)
+    _step(engine, 13.0, slot_1=False, np_1=True)
+    assert engine.get_slot_statuses() == {"slot-1": "EMPTY"}
+    opened = _step(engine, 70.0, slot_1=False, np_1=True).violations_opened
+    assert len(opened) == 1
+    same_sec = _step(engine, 70.4, slot_1=False, np_1=True)
+    assert same_sec.violations_updated == ()
+    next_sec = _step(engine, 71.0, slot_1=False, np_1=True)
+    assert len(next_sec.violations_updated) == 1
+    assert next_sec.violations_updated[0].duration_sec == 61
+
+    # 3. Vehicle absent within grace period (last_seen=71, last_frame=73):
+    #    - handle_camera_offline uses last_frame_utc (73)
+    _step(engine, 73.0, slot_1=False, np_1=False)
+    off = engine.handle_camera_offline(85.0, _utc_at(85))
+    assert len(off.violations_ended) == 1
+    assert off.violations_ended[0].ended_at == _utc_at(73)
+    assert off.violations_ended[0].termination_reason == "CAMERA_OFFLINE"
+
+    # 4. Same grace-period gap under handle_eof_loop_reset uses last_seen_utc (160, not 163).
+    _step(engine, 100.0, slot_1=False, np_1=True)
+    _step(engine, 160.0, slot_1=False, np_1=True)
+    _step(engine, 163.0, slot_1=False, np_1=False)
+    eof_grace = engine.handle_eof_loop_reset(164.0, _utc_at(164))
+    assert len(eof_grace.violations_ended) == 1
+    assert eof_grace.violations_ended[0].ended_at == _utc_at(160)
+
+    # 5. update_config moving an EMPTY slot resets EMPTY -> UNKNOWN, and moving/deleting
+    #    an active NO_PARKING in grace period ends at last_seen_utc (not last_frame_utc).
+    _step(engine, 200.0, slot_1=False, np_1=True)
+    _step(engine, 203.0, slot_1=False, np_1=True)
+    assert engine.get_slot_statuses() == {"slot-1": "EMPTY"}
+    _step(engine, 260.0, slot_1=False, np_1=True)
+    _step(engine, 263.0, slot_1=False, np_1=False)
+    moved_zones = [
+        ZoneDefinition(
+            zone_id="slot-1",
+            label="A-01",
+            zone_type="PARKING_SLOT",
+            polygon=((0.02, 0.52), (0.48, 0.52), (0.48, 0.88), (0.02, 0.88)),
+            violation_threshold_sec=None,
+        ),
+        ZoneDefinition(
+            zone_id="np-1",
+            label="NoPark-1",
+            zone_type="NO_PARKING",
+            polygon=((0.12, 0.12), (0.42, 0.12), (0.42, 0.42), (0.12, 0.42)),
+            violation_threshold_sec=60,
+        ),
+    ]
+    moved_res = engine.update_config(
+        EngineSettings(), moved_zones, now_mono=264.0, now_utc=_utc_at(264)
+    )
+    assert len(moved_res.slot_transitions) == 1
+    assert moved_res.slot_transitions[0].status == "UNKNOWN"
+    assert len(moved_res.violations_ended) == 1
+    assert moved_res.violations_ended[0].ended_at == _utc_at(260)
+
+    # Delete NO_PARKING zone while in grace period -> ends at last_seen_utc (360, not 363).
+    _step(engine, 300.0, slot_1=False, np_1=True)
+    _step(engine, 360.0, slot_1=False, np_1=True)
+    _step(engine, 363.0, slot_1=False, np_1=False)
+    deleted_res = engine.update_config(
+        EngineSettings(), [moved_zones[0]], now_mono=364.0, now_utc=_utc_at(364)
+    )
+    assert len(deleted_res.violations_ended) == 1
+    assert deleted_res.violations_ended[0].ended_at == _utc_at(360)

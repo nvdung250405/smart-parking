@@ -636,3 +636,117 @@ def test_main_installs_handles_and_restores_sigterm_handler(
     assert signal.getsignal(signal.SIGTERM) == original_handler
     assert len(installed_handlers) == 2
     assert installed_handlers[1] == original_handler
+
+
+def test_parse_env_file_rejects_malformed_quotes_and_syntax(tmp_path: Path) -> None:
+    bad_cases = [
+        "NO_EQUALS_SIGN\n",
+        "123BAD=val\n",
+        "APP_HOST='unclosed\n",
+        "APP_HOST='ok' trailing\n",
+        'APP_HOST="unclosed\n',
+        'APP_HOST="ok" trailing\n',
+    ]
+    for idx, content in enumerate(bad_cases):
+        bad_file = tmp_path / f"bad_{idx}.env"
+        bad_file.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError):
+            parse_env_file(bad_file)
+
+
+def test_shutdown_error_early_stop_and_wait_timeout_branches() -> None:
+    import threading
+    import urllib.error
+
+    # request_backend_shutdown returns False on network error
+    with patch(
+        "urllib.request.OpenerDirector.open",
+        side_effect=urllib.error.URLError("connection refused"),
+    ):
+        assert request_backend_shutdown("http://127.0.0.1:8000", "tok", timeout_sec=0.1) is False
+
+    # stop_backend_process returns immediately if process already exited
+    done_proc = MagicMock()
+    done_proc.poll.return_value = 0
+    stop_backend_process(done_proc, "http://127.0.0.1:8000", "tok")
+    done_proc.terminate.assert_not_called()
+
+    # stop_backend_process stops cleanly when terminate succeeds
+    term_proc = MagicMock()
+    term_proc.poll.return_value = None
+    term_proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="b", timeout=0.1), None]
+    with patch("apps.desktop.launcher.request_backend_shutdown", return_value=True):
+        stop_backend_process(term_proc, "http://127.0.0.1:8000", "tok", graceful_timeout_sec=0.1)
+    term_proc.terminate.assert_called_once()
+    term_proc.kill.assert_not_called()
+
+    # wait_for_ready stops immediately when stop_event is already set
+    proc = MagicMock()
+    proc.poll.return_value = None
+    stop_event = threading.Event()
+    stop_event.set()
+    assert (
+        wait_for_ready("http://127.0.0.1:8000", proc, timeout_sec=5.0, stop_event=stop_event)
+        is False
+    )
+
+    # wait_for_ready times out cleanly on repeated URLError
+    with patch(
+        "urllib.request.OpenerDirector.open",
+        side_effect=urllib.error.URLError("not ready"),
+    ):
+        assert (
+            wait_for_ready(
+                "http://127.0.0.1:8000",
+                proc,
+                timeout_sec=0.05,
+                poll_interval_sec=0.02,
+            )
+            is False
+        )
+
+
+def test_main_exits_1_and_terminates_browser_when_backend_crashes_mid_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        launcher,
+        "load_launcher_env",
+        lambda: {
+            "APP_HOST": "127.0.0.1",
+            "APP_WORKER_SPAWN_ENABLED": "false",
+            "APP_MODEL_PATH": "models/custom.onnx",
+        },
+    )
+
+    backend_proc = MagicMock()
+    # First poll inside browser loop reports unexpected exit code 1.
+    backend_proc.poll.side_effect = [1, 1]
+    browser_proc = MagicMock()
+    browser_proc.poll.return_value = None
+
+    def _popen_pair(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        return backend_proc if "uvicorn" in cmd else browser_proc
+
+    profile_path = tmp_path / "smart-parking-profile-crash"
+    profile_path.mkdir()
+
+    with (
+        patch("apps.desktop.launcher.subprocess.Popen", side_effect=_popen_pair),
+        patch("apps.desktop.launcher.wait_for_ready", return_value=True),
+        patch(
+            "apps.desktop.launcher.find_browser_executable",
+            return_value=tmp_path / "msedge.exe",
+        ),
+        patch("apps.desktop.launcher.cleanup_stale_profile_dirs", return_value=0),
+        patch("apps.desktop.launcher.tempfile.mkdtemp", return_value=str(profile_path)),
+        patch("apps.desktop.launcher.stop_backend_process") as mock_stop,
+    ):
+        assert main() == 1
+        mock_stop.assert_called_once()
+        browser_proc.terminate.assert_called_once()
+
+    assert "Backend exited unexpectedly." in capsys.readouterr().err
+    assert not profile_path.exists()
