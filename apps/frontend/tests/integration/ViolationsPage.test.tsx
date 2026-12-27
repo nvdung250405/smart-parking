@@ -8,6 +8,10 @@ import type {
   ViolationResponse,
 } from "../../src/api/types";
 import { ViolationsPage } from "../../src/features/violations/ViolationsPage";
+import {
+  cloneErrorResponse,
+  cloneViolationListResponse,
+} from "../fixtures/contractFixtures";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -41,29 +45,12 @@ function makeCameraList(): CameraListResponse {
 function makeViolation(
   overrides: Partial<ViolationResponse> = {},
 ): ViolationResponse {
+  const base = cloneViolationListResponse().items[0];
+  if (!base) {
+    throw new Error("Missing canonical violation fixture");
+  }
   return {
-    violation_id: "vio-1",
-    camera_id: "cam-1",
-    zone_id: "zone-np-1",
-    camera_name_snapshot: "Cổng A",
-    zone_label_snapshot: "NP-01",
-    started_at: "2026-05-01T09:00:00Z",
-    detected_at: "2026-05-01T09:00:15Z",
-    ended_at: "2026-05-01T09:05:00Z",
-    termination_reason: "VEHICLE_LEFT",
-    duration_sec: 300,
-    status: "OPEN",
-    acknowledged_at: null,
-    resolved_at: null,
-    snapshot: {
-      snapshot_id: "snap-1",
-      captured_at: "2026-05-01T09:00:15Z",
-      anonymized: true,
-      expires_at: "2026-05-15T09:00:15Z",
-      storage_status: "ACTIVE",
-      image_url: "/api/v1/snapshots/snap-1/image",
-      deleted_at: null,
-    },
+    ...base,
     ...overrides,
   };
 }
@@ -228,12 +215,7 @@ describe("ViolationsPage", () => {
         } satisfies ViolationListResponse);
       }
       if (method === "GET" && url === "/api/v1/snapshots/snap-1/image") {
-        const err: ErrorResponse = {
-          error_code: "SNAPSHOT_EXPIRED_TTL",
-          message: "Snapshot expired due to TTL",
-          details: [],
-          request_id: "req-ttl",
-        };
+        const err: ErrorResponse = cloneErrorResponse();
         return jsonResponse(err, 410);
       }
       throw new Error(`Unexpected request: ${method} ${url}`);

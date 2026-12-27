@@ -21,6 +21,11 @@ import { subscribeMonitoringEvents } from "../../src/api/sse";
 import { CameraFeedCard } from "../../src/features/live-monitor/CameraFeedCard";
 import { LiveMonitorPage } from "../../src/features/live-monitor/LiveMonitorPage";
 import { useLiveMonitor } from "../../src/features/live-monitor/useLiveMonitor";
+import {
+  cloneCameraListResponse,
+  cloneLotOccupancySummary,
+  cloneLotSlotsResponse,
+} from "../fixtures/contractFixtures";
 
 type Listener = (event: Event) => void;
 
@@ -89,104 +94,11 @@ class FakeEventSource {
   }
 }
 
-const SAMPLE_CAMERAS: CameraListResponse = {
-  items: [
-    {
-      camera_id: "cam-1",
-      lot_id: "default-lot",
-      name: "Camera Cổng A",
-      source_type: "RTSP",
-      source_uri_masked: "rtsp://***@192.168.1.10/stream",
-      loop_enabled: false,
-      enabled: true,
-      connectivity: "ONLINE",
-      last_frame_at: "2026-12-24T10:00:00Z",
-      last_heartbeat_at: "2026-12-24T10:00:00Z",
-      last_error_message: null,
-      created_at: "2026-12-24T09:00:00Z",
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-  ],
-};
+const SAMPLE_CAMERAS: CameraListResponse = cloneCameraListResponse();
 
-const SAMPLE_SLOTS: LotSlotsResponse = {
-  lot_id: "default-lot",
-  updated_at: "2026-12-24T10:00:00Z",
-  items: [
-    {
-      zone_id: "z-1",
-      camera_id: "cam-1",
-      label: "A-01",
-      polygon: [
-        [0.1, 0.1],
-        [0.3, 0.1],
-        [0.3, 0.4],
-        [0.1, 0.4],
-      ],
-      status: "EMPTY",
-      confidence: 0.92,
-      camera_connectivity: "ONLINE",
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-    {
-      zone_id: "z-2",
-      camera_id: "cam-1",
-      label: "A-02",
-      polygon: [
-        [0.35, 0.1],
-        [0.55, 0.1],
-        [0.55, 0.4],
-        [0.35, 0.4],
-      ],
-      status: "OCCUPIED",
-      confidence: 0.95,
-      camera_connectivity: "ONLINE",
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-    {
-      zone_id: "z-3",
-      camera_id: "cam-1",
-      label: "A-03",
-      polygon: [
-        [0.6, 0.1],
-        [0.8, 0.1],
-        [0.8, 0.4],
-        [0.6, 0.4],
-      ],
-      status: "UNKNOWN",
-      confidence: null,
-      camera_connectivity: "ONLINE",
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-  ],
-};
+const SAMPLE_SLOTS: LotSlotsResponse = cloneLotSlotsResponse();
 
-const SAMPLE_SUMMARY: LotOccupancySummary = {
-  lot_id: "default-lot",
-  lot_name: "Bãi xe trung tâm",
-  active_cameras: 1,
-  online_cameras: 1,
-  total_slots: 3,
-  empty_slots: 1,
-  occupied_slots: 1,
-  unknown_slots: 1,
-  updated_at: "2026-12-24T10:00:00Z",
-  cameras: [
-    {
-      camera_id: "cam-1",
-      lot_id: "default-lot",
-      camera_name: "Camera Cổng A",
-      enabled: true,
-      connectivity: "ONLINE",
-      last_frame_at: "2026-12-24T10:00:00Z",
-      total_slots: 3,
-      empty_slots: 1,
-      occupied_slots: 1,
-      unknown_slots: 1,
-      updated_at: "2026-12-24T10:00:00Z",
-    },
-  ],
-};
+const SAMPLE_SUMMARY: LotOccupancySummary = cloneLotOccupancySummary();
 
 const SAMPLE_NO_PARKING_ZONES: ZoneListResponse = {
   items: [

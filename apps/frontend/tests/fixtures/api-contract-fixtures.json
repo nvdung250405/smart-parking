@@ -1,0 +1,213 @@
+{
+  "LotOccupancySummary": {
+    "lot_id": "default-lot",
+    "lot_name": "Bãi xe trung tâm",
+    "active_cameras": 1,
+    "online_cameras": 1,
+    "total_slots": 3,
+    "empty_slots": 1,
+    "occupied_slots": 1,
+    "unknown_slots": 1,
+    "updated_at": "2026-12-24T10:00:00Z",
+    "cameras": [
+      {
+        "camera_id": "cam-1",
+        "lot_id": "default-lot",
+        "camera_name": "Camera Cổng A",
+        "enabled": true,
+        "connectivity": "ONLINE",
+        "last_frame_at": "2026-12-24T10:00:00Z",
+        "total_slots": 3,
+        "empty_slots": 1,
+        "occupied_slots": 1,
+        "unknown_slots": 1,
+        "updated_at": "2026-12-24T10:00:00Z"
+      }
+    ]
+  },
+  "LotSlotsResponse": {
+    "lot_id": "default-lot",
+    "updated_at": "2026-12-24T10:00:00Z",
+    "items": [
+      {
+        "zone_id": "z-1",
+        "camera_id": "cam-1",
+        "label": "A-01",
+        "polygon": [
+          [0.1, 0.1],
+          [0.3, 0.1],
+          [0.3, 0.4],
+          [0.1, 0.4]
+        ],
+        "status": "EMPTY",
+        "confidence": 0.92,
+        "camera_connectivity": "ONLINE",
+        "updated_at": "2026-12-24T10:00:00Z"
+      },
+      {
+        "zone_id": "z-2",
+        "camera_id": "cam-1",
+        "label": "A-02",
+        "polygon": [
+          [0.35, 0.1],
+          [0.55, 0.1],
+          [0.55, 0.4],
+          [0.35, 0.4]
+        ],
+        "status": "OCCUPIED",
+        "confidence": 0.95,
+        "camera_connectivity": "ONLINE",
+        "updated_at": "2026-12-24T10:00:00Z"
+      },
+      {
+        "zone_id": "z-3",
+        "camera_id": "cam-1",
+        "label": "A-03",
+        "polygon": [
+          [0.6, 0.1],
+          [0.8, 0.1],
+          [0.8, 0.4],
+          [0.6, 0.4]
+        ],
+        "status": "UNKNOWN",
+        "confidence": null,
+        "camera_connectivity": "ONLINE",
+        "updated_at": "2026-12-24T10:00:00Z"
+      }
+    ]
+  },
+  "CameraListResponse": {
+    "items": [
+      {
+        "camera_id": "cam-1",
+        "lot_id": "default-lot",
+        "name": "Camera Cổng A",
+        "source_type": "RTSP",
+        "source_uri_masked": "rtsp://***@192.168.1.10/stream",
+        "loop_enabled": false,
+        "enabled": true,
+        "connectivity": "ONLINE",
+        "last_frame_at": "2026-12-24T10:00:00Z",
+        "last_heartbeat_at": "2026-12-24T10:00:00Z",
+        "last_error_message": null,
+        "created_at": "2026-12-24T09:00:00Z",
+        "updated_at": "2026-12-24T10:00:00Z"
+      }
+    ]
+  },
+  "ZoneListResponse": {
+    "items": [
+      {
+        "zone_id": "z-1",
+        "camera_id": "cam-1",
+        "label": "A-01",
+        "zone_type": "PARKING_SLOT",
+        "polygon": [
+          [0.1, 0.2],
+          [0.3, 0.2],
+          [0.3, 0.4],
+          [0.1, 0.4]
+        ],
+        "violation_threshold_sec": null,
+        "created_at": "2026-12-24T09:00:00Z",
+        "updated_at": "2026-12-24T09:00:00Z"
+      },
+      {
+        "zone_id": "z-2",
+        "camera_id": "cam-1",
+        "label": "NP-01",
+        "zone_type": "NO_PARKING",
+        "polygon": [
+          [0.5, 0.5],
+          [0.7, 0.5],
+          [0.7, 0.7],
+          [0.5, 0.7]
+        ],
+        "violation_threshold_sec": 45,
+        "created_at": "2026-12-24T09:00:00Z",
+        "updated_at": "2026-12-24T09:00:00Z"
+      }
+    ]
+  },
+  "ViolationListResponse": {
+    "items": [
+      {
+        "violation_id": "vio-1",
+        "camera_id": "cam-1",
+        "zone_id": "zone-np-1",
+        "camera_name_snapshot": "Cổng A",
+        "zone_label_snapshot": "NP-01",
+        "started_at": "2026-05-01T09:00:00Z",
+        "detected_at": "2026-05-01T09:00:15Z",
+        "ended_at": "2026-05-01T09:05:00Z",
+        "termination_reason": "VEHICLE_LEFT",
+        "duration_sec": 300,
+        "status": "OPEN",
+        "acknowledged_at": null,
+        "resolved_at": null,
+        "snapshot": {
+          "snapshot_id": "snap-1",
+          "captured_at": "2026-05-01T09:00:15Z",
+          "anonymized": true,
+          "expires_at": "2026-05-15T09:00:15Z",
+          "storage_status": "ACTIVE",
+          "image_url": "/api/v1/snapshots/snap-1/image",
+          "deleted_at": null
+        }
+      }
+    ],
+    "pagination": {
+      "limit": 20,
+      "next_cursor": null,
+      "has_more": false
+    }
+  },
+  "SystemHealthResponse": {
+    "worker_status": "READY",
+    "worker_pid": 4321,
+    "worker_rss_mb": 312.5,
+    "execution_provider": "CPU",
+    "snapshot_storage_used_mb": 120,
+    "snapshot_quota_mb": 500,
+    "config_version": 3,
+    "server_time": "2026-05-01T10:00:00Z",
+    "cameras": [
+      {
+        "camera_id": "cam-1",
+        "name": "Cổng A",
+        "enabled": true,
+        "connectivity": "ONLINE",
+        "fps": 12.4,
+        "inference_ms": 48.2,
+        "last_frame_at": "2026-05-01T09:59:59Z",
+        "last_heartbeat_at": "2026-05-01T10:00:00Z",
+        "last_error_message": null
+      }
+    ]
+  },
+  "SystemSettingsResponse": {
+    "ttl_days": 14,
+    "debounce_occupied_sec": 2,
+    "debounce_empty_sec": 2,
+    "grace_period_sec": 3,
+    "default_violation_threshold_sec": 30,
+    "camera_offline_timeout_sec": 15,
+    "bottom_band_ratio": 0.25,
+    "snapshot_quota_mb": 500,
+    "worker_max_fps": null,
+    "config_version": 3,
+    "lan_readonly_enabled": false,
+    "updated_at": "2026-05-01T09:00:00Z"
+  },
+  "ErrorResponse": {
+    "error_code": "SNAPSHOT_EXPIRED_TTL",
+    "message": "Snapshot expired due to TTL",
+    "details": [
+      {
+        "field": "snapshot_id",
+        "reason": "Snapshot expired due to TTL"
+      }
+    ],
+    "request_id": "req-ttl"
+  }
+}

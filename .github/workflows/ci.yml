@@ -53,6 +53,10 @@ jobs:
       - name: Run deterministic verification suite
         run: python scripts/verify/run_all.py --strict-tools
 
+      - name: Report branch coverage (reflective, non-blocking)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: python -m pytest --cov=apps/backend --cov=apps/cv_worker --cov=apps/desktop --cov-branch --cov-report=term-missing:skip-covered -q
+
   frontend:
     name: Frontend (typecheck, lint, vitest, build)
     runs-on: ubuntu-latest

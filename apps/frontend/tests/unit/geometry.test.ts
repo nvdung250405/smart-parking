@@ -8,6 +8,7 @@ import {
   insetPolygon,
   normalizedToPixel,
   pixelToNormalized,
+  polygonArea,
   translatePolygonClamped,
   validateNormalizedPolygon,
 } from "../../src/lib/geometry";
@@ -402,5 +403,94 @@ describe("findOverlappingSlotLabels", () => {
     expect(findOverlappingSlotLabels(candidate, zones)).toEqual(["A-01", "A-02"]);
     expect(findOverlappingSlotLabels(candidate, zones, "z-2")).toEqual(["A-02"]);
     expect(findOverlappingSlotLabels([[0.1, 0.1], [0.2, 0.2]], zones)).toEqual([]);
+  });
+});
+
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomConvexPolygon(rng: () => number): [number, number][] {
+  const cx = 0.15 + rng() * 0.7;
+  const cy = 0.15 + rng() * 0.7;
+  const maxR = Math.min(cx - 0.05, 0.95 - cx, cy - 0.05, 0.95 - cy);
+  const radius = 0.05 + rng() * Math.max(0.01, maxR - 0.05);
+  const count = 3 + Math.floor(rng() * 6);
+  const baseAngle = rng() * Math.PI * 2;
+  const step = (Math.PI * 2) / count;
+
+  const vertices: [number, number][] = [];
+  for (let i = 0; i < count; i += 1) {
+    const jitter = (rng() - 0.5) * step * 0.4;
+    const angle = baseAngle + i * step + jitter;
+    const x = Math.round((cx + radius * Math.cos(angle)) * 10000) / 10000;
+    const y = Math.round((cy + radius * Math.sin(angle)) * 10000) / 10000;
+    vertices.push([
+      Math.min(0.95, Math.max(0.05, x)),
+      Math.min(0.95, Math.max(0.05, y)),
+    ]);
+  }
+  return vertices;
+}
+
+describe("property invariants", () => {
+  it("insetPolygon preserves vertex count, bounds, validity, and non-increasing area across 100 random convex polygons", () => {
+    const rng = createSeededRng(0x5eed1234);
+    for (let i = 0; i < 100; i += 1) {
+      const poly = randomConvexPolygon(rng);
+      expect(validateNormalizedPolygon(poly).valid).toBe(true);
+      const originalArea = polygonArea(poly);
+
+      for (const factor of [0.01, 0.06, 0.15, 0.3, 0.45]) {
+        const shrunk = insetPolygon(poly, factor);
+        expect(shrunk).toHaveLength(poly.length);
+        for (const [x, y] of shrunk) {
+          expect(Number.isFinite(x)).toBe(true);
+          expect(Number.isFinite(y)).toBe(true);
+          expect(x).toBeGreaterThanOrEqual(0);
+          expect(x).toBeLessThanOrEqual(1);
+          expect(y).toBeGreaterThanOrEqual(0);
+          expect(y).toBeLessThanOrEqual(1);
+        }
+        expect(polygonArea(shrunk)).toBeLessThanOrEqual(originalArea + 1e-6);
+        expect(validateNormalizedPolygon(shrunk).valid).toBe(true);
+      }
+    }
+  });
+
+  it("doPolygonsOverlap is symmetric and reflexive across 100 random polygon pairs", () => {
+    const rng = createSeededRng(0x1337c0de);
+    for (let i = 0; i < 100; i += 1) {
+      const polyA = randomConvexPolygon(rng);
+      const polyB = randomConvexPolygon(rng);
+      expect(doPolygonsOverlap(polyA, polyA)).toBe(true);
+      expect(doPolygonsOverlap(polyA, polyB)).toBe(
+        doPolygonsOverlap(polyB, polyA),
+      );
+    }
+  });
+
+  it("normalizedToPixel <-> pixelToNormalized round-trip error stays tightly bounded", () => {
+    const rng = createSeededRng(0x2026cafe);
+    for (let i = 0; i < 100; i += 1) {
+      const rect = {
+        x: rng() * 200,
+        y: rng() * 120,
+        width: 100 + rng() * 1820,
+        height: 100 + rng() * 980,
+      };
+      const point = [rng(), rng()] as const;
+      const pixel = normalizedToPixel(point, rect);
+      const roundTrip = pixelToNormalized(pixel.x, pixel.y, rect);
+      const bound = 1 / Math.min(rect.width, rect.height) + 1e-3;
+      expect(Math.abs(roundTrip[0] - point[0])).toBeLessThanOrEqual(bound);
+      expect(Math.abs(roundTrip[1] - point[1])).toBeLessThanOrEqual(bound);
+    }
   });
 });
