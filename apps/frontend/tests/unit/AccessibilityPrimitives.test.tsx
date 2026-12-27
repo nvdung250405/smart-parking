@@ -820,12 +820,11 @@ describe("AppShell open violations badge & SSE isolation", () => {
     expect(FakeEventSource.instances).toHaveLength(0);
   });
 
-  it("guards window beforeunload when open violations exist even without dirty forms, while allowing internal navigation", async () => {
+  it("always guards window beforeunload while mounted (even with clean forms & 0 open violations), cleans up on unmount, and allows internal navigation", async () => {
     FakeEventSource.instances = [];
     globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
     window.history.pushState(null, "", "/zones");
 
-    let openViolations: ViolationListResponse["items"] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
@@ -833,7 +832,7 @@ describe("AppShell open violations badge & SSE isolation", () => {
         if (url.includes("/violations")) {
           return Promise.resolve(
             makeJsonResponse({
-              items: openViolations,
+              items: [],
               pagination: { limit: 50, next_cursor: null, has_more: false },
             }),
           );
@@ -851,49 +850,26 @@ describe("AppShell open violations badge & SSE isolation", () => {
       }),
     );
 
+    const user = userEvent.setup();
     const { unmount } = render(<App />);
     await screen.findByRole("heading", { name: "Thiết kế vùng" });
 
-    // 0 open violations and clean form -> beforeunload NOT prevented
+    // Even with 0 open violations and clean form, closing the window is guarded
     const cleanUnload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(cleanUnload);
-    expect(cleanUnload.defaultPrevented).toBe(false);
-    unmount();
+    expect(cleanUnload.defaultPrevented).toBe(true);
 
-    // >= 1 open violation and clean form -> beforeunload IS prevented, internal navigation still free
-    openViolations = [
-      {
-        violation_id: "vio-unload-1",
-        camera_id: "cam-1",
-        zone_id: "z-1",
-        camera_name_snapshot: "Cổng B",
-        zone_label_snapshot: "NP-01",
-        started_at: "2026-12-25T09:00:00Z",
-        detected_at: "2026-12-25T09:00:15Z",
-        ended_at: null,
-        termination_reason: null,
-        duration_sec: 15,
-        status: "OPEN",
-        acknowledged_at: null,
-        resolved_at: null,
-        snapshot: null,
-      },
-    ];
-    const user = userEvent.setup();
-    render(<App />);
-    expect(await screen.findByTestId("nav-open-violations-badge")).toHaveTextContent(
-      "1",
-    );
-
-    const guardedUnload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(guardedUnload);
-    expect(guardedUnload.defaultPrevented).toBe(true);
-
-    // Internal navigation is NOT blocked when only openViolationsCount > 0
+    // Internal navigation remains free when no form has unsaved edits
     await user.click(screen.getByRole("link", { name: "Camera & Hệ thống" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(
       await screen.findByRole("heading", { name: "Camera & Hệ thống" }),
     ).toBeInTheDocument();
+
+    // Unmounting App removes the beforeunload listener cleanly
+    unmount();
+    const afterUnmount = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(afterUnmount);
+    expect(afterUnmount.defaultPrevented).toBe(false);
   });
 });

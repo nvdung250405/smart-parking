@@ -176,12 +176,8 @@ export function App() {
     };
   }, []);
 
-  const shouldGuardUnload = isRouteDirty || openViolationsCount > 0;
-
+  // Always guard window close because closing the shell stops local backend & cv_worker monitoring.
   useEffect(() => {
-    if (!shouldGuardUnload) {
-      return;
-    }
     const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
       event.returnValue = "";
@@ -190,7 +186,7 @@ export function App() {
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [shouldGuardUnload]);
+  }, []);
 
   const performNavigate = useCallback((nextLoc: AppLocation) => {
     setIsRouteDirty(false);

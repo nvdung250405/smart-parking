@@ -566,6 +566,9 @@ test.describe("Full-Stack Real Backend + Built SPA E2E", () => {
     await dialog.getByRole("button", { name: "Đánh dấu đã xử lý" }).click();
     const confirmResolve = page.getByRole("alertdialog");
     await expect(confirmResolve).toBeVisible();
+    await expect(
+      confirmResolve.getByText(/Xe vẫn đang hiện diện trong vùng cấm/),
+    ).toBeVisible();
     await confirmResolve
       .getByRole("button", { name: "Đánh dấu đã xử lý" })
       .click();
