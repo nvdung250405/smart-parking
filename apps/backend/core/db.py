@@ -63,17 +63,39 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _ensure_migrations(conn: sqlite3.Connection) -> None:
+        """Apply idempotent additive migrations for pre-existing databases."""
+        columns = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(system_settings)").fetchall()
+        }
+        if columns and "worker_max_fps" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE system_settings
+                ADD COLUMN worker_max_fps REAL DEFAULT NULL
+                CHECK (
+                    worker_max_fps IS NULL
+                    OR worker_max_fps = 0.0
+                    OR (worker_max_fps >= 0.5 AND worker_max_fps <= 30.0)
+                );
+                """
+            )
+
     def initialize(self) -> None:
         """Apply schema.sql idempotently and verify required default seed rows."""
         schema_sql = self.schema_path.read_text(encoding="utf-8")
         with self._write_lock:
             with self.connection() as conn:
                 conn.execute("PRAGMA journal_mode = WAL;")
+                self._ensure_migrations(conn)
                 conn.executescript(schema_sql)
                 # Re-assert per-connection PRAGMAs after executescript.
                 conn.execute("PRAGMA journal_mode = WAL;")
                 conn.execute("PRAGMA foreign_keys = ON;")
                 conn.execute("PRAGMA busy_timeout = 5000;")
+                self._ensure_migrations(conn)
                 lot_row = conn.execute(
                     "SELECT 1 FROM parking_lots WHERE lot_id = ?",
                     ("default-lot",),

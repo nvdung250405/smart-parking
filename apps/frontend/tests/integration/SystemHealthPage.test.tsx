@@ -78,6 +78,7 @@ function makeSettings(): SystemSettingsResponse {
     camera_offline_timeout_sec: 15,
     bottom_band_ratio: 0.25,
     snapshot_quota_mb: 500,
+    worker_max_fps: null,
     config_version: 3,
     lan_readonly_enabled: false,
     updated_at: "2026-05-01T09:00:00Z",
@@ -445,6 +446,10 @@ describe("SystemHealthPage", () => {
         "Tỷ lệ vùng đáy xe phủ lên ô đỗ (bottom_band_ratio)",
         "setting-bottom-band-hint",
       ],
+      [
+        "Giới hạn nhịp suy luận mỗi camera (FPS)",
+        "setting-worker-max-fps-hint",
+      ],
       ["Cho phép xem chỉ đọc qua mạng LAN", "setting-lan-readonly-hint"],
     ] as const;
 
@@ -805,13 +810,14 @@ describe("SystemHealthPage", () => {
     expect(errorInline).not.toBeNull();
     expect(errorInline).toHaveTextContent("RTSP handshake timed out");
 
-    // Verify 3 titled sections in SettingsForm
+    // Verify 4 titled sections in SettingsForm
     await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
     const fieldsets = container.querySelectorAll("fieldset.settings-section");
-    expect(fieldsets).toHaveLength(3);
+    expect(fieldsets).toHaveLength(4);
     expect(
       screen.getByText("Nhận diện & Cảnh báo vi phạm"),
     ).toBeInTheDocument();
+    expect(screen.getByText("Hiệu năng suy luận AI")).toBeInTheDocument();
     expect(
       screen.getByText("Lưu trữ ảnh bằng chứng & Quyền riêng tư"),
     ).toBeInTheDocument();
@@ -888,5 +894,108 @@ describe("SystemHealthPage", () => {
     expect(uriInput).toHaveAttribute("autocorrect", "off");
     expect(uriInput).toHaveAttribute("autocapitalize", "none");
     expect(uriInput).toHaveAttribute("spellcheck", "false");
+  });
+
+  it("supports worker_max_fps presets, validates out-of-range values inline, and sends null for Auto mode", async () => {
+    const user = userEvent.setup();
+    const patchPayloads: Array<Record<string, unknown>> = [];
+    let currentSettings: SystemSettingsResponse = makeSettings();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && url === "/api/v1/system/health") {
+        return jsonResponse(makeHealth());
+      }
+      if (method === "GET" && url.startsWith("/api/v1/cameras")) {
+        return jsonResponse(makeCameras());
+      }
+      if (method === "GET" && url === "/api/v1/system/settings") {
+        return jsonResponse(currentSettings);
+      }
+      if (method === "PATCH" && url === "/api/v1/system/settings") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        patchPayloads.push(body);
+        currentSettings = {
+          ...currentSettings,
+          worker_max_fps:
+            body.worker_max_fps === undefined
+              ? currentSettings.worker_max_fps
+              : (body.worker_max_fps as number | null),
+          config_version: currentSettings.config_version + 1,
+        };
+        return jsonResponse(currentSettings);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    render(<SystemHealthPage onNavigate={vi.fn()} />);
+    await user.click(screen.getByRole("tab", { name: /Cấu hình hệ thống/ }));
+
+    const fpsInput = (await screen.findByLabelText(
+      "Giới hạn nhịp suy luận mỗi camera (FPS)",
+    )) as HTMLInputElement;
+    const presetGroup = screen.getByRole("group", {
+      name: "Chọn nhanh giới hạn FPS",
+    });
+    const autoBtn = within(presetGroup).getByRole("button", {
+      name: "Tự động",
+    });
+    const ecoBtn = within(presetGroup).getByRole("button", {
+      name: "Tiết kiệm (1.0)",
+    });
+    const unlimitedBtn = within(presetGroup).getByRole("button", {
+      name: "Không giới hạn",
+    });
+    const saveBtn = screen.getByRole("button", { name: "Lưu cấu hình" });
+
+    // Initial state: null -> empty string -> Auto preset pressed
+    expect(fpsInput.value).toBe("");
+    expect(autoBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Out-of-range value (0.2) blocks PATCH inline
+    await user.type(fpsInput, "0.2");
+    await user.click(saveBtn);
+    expect(
+      await screen.findByText(
+        /Để trống \(Tự động\), nhập 0 \(Không giới hạn\) hoặc số từ 0\.5 đến 30 FPS\/camera\./,
+      ),
+    ).toBeInTheDocument();
+    expect(fpsInput).toHaveAttribute("aria-invalid", "true");
+    expect(patchPayloads).toHaveLength(0);
+
+    // Preset "Tiết kiệm (1.0)" sets "1" and submits worker_max_fps: 1
+    await user.click(ecoBtn);
+    expect(fpsInput.value).toBe("1");
+    expect(ecoBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(patchPayloads).toHaveLength(1);
+    });
+    expect(patchPayloads[0]?.worker_max_fps).toBe(1);
+
+    // Preset "Không giới hạn" sets "0" and submits worker_max_fps: 0
+    await user.click(unlimitedBtn);
+    expect(fpsInput.value).toBe("0");
+    expect(unlimitedBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(patchPayloads).toHaveLength(2);
+    });
+    expect(patchPayloads[1]?.worker_max_fps).toBe(0);
+
+    // Preset "Tự động" clears to "" and submits worker_max_fps: null
+    await user.click(autoBtn);
+    expect(fpsInput.value).toBe("");
+    expect(autoBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(patchPayloads).toHaveLength(3);
+    });
+    expect(patchPayloads[2]?.worker_max_fps).toBeNull();
   });
 });

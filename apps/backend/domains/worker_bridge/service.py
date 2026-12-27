@@ -632,7 +632,7 @@ class WorkerBridgeService:
                 """
                 SELECT debounce_occupied_sec, debounce_empty_sec, grace_period_sec,
                        default_violation_threshold_sec, camera_offline_timeout_sec,
-                       bottom_band_ratio, ttl_days, config_version
+                       bottom_band_ratio, ttl_days, worker_max_fps, config_version
                 FROM system_settings
                 WHERE id = 1
                 """
@@ -702,6 +702,11 @@ class WorkerBridgeService:
                 "camera_offline_timeout_sec": int(s_row["camera_offline_timeout_sec"]),
                 "bottom_band_ratio": float(s_row["bottom_band_ratio"]),
                 "ttl_days": int(s_row["ttl_days"]),
+                "worker_max_fps": (
+                    float(s_row["worker_max_fps"])
+                    if s_row["worker_max_fps"] is not None
+                    else None
+                ),
             },
             "cameras": cameras,
         }

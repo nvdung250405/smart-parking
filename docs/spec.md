@@ -2,7 +2,7 @@
 id: DOC-SPEC
 status: draft
 owner: nvdung
-updated: 2026-12-24
+updated: 2026-12-27
 inputs: []
 ---
 
@@ -141,10 +141,10 @@ Tại các bãi đỗ xe ô tô vừa và nhỏ (trường học, tòa nhà, khu
 - **Luồng lỗi/ca biên:** Truy vấn mã bãi/camera không tồn tại → trả mã lỗi không tìm thấy rõ ràng; khi camera đang `OFFLINE`, dữ liệu trả về bắt buộc ghi nhận các ô tương ứng là `UNKNOWN` (không gộp vào `EMPTY`) để ứng dụng ngoài không dẫn sai tài xế.
 
 ### `FR-06` — Theo dõi sức khỏe hệ thống & Tham số vận hành
-- **Mô tả:** Cho phép Admin xem tình trạng hoạt động của từng luồng camera (kết nối, tốc độ xử lý FPS, thời điểm nhận khung hình gần nhất, chế độ chạy CPU/GPU) và điều chỉnh các tham số vận hành toàn cục (debounce, grace period, TTL ảnh).
+- **Mô tả:** Cho phép Admin xem tình trạng hoạt động của từng luồng camera (kết nối, tốc độ xử lý FPS, thời điểm nhận khung hình gần nhất, chế độ chạy CPU/GPU) và điều chỉnh các tham số vận hành toàn cục (debounce, grace period, TTL ảnh và giới hạn tốc độ suy luận `worker_max_fps`).
 - **Nguồn:** `BR-03`, `BR-04`, `BR-05`, `BR-06`, `BR-07`
-- **Luồng chính:** Admin mở mục sức khỏe hệ thống để kiểm tra trạng thái các nguồn video đang chạy, xem cảnh báo suy giảm hiệu năng hoặc mất kết nối, và cập nhật tham số ngưỡng khi cần hiệu chỉnh bãi xe.
-- **Luồng lỗi/ca biên:** Nhập tham số ngoài miền hợp lệ (`TTL` ngoài **7–30 ngày**, `debounce < 1 giây`, `grace_period < 0 giây`, ngưỡng `T < 5 giây`) → từ chối lưu và giữ nguyên giá trị cũ; khi không có GPU khả dụng, hệ thống tự thông báo đang vận hành ở chế độ CPU-only mà không gián đoạn giám sát.
+- **Luồng chính:** Admin mở mục sức khỏe hệ thống để kiểm tra trạng thái các nguồn video đang chạy, xem cảnh báo suy giảm hiệu năng hoặc mất kết nối, và cập nhật tham số ngưỡng hoặc giới hạn tốc độ suy luận `worker_max_fps` (`null` = tự động theo phần cứng/môi trường, `0` = không giới hạn, hoặc `0.5–30 FPS/camera`, áp dụng nóng ngay không cần khởi động lại) khi cần hiệu chỉnh bãi xe.
+- **Luồng lỗi/ca biên:** Nhập tham số ngoài miền hợp lệ (`TTL` ngoài **7–30 ngày**, `debounce < 1 giây`, `grace_period < 0 giây`, ngưỡng `T < 5 giây`, `worker_max_fps` không thuộc `{null, 0} ∪ [0.5, 30.0]`) → từ chối lưu và giữ nguyên giá trị cũ; khi không có GPU khả dụng, hệ thống tự thông báo đang vận hành ở chế độ CPU-only mà không gián đoạn giám sát.
 
 ---
 

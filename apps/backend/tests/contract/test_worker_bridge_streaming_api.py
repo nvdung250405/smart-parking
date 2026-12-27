@@ -156,8 +156,21 @@ def test_worker_config_returns_raw_uri_without_logging_secret(tmp_path: Path) ->
         assert resp.status_code == 200
         body = resp.json()
         _validate_cv("WorkerConfigResponse", body)
+        assert body["settings"]["worker_max_fps"] is None
         assert body["cameras"][0]["source_uri"] == "rtsp://admin:supersecret@10.0.0.20/main"
         assert len(body["cameras"][0]["zones"]) == 2
+
+        patch_resp = client.patch(
+            "/api/v1/system/settings",
+            headers=ORIGIN,
+            json={"worker_max_fps": 2.5},
+        )
+        assert patch_resp.status_code == 200
+        updated_cfg = client.get("/__internal/worker/config", headers=_worker_headers())
+        assert updated_cfg.status_code == 200
+        updated_body = updated_cfg.json()
+        _validate_cv("WorkerConfigResponse", updated_body)
+        assert updated_body["settings"]["worker_max_fps"] == 2.5
 
     log_file = app.state.settings.log_dir / "backend.log"
     assert "supersecret" not in log_file.read_text(encoding="utf-8")

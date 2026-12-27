@@ -136,21 +136,52 @@ def test_system_settings_get_and_patch_validation(tmp_path: Path) -> None:
         _validate("SystemSettingsResponse", initial)
         assert initial["ttl_days"] == 14
         assert initial["snapshot_quota_mb"] == 500
+        assert initial["worker_max_fps"] is None
         assert initial["lan_readonly_enabled"] is False
         assert initial["config_version"] == 1
 
         patch_resp = client.patch(
             "/api/v1/system/settings",
             headers=ORIGIN_HEADER,
-            json={"ttl_days": 21, "bottom_band_ratio": 0.35, "lan_readonly_enabled": True},
+            json={
+                "ttl_days": 21,
+                "bottom_band_ratio": 0.35,
+                "worker_max_fps": 2.5,
+                "lan_readonly_enabled": True,
+            },
         )
         assert patch_resp.status_code == 200
         updated = patch_resp.json()
         _validate("SystemSettingsResponse", updated)
         assert updated["ttl_days"] == 21
         assert updated["bottom_band_ratio"] == 0.35
+        assert updated["worker_max_fps"] == 2.5
         assert updated["lan_readonly_enabled"] is True
         assert updated["config_version"] == 2
+
+        # 0 = unlimited
+        unlimited_resp = client.patch(
+            "/api/v1/system/settings",
+            headers=ORIGIN_HEADER,
+            json={"worker_max_fps": 0},
+        )
+        assert unlimited_resp.status_code == 200
+        unlimited = unlimited_resp.json()
+        _validate("SystemSettingsResponse", unlimited)
+        assert unlimited["worker_max_fps"] == 0.0
+        assert unlimited["config_version"] == 3
+
+        # Explicit null resets worker_max_fps back to Auto mode
+        auto_resp = client.patch(
+            "/api/v1/system/settings",
+            headers=ORIGIN_HEADER,
+            json={"worker_max_fps": None},
+        )
+        assert auto_resp.status_code == 200
+        auto_body = auto_resp.json()
+        _validate("SystemSettingsResponse", auto_body)
+        assert auto_body["worker_max_fps"] is None
+        assert auto_body["config_version"] == 4
 
 
 @pytest.mark.parametrize(
@@ -161,6 +192,11 @@ def test_system_settings_get_and_patch_validation(tmp_path: Path) -> None:
         {"ttl_days": True},
         {"bottom_band_ratio": 0.0},
         {"bottom_band_ratio": True},
+        {"worker_max_fps": 0.2},
+        {"worker_max_fps": -1},
+        {"worker_max_fps": 31},
+        {"worker_max_fps": True},
+        {"worker_max_fps": "1.5"},
         {"config_version": 99},
     ],
 )

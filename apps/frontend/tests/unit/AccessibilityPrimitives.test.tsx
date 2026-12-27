@@ -90,6 +90,7 @@ const SAMPLE_SETTINGS: SystemSettingsResponse = {
   camera_offline_timeout_sec: 10,
   bottom_band_ratio: 0.25,
   snapshot_quota_mb: 1024,
+  worker_max_fps: null,
   config_version: 1,
   lan_readonly_enabled: false,
   updated_at: "2026-12-25T09:00:00Z",

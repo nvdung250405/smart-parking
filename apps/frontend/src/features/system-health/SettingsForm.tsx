@@ -32,8 +32,17 @@ interface SettingsDraft {
   camera_offline_timeout_sec: string;
   bottom_band_ratio: string;
   snapshot_quota_mb: string;
+  worker_max_fps: string;
   lan_readonly_enabled: boolean;
 }
+
+const WORKER_MAX_FPS_PRESETS = [
+  { label: "Tự động", value: "" },
+  { label: "Tiết kiệm (1.0)", value: "1" },
+  { label: "Cân bằng (1.5)", value: "1.5" },
+  { label: "Mượt (2.5)", value: "2.5" },
+  { label: "Không giới hạn", value: "0" },
+] as const;
 
 function toDraft(settings: SystemSettingsResponse): SettingsDraft {
   return {
@@ -47,6 +56,8 @@ function toDraft(settings: SystemSettingsResponse): SettingsDraft {
     camera_offline_timeout_sec: String(settings.camera_offline_timeout_sec),
     bottom_band_ratio: String(settings.bottom_band_ratio),
     snapshot_quota_mb: String(settings.snapshot_quota_mb),
+    worker_max_fps:
+      settings.worker_max_fps === null ? "" : String(settings.worker_max_fps),
     lan_readonly_enabled: settings.lan_readonly_enabled,
   };
 }
@@ -139,6 +150,21 @@ function validateSettingsDraft(draft: SettingsDraft): {
       "Hạn mức dung lượng ảnh phải là số nguyên lớn hơn hoặc bằng 50 MB.";
   }
 
+  const trimmedMaxFps = draft.worker_max_fps.trim();
+  let workerMaxFps: number | null = null;
+  if (trimmedMaxFps !== "") {
+    const parsedMaxFps = parseStrictNumber(trimmedMaxFps);
+    if (
+      parsedMaxFps === null ||
+      !(parsedMaxFps === 0 || (parsedMaxFps >= 0.5 && parsedMaxFps <= 30))
+    ) {
+      errors.worker_max_fps =
+        "Để trống (Tự động), nhập 0 (Không giới hạn) hoặc số từ 0.5 đến 30 FPS/camera.";
+    } else {
+      workerMaxFps = parsedMaxFps === 0 ? 0 : parsedMaxFps;
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors, payload: null };
   }
@@ -154,6 +180,7 @@ function validateSettingsDraft(draft: SettingsDraft): {
       camera_offline_timeout_sec: offlineTimeout as number,
       bottom_band_ratio: bottomBand as number,
       snapshot_quota_mb: quotaMb as number,
+      worker_max_fps: workerMaxFps,
       lan_readonly_enabled: draft.lan_readonly_enabled,
     },
   };
@@ -178,6 +205,7 @@ function isDraftDirty(
       baseline.camera_offline_timeout_sec ||
     draft.bottom_band_ratio !== baseline.bottom_band_ratio ||
     draft.snapshot_quota_mb !== baseline.snapshot_quota_mb ||
+    draft.worker_max_fps !== baseline.worker_max_fps ||
     draft.lan_readonly_enabled !== baseline.lan_readonly_enabled
   );
 }
@@ -618,6 +646,73 @@ export function SettingsForm({ onSaved, onDirtyChange }: SettingsFormProps) {
                     message={fieldErrors.bottom_band_ratio}
                   />
                 </div>
+              </div>
+            </fieldset>
+
+            <fieldset className="settings-section">
+              <legend className="settings-section__legend">
+                Hiệu năng suy luận AI
+              </legend>
+              <div className="field-group">
+                <label className="field-label" htmlFor="setting-worker-max-fps">
+                  Giới hạn nhịp suy luận mỗi camera (FPS)
+                </label>
+                <input
+                  id="setting-worker-max-fps"
+                  name="worker_max_fps"
+                  type="number"
+                  min="0"
+                  max="30"
+                  step="0.5"
+                  placeholder="Tự động (1.5 CPU / tối đa GPU)"
+                  className="field-input tabular-nums"
+                  value={draft.worker_max_fps}
+                  aria-invalid={Boolean(fieldErrors.worker_max_fps)}
+                  aria-describedby={
+                    fieldErrors.worker_max_fps
+                      ? "setting-worker-max-fps-error setting-worker-max-fps-hint"
+                      : "setting-worker-max-fps-hint"
+                  }
+                  onChange={(event) => {
+                    updateDraftField("worker_max_fps", event.target.value);
+                  }}
+                />
+                <div
+                  className="settings-fps-presets"
+                  role="group"
+                  aria-label="Chọn nhanh giới hạn FPS"
+                >
+                  {WORKER_MAX_FPS_PRESETS.map((preset) => {
+                    const isSelected =
+                      preset.value === ""
+                        ? draft.worker_max_fps.trim() === ""
+                        : parseStrictNumber(draft.worker_max_fps) ===
+                          Number(preset.value);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className="settings-preset-chip"
+                        aria-pressed={isSelected}
+                        disabled={saving}
+                        onClick={() => {
+                          updateDraftField("worker_max_fps", preset.value);
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span id="setting-worker-max-fps-hint" className="field-hint">
+                  Để trống = Tự động (1.5 FPS trên CPU, không giới hạn trên
+                  GPU); nhập 0 = Không giới hạn; hoặc nhập 0.5–30 FPS/cam. Áp
+                  dụng ngay không cần khởi động lại.
+                </span>
+                <FieldError
+                  id="setting-worker-max-fps-error"
+                  message={fieldErrors.worker_max_fps}
+                />
               </div>
             </fieldset>
 

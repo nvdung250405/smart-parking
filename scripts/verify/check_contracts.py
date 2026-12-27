@@ -75,6 +75,7 @@ def check_schema_sql() -> CheckResult:
             assert len(settings) == 1
             s = settings[0]
             assert (s["id"], s["ttl_days"], s["snapshot_quota_mb"], s["config_version"]) == (1, 14, 500, 1)
+            assert s["worker_max_fps"] is None
 
             ts = "2026-12-24T03:00:00Z"
             ts2 = "2026-12-24T03:05:00Z"
@@ -108,6 +109,16 @@ def check_schema_sql() -> CheckResult:
                 conn,
                 "system_settings.ttl_days = 3",
                 "UPDATE system_settings SET ttl_days = 3 WHERE id = 1",
+            )
+            _expect_integrity_error(
+                conn,
+                "system_settings.worker_max_fps = 0.2",
+                "UPDATE system_settings SET worker_max_fps = 0.2 WHERE id = 1",
+            )
+            _expect_integrity_error(
+                conn,
+                "system_settings.worker_max_fps = 60.0",
+                "UPDATE system_settings SET worker_max_fps = 60.0 WHERE id = 1",
             )
             _expect_integrity_error(
                 conn,
@@ -292,15 +303,19 @@ def check_cv_pipeline_schema() -> CheckResult:
             "camera_offline_timeout_sec": 10,
             "bottom_band_ratio": 0.25,
             "ttl_days": 14,
+            "worker_max_fps": None,
         }
 
-        def make_config(zones: list[dict]) -> dict:
+        def make_config(zones: list[dict], settings_override: dict | None = None) -> dict:
+            settings_obj = dict(base_settings)
+            if settings_override:
+                settings_obj.update(settings_override)
             return {
                 "schema_version": 1,
                 "message_type": "WORKER_CONFIG_RESPONSE",
                 "config_version": 1,
                 "generated_at": ts,
-                "settings": base_settings,
+                "settings": settings_obj,
                 "cameras": [
                     {
                         "camera_id": "cam-1",
@@ -419,6 +434,14 @@ def check_cv_pipeline_schema() -> CheckResult:
                         },
                     ]
                 ),
+            ),
+            (
+                "config response worker_max_fps=1.5",
+                make_config([], {"worker_max_fps": 1.5}),
+            ),
+            (
+                "config response worker_max_fps=0",
+                make_config([], {"worker_max_fps": 0}),
             ),
         ]
 
@@ -566,6 +589,14 @@ def check_cv_pipeline_schema() -> CheckResult:
                     "unexpected": True,
                 },
             ),
+            (
+                "worker_max_fps=0.2 below minimum",
+                make_config([], {"worker_max_fps": 0.2}),
+            ),
+            (
+                "worker_max_fps=50 above maximum",
+                make_config([], {"worker_max_fps": 50}),
+            ),
         ]
 
         for label, payload in invalid_payloads:
@@ -574,7 +605,7 @@ def check_cv_pipeline_schema() -> CheckResult:
         return CheckResult(
             "contracts.cv_pipeline_schema",
             "PASS",
-            f"Draft 2020-12 OK, {len(defs)} $defs, {ref_count} $ref, 4 valid & {len(invalid_payloads)} invalid cases OK",
+            f"Draft 2020-12 OK, {len(defs)} $defs, {ref_count} $ref, {len(valid_payloads)} valid & {len(invalid_payloads)} invalid cases OK",
         )
     except Exception as exc:
         return CheckResult("contracts.cv_pipeline_schema", "FAIL", str(exc))
@@ -699,9 +730,15 @@ def check_openapi_yaml() -> CheckResult:
 
         v_set = make_validator("SystemSettingsUpdateRequest")
         assert v_set.is_valid({"ttl_days": 14, "snapshot_quota_mb": 500})
+        assert v_set.is_valid({"worker_max_fps": None})
+        assert v_set.is_valid({"worker_max_fps": 0})
+        assert v_set.is_valid({"worker_max_fps": 1.5})
         assert not v_set.is_valid({})
         assert not v_set.is_valid({"ttl_days": 3})
         assert not v_set.is_valid({"config_version": 99})
+        assert not v_set.is_valid({"worker_max_fps": 0.2})
+        assert not v_set.is_valid({"worker_max_fps": -1})
+        assert not v_set.is_valid({"worker_max_fps": 31})
 
         v_err = make_validator("ErrorResponse")
         assert v_err.is_valid({"error_code": "NOT_FOUND", "message": "Not found", "details": [], "request_id": "r1"})

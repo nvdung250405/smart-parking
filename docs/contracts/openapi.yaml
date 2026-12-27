@@ -2095,6 +2095,7 @@ components:
         - camera_offline_timeout_sec
         - bottom_band_ratio
         - snapshot_quota_mb
+        - worker_max_fps
         - config_version
         - lan_readonly_enabled
         - updated_at
@@ -2125,6 +2126,15 @@ components:
         snapshot_quota_mb:
           type: integer
           minimum: 50
+        worker_max_fps:
+          description: "Giới hạn FPS suy luận/camera (null = tự động theo phần cứng/env, 0 = không giới hạn, 0.5..30 = giới hạn cứng)."
+          oneOf:
+            - type: "null"
+            - type: number
+              const: 0
+            - type: number
+              minimum: 0.5
+              maximum: 30.0
         config_version:
           type: integer
           minimum: 1
@@ -2165,5 +2175,14 @@ components:
         snapshot_quota_mb:
           type: integer
           minimum: 50
+        worker_max_fps:
+          description: "Giới hạn FPS suy luận/camera (gửi null để đưa về Tự động, 0 = không giới hạn, 0.5..30 = giới hạn cứng)."
+          oneOf:
+            - type: "null"
+            - type: number
+              const: 0
+            - type: number
+              minimum: 0.5
+              maximum: 30.0
         lan_readonly_enabled:
           type: boolean

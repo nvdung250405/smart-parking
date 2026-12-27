@@ -239,6 +239,7 @@ export interface SystemSettingsResponse {
   camera_offline_timeout_sec: number;
   bottom_band_ratio: number;
   snapshot_quota_mb: number;
+  worker_max_fps: number | null;
   config_version: number;
   lan_readonly_enabled: boolean;
   updated_at: string;
@@ -253,6 +254,7 @@ export interface SystemSettingsUpdateRequest {
   camera_offline_timeout_sec?: number;
   bottom_band_ratio?: number;
   snapshot_quota_mb?: number;
+  worker_max_fps?: number | null;
   lan_readonly_enabled?: boolean;
 }
 

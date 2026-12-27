@@ -351,7 +351,8 @@
         "default_violation_threshold_sec",
         "camera_offline_timeout_sec",
         "bottom_band_ratio",
-        "ttl_days"
+        "ttl_days",
+        "worker_max_fps"
       ],
       "properties": {
         "debounce_occupied_sec": { "type": "integer", "minimum": 1 },
@@ -360,7 +361,15 @@
         "default_violation_threshold_sec": { "type": "integer", "minimum": 5 },
         "camera_offline_timeout_sec": { "type": "integer", "minimum": 5 },
         "bottom_band_ratio": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
-        "ttl_days": { "type": "integer", "minimum": 7, "maximum": 30 }
+        "ttl_days": { "type": "integer", "minimum": 7, "maximum": 30 },
+        "worker_max_fps": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "const": 0 },
+            { "type": "number", "minimum": 0.5, "maximum": 30.0 }
+          ],
+          "description": "Giới hạn FPS suy luận/camera đồng bộ nóng từ system_settings (null = tự động theo phần cứng/env, 0 = không giới hạn, 0.5..30 = giới hạn cứng)."
+        }
       }
     },
     "WorkerZoneConfig": {
