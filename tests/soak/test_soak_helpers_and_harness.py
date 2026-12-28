@@ -254,6 +254,13 @@ def test_win32_resolve_real_process_pid_ignores_non_python_children(
     assert resolve_real_process_pid(2000) == 2000
 
 
+def test_run_soak_benchmark_rejects_out_of_range_camera_counts() -> None:
+    with pytest.raises(ValueError, match="cameras must be between 1 and 8"):
+        soak_mod.run_soak_benchmark(duration_sec=1.0, cameras=0)
+    with pytest.raises(ValueError, match="cameras must be between 1 and 8"):
+        soak_mod.run_soak_benchmark(duration_sec=1.0, cameras=9)
+
+
 def test_rtsp_harness_yaml_configs_are_valid_and_external_only() -> None:
     harness_dir = REPO_ROOT / "scripts" / "staging" / "rtsp-harness"
     compose = yaml.safe_load((harness_dir / "docker-compose.yml").read_text(encoding="utf-8"))

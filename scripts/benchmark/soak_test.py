@@ -619,8 +619,8 @@ def run_soak_benchmark(
         raise ValueError("duration_sec must be > 0")
     if sample_interval_sec <= 0:
         raise ValueError("sample_interval_sec must be > 0")
-    if cameras not in (1, 2):
-        raise ValueError("cameras must be 1 or 2")
+    if not (1 <= cameras <= 8):
+        raise ValueError("cameras must be between 1 and 8")
 
     resolved_warmup = min(120.0, duration_sec * 0.2) if warmup_sec is None else max(0.0, warmup_sec)
     resolved_model = Path(model_path).resolve() if model_path is not None else None
@@ -1019,7 +1019,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--duration-sec", type=float, default=1800.0)
     parser.add_argument("--warmup-sec", type=float, default=None)
-    parser.add_argument("--cameras", type=int, default=2, choices=(1, 2))
+    parser.add_argument("--cameras", type=int, default=2, choices=range(1, 9))
     parser.add_argument("--video", action="append", default=[])
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--sample-interval-sec", type=float, default=5.0)
