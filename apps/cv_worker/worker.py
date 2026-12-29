@@ -2,392 +2,101 @@
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import math
 import os
-import re
 import signal
-import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
-import numpy as np
 
 from .detector import ExecutionProviderName, NullDetector, ObjectDetector, OnnxYoloDetector
+from .event_codec import (
+    MAX_BATCH_EVENTS,
+    MAX_PENDING_EVENTS,
+    utc_now_iso,
+)
+from .event_codec import (
+    _build_engine_settings as _build_engine_settings,
+)
+from .event_codec import (
+    _build_zone_definitions as _build_zone_definitions,
+)
+from .event_codec import (
+    _cap_pending_events as _cap_pending_events,
+)
+from .event_codec import (
+    _new_event_id as _new_event_id,
+)
+from .event_codec import (
+    _step_result_to_events as _step_result_to_events,
+)
 from .ingestion import CameraStreamReader, mask_rtsp_uri
-from .privacy import build_anonymized_snapshot_payload, encode_jpeg_bounded
+from .privacy import encode_jpeg_bounded
+from .process_utils import (
+    _get_win32_kernel32 as _get_win32_kernel32,
+)
+from .process_utils import (
+    _get_win32_psapi as _get_win32_psapi,
+)
+from .process_utils import (
+    get_process_rss_mb,
+    is_process_alive,
+)
 from .reporter import WorkerReporter
-from .spatial import (
-    NormalizedBBox,
-    VehicleDetection,
-    find_occupying_vehicle_bboxes,
-    validate_normalized_polygon,
+from .runtime_config import (
+    DEFAULT_CPU_MAX_FPS,
+    mask_sensitive_text,
+    resolve_worker_id,
+    resolve_worker_max_fps,
+)
+from .runtime_config import (
+    _configure_worker_logging as _configure_worker_logging,
+)
+from .runtime_config import (
+    _fps_to_min_interval_sec as _fps_to_min_interval_sec,
+)
+from .runtime_config import (
+    _resolve_effective_max_fps as _resolve_effective_max_fps,
+)
+from .runtime_config import (
+    _WorkerSecretMaskingFormatter as _WorkerSecretMaskingFormatter,
 )
 from .state_engine import (
     CameraStateEngine,
     EngineSettings,
-    EngineStepResult,
     ZoneDefinition,
 )
+
+__all__ = [
+    "CVWorkerApp",
+    "DEFAULT_CPU_MAX_FPS",
+    "LOGGER",
+    "MAX_BATCH_EVENTS",
+    "MAX_PENDING_EVENTS",
+    "REPO_ROOT",
+    "ReaderFactory",
+    "get_process_rss_mb",
+    "is_process_alive",
+    "main",
+    "mask_sensitive_text",
+    "resolve_worker_id",
+    "resolve_worker_max_fps",
+    "utc_now_iso",
+]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOGGER = logging.getLogger("smart_parking.cv_worker")
 
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_STILL_ACTIVE = 259
 _STARTUP_BACKOFF_SEC = (0.2, 0.5, 1.0, 2.0)
 _BATCH_RETRY_BACKOFF_SEC = (0.5, 1.0, 2.0, 5.0)
 _UPLOAD_FAIL_WARN_INTERVAL_SEC = 5.0
-MAX_BATCH_EVENTS = 100
-MAX_PENDING_EVENTS = 500
-DEFAULT_CPU_MAX_FPS = 1.5
-_UNLIMITED_FPS_VALUES = frozenset({"0", "none", "off", "unlimited"})
-_WIN32_DLL_LOCK = threading.Lock()
-_WIN32_KERNEL32: Any = None
-_WIN32_PSAPI: Any = None
-_TOKEN_HEADER_PATTERN = re.compile(
-    r"(?i)(x-worker-token|x-shutdown-token|x-api-key|authorization|app_worker_token)"
-    r"(\s*[:=]\s*)(\S+)"
-)
-_TOKEN_QUERY_PATTERN = re.compile(r"(?i)([?&](?:t|token|api_key)=)[^&\s]+")
-
-
-def mask_sensitive_text(text: str) -> str:
-    """Mask RTSP credentials and internal auth tokens before logging."""
-    masked = mask_rtsp_uri(text)
-    masked = _TOKEN_HEADER_PATTERN.sub(r"\1\2***", masked)
-    masked = _TOKEN_QUERY_PATTERN.sub(r"\1***", masked)
-    return masked
-
-
-def resolve_worker_id(env: Mapping[str, str] | None = None) -> str:
-    """Resolve non-empty worker ID from environment or generate a random fallback."""
-    source = os.environ if env is None else env
-    return source.get("APP_WORKER_ID", "").strip() or f"wrk-{uuid4().hex[:8]}"
-
-
-def resolve_worker_max_fps(
-    provider: ExecutionProviderName,
-    env: Mapping[str, str] | None = None,
-) -> float | None:
-    """Resolve per-camera max inference FPS from APP_WORKER_MAX_FPS or provider default."""
-    source = os.environ if env is None else env
-    raw_val = source.get("APP_WORKER_MAX_FPS")
-    if raw_val is None:
-        for key, value in source.items():
-            if key.upper() == "APP_WORKER_MAX_FPS":
-                raw_val = value
-                break
-    cleaned = (raw_val or "").strip().lower()
-    if cleaned in _UNLIMITED_FPS_VALUES:
-        return None
-    if cleaned:
-        try:
-            parsed = float(cleaned)
-        except ValueError:
-            parsed = float("nan")
-        if math.isfinite(parsed):
-            return None if parsed <= 0.0 else parsed
-    return DEFAULT_CPU_MAX_FPS if provider == "CPU" else None
-
-
-def _fps_to_min_interval_sec(max_fps: float | None) -> float:
-    """Convert positive finite max_fps into minimum interval seconds, else 0.0."""
-    if max_fps is not None and math.isfinite(max_fps) and max_fps > 0.0:
-        return 1.0 / float(max_fps)
-    return 0.0
-
-
-def _resolve_effective_max_fps(
-    db_worker_max_fps: Any,
-    base_max_fps: float | None,
-) -> float | None:
-    """Resolve runtime max_fps with precedence: SQLite/UI (!= None) > env/provider base."""
-    if db_worker_max_fps is None or isinstance(db_worker_max_fps, bool):
-        return base_max_fps
-    try:
-        val = float(db_worker_max_fps)
-    except (TypeError, ValueError):
-        return base_max_fps
-    if not math.isfinite(val):
-        return base_max_fps
-    return None if val <= 0.0 else val
-
-
-def _cap_pending_events(
-    events: list[dict[str, Any]],
-    max_events: int = MAX_PENDING_EVENTS,
-) -> list[dict[str, Any]]:
-    """Bound queued events while evicting oldest VIOLATION_UPDATED heartbeats first."""
-    if len(events) <= max_events:
-        return list(events)
-    excess = len(events) - max_events
-    drop_indices: set[int] = set()
-    for idx, event in enumerate(events):
-        if excess <= 0:
-            break
-        if event.get("event_type") == "VIOLATION_UPDATED":
-            drop_indices.add(idx)
-            excess -= 1
-    kept = [event for idx, event in enumerate(events) if idx not in drop_indices]
-    if len(kept) > max_events:
-        return kept[-max_events:]
-    return kept
-
-
-def utc_now_iso() -> str:
-    """Return current UTC timestamp rounded to whole seconds with trailing 'Z'."""
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _get_win32_kernel32() -> Any:
-    if sys.platform != "win32":
-        raise RuntimeError("_get_win32_kernel32 is only supported on Windows.")
-    global _WIN32_KERNEL32
-    if _WIN32_KERNEL32 is not None:
-        return _WIN32_KERNEL32
-    with _WIN32_DLL_LOCK:
-        if _WIN32_KERNEL32 is None:
-            from ctypes import wintypes
-
-            dll = ctypes.WinDLL("kernel32", use_last_error=True)
-            dll.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            dll.OpenProcess.restype = wintypes.HANDLE
-            dll.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-            dll.GetExitCodeProcess.restype = wintypes.BOOL
-            dll.CloseHandle.argtypes = [wintypes.HANDLE]
-            dll.CloseHandle.restype = wintypes.BOOL
-            dll.GetCurrentProcess.argtypes = []
-            dll.GetCurrentProcess.restype = wintypes.HANDLE
-            _WIN32_KERNEL32 = dll
-    return _WIN32_KERNEL32
-
-
-def _get_win32_psapi() -> Any:
-    if sys.platform != "win32":
-        raise RuntimeError("_get_win32_psapi is only supported on Windows.")
-    global _WIN32_PSAPI
-    if _WIN32_PSAPI is not None:
-        return _WIN32_PSAPI
-    with _WIN32_DLL_LOCK:
-        if _WIN32_PSAPI is None:
-            from ctypes import wintypes
-
-            dll = ctypes.WinDLL("psapi", use_last_error=True)
-            dll.GetProcessMemoryInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(_ProcessMemoryCounters),
-                wintypes.DWORD,
-            ]
-            dll.GetProcessMemoryInfo.restype = wintypes.BOOL
-            _WIN32_PSAPI = dll
-    return _WIN32_PSAPI
-
-
-def is_process_alive(pid: int) -> bool:
-    """Return True iff the given OS process ID is currently running."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if sys.platform == "win32":
-        from ctypes import wintypes
-
-        kernel32 = _get_win32_kernel32()
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return False
-        try:
-            exit_code = wintypes.DWORD(0)
-            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
-            return bool(ok) and int(exit_code.value) == _STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-class _ProcessMemoryCounters(ctypes.Structure):
-    _fields_ = [
-        ("cb", ctypes.c_ulong),
-        ("PageFaultCount", ctypes.c_ulong),
-        ("PeakWorkingSetSize", ctypes.c_size_t),
-        ("WorkingSetSize", ctypes.c_size_t),
-        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-        ("PagefileUsage", ctypes.c_size_t),
-        ("PeakPagefileUsage", ctypes.c_size_t),
-    ]
-
-
-def get_process_rss_mb() -> float:
-    """Return resident set size (RSS) of the current worker process in MiB."""
-    try:
-        if sys.platform == "win32":
-            kernel32 = _get_win32_kernel32()
-            psapi = _get_win32_psapi()
-
-            counters = _ProcessMemoryCounters()
-            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
-            handle = kernel32.GetCurrentProcess()
-            if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                return round(counters.WorkingSetSize / (1024 * 1024), 3)
-            return 0.0
-
-        status_path = Path("/proc/self/status")
-        if status_path.is_file():
-            for line in status_path.read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return round(float(parts[1]) / 1024.0, 3)
-
-        import resource
-
-        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
-        return round(float(usage) / divisor, 3)
-    except Exception:
-        return 0.0
-
-
-def _new_event_id(prefix: str = "evt") -> str:
-    return f"{prefix}-{uuid4().hex[:12]}"
-
-
-def _build_engine_settings(raw: dict[str, Any]) -> EngineSettings:
-    return EngineSettings(
-        debounce_occupied_sec=float(raw["debounce_occupied_sec"]),
-        debounce_empty_sec=float(raw["debounce_empty_sec"]),
-        grace_period_sec=float(raw["grace_period_sec"]),
-        default_violation_threshold_sec=int(raw["default_violation_threshold_sec"]),
-        camera_offline_timeout_sec=float(raw["camera_offline_timeout_sec"]),
-        bottom_band_ratio=float(raw["bottom_band_ratio"]),
-    )
-
-
-def _build_zone_definitions(raw_zones: list[dict[str, Any]]) -> list[ZoneDefinition]:
-    zones: list[ZoneDefinition] = []
-    for item in raw_zones:
-        zones.append(
-            ZoneDefinition(
-                zone_id=str(item["zone_id"]),
-                label=str(item["label"]),
-                zone_type=item["zone_type"],
-                polygon=validate_normalized_polygon(item["polygon"]),
-                violation_threshold_sec=item["violation_threshold_sec"],
-            )
-        )
-    return zones
-
-
-def _step_result_to_events(
-    result: EngineStepResult,
-    *,
-    now_utc: str,
-    frame_bgr: np.ndarray | None = None,
-    vehicles: Sequence[VehicleDetection] = (),
-    persons: Sequence[NormalizedBBox] = (),
-    zones_by_id: Mapping[str, ZoneDefinition] | None = None,
-    bottom_band_ratio: float = 0.25,
-) -> list[dict[str, Any]]:
-    events: list[dict[str, Any]] = []
-    if result.slot_transitions:
-        events.append(
-            {
-                "event_id": _new_event_id("slt"),
-                "event_type": "SLOT_STATES_SYNC",
-                "occurred_at": now_utc,
-                "slots": [
-                    {
-                        "zone_id": item.zone_id,
-                        "status": item.status,
-                        "confidence": item.confidence,
-                        "updated_at": item.updated_at,
-                    }
-                    for item in result.slot_transitions
-                ],
-            }
-        )
-
-    for opened in result.violations_opened:
-        if frame_bgr is None:
-            continue
-        snapshot_id = f"snp-{uuid4().hex[:12]}"
-        zone = zones_by_id.get(opened.zone_id) if zones_by_id is not None else None
-        violation_zone_polygon = zone.polygon if zone is not None else None
-        violation_label = zone.label if zone is not None else None
-        offending_bboxes: tuple[NormalizedBBox, ...] = ()
-        if zone is not None and vehicles:
-            offending_bboxes = find_occupying_vehicle_bboxes(
-                zone.polygon,
-                vehicles,
-                bottom_band_ratio=bottom_band_ratio,
-            )
-        snapshot = build_anonymized_snapshot_payload(
-            frame_bgr=frame_bgr,
-            vehicles=vehicles,
-            persons=persons,
-            snapshot_id=snapshot_id,
-            captured_at=now_utc,
-            violation_zone_polygon=violation_zone_polygon,
-            offending_bboxes=offending_bboxes,
-            violation_label=violation_label,
-        )
-        events.append(
-            {
-                "event_id": _new_event_id("vio"),
-                "event_type": "VIOLATION_OPENED",
-                "occurred_at": now_utc,
-                "violation_id": opened.violation_id,
-                "zone_id": opened.zone_id,
-                "started_at": opened.started_at,
-                "detected_at": opened.detected_at,
-                "duration_sec": opened.duration_sec,
-                "snapshot": snapshot,
-            }
-        )
-
-    for updated in result.violations_updated:
-        events.append(
-            {
-                "event_id": _new_event_id("upd"),
-                "event_type": "VIOLATION_UPDATED",
-                "occurred_at": updated.occurred_at,
-                "violation_id": updated.violation_id,
-                "zone_id": updated.zone_id,
-                "duration_sec": updated.duration_sec,
-            }
-        )
-
-    for ended in result.violations_ended:
-        events.append(
-            {
-                "event_id": _new_event_id("end"),
-                "event_type": "VIOLATION_ENDED",
-                "occurred_at": ended.occurred_at,
-                "violation_id": ended.violation_id,
-                "zone_id": ended.zone_id,
-                "ended_at": ended.ended_at,
-                "termination_reason": ended.termination_reason,
-                "duration_sec": ended.duration_sec,
-            }
-        )
-
-    return events
 
 
 @dataclass
@@ -987,43 +696,6 @@ def _build_detector_from_env() -> ObjectDetector:
 
     LOGGER.warning("ONNX model file not found at %s; falling back to NullDetector", model_path)
     return NullDetector(provider="CPU")
-
-
-class _WorkerSecretMaskingFormatter(logging.Formatter):
-    """Logging formatter that redacts RTSP credentials and worker tokens from all log output."""
-
-    def __init__(
-        self,
-        fmt: str | None = None,
-        datefmt: str | None = None,
-        *,
-        worker_token: str = "",
-    ) -> None:
-        super().__init__(fmt=fmt, datefmt=datefmt)
-        self.converter = time.gmtime
-        self._worker_token = worker_token.strip()
-
-    def format(self, record: logging.LogRecord) -> str:
-        rendered = super().format(record)
-        masked = mask_sensitive_text(rendered)
-        if self._worker_token:
-            masked = masked.replace(self._worker_token, "***")
-        return masked
-
-
-def _configure_worker_logging(worker_token: str = "") -> logging.Handler:
-    handler = logging.StreamHandler()
-    handler.setFormatter(
-        _WorkerSecretMaskingFormatter(
-            fmt="%(asctime)sZ %(levelname)s %(name)s %(message)s",
-            worker_token=worker_token,
-        )
-    )
-    root_logger = logging.getLogger()
-    root_logger.handlers.clear()
-    root_logger.setLevel(logging.INFO)
-    root_logger.addHandler(handler)
-    return handler
 
 
 def main() -> int:
