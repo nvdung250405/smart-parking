@@ -10,7 +10,12 @@ from uuid import uuid4
 
 from ...core.db import DatabaseManager
 from ...core.errors import AppError
-from ...core.time_utils import compute_duration_sec, utc_now_iso
+from ...core.state_lifecycle import (
+    close_open_violations_for_zone_in_tx,
+    create_initial_slot_state_in_tx,
+    reset_zone_slot_unknown_in_tx,
+)
+from ...core.time_utils import utc_now_iso
 from .geometry import validate_normalized_polygon
 from .schemas import ZoneCreateRequest, ZoneUpdateRequest
 
@@ -190,13 +195,7 @@ class ZoneRepository:
                 raise _duplicate_zone_error(label) from exc
 
             if payload.zone_type == "PARKING_SLOT":
-                conn.execute(
-                    """
-                    INSERT INTO slot_states (zone_id, status, confidence, updated_at)
-                    VALUES (?, 'UNKNOWN', NULL, ?)
-                    """,
-                    (zone_id, now),
-                )
+                create_initial_slot_state_in_tx(conn, zone_id=zone_id, now=now)
 
             self._db.bump_config_version(conn, now)
             row = conn.execute(
@@ -275,65 +274,19 @@ class ZoneRepository:
             closed_violations: list[dict[str, Any]] = []
             if polygon_changed:
                 if zone_type == "PARKING_SLOT":
-                    conn.execute(
-                        """
-                        UPDATE slot_states
-                        SET status = 'UNKNOWN',
-                            confidence = NULL,
-                            updated_at = ?
-                        WHERE zone_id = ?
-                        """,
-                        (now, zone_id),
+                    reset_slots_event = reset_zone_slot_unknown_in_tx(
+                        conn,
+                        camera_id=camera_id,
+                        zone_id=zone_id,
+                        now=now,
                     )
-                    reset_slots_event = {
-                        "camera_id": camera_id,
-                        "updated_at": now,
-                        "slots": [
-                            {
-                                "zone_id": zone_id,
-                                "status": "UNKNOWN",
-                                "confidence": None,
-                                "updated_at": now,
-                            }
-                        ],
-                    }
                 elif zone_type == "NO_PARKING":
-                    open_violations = conn.execute(
-                        """
-                        SELECT violation_id, camera_id, zone_id, started_at, duration_sec
-                        FROM violations
-                        WHERE zone_id = ? AND ended_at IS NULL
-                        """,
-                        (zone_id,),
-                    ).fetchall()
-                    for vio in open_violations:
-                        ended_at = max(str(vio["started_at"]), now)
-                        new_duration = compute_duration_sec(
-                            str(vio["started_at"]),
-                            ended_at,
-                            int(vio["duration_sec"]),
-                        )
-                        conn.execute(
-                            """
-                            UPDATE violations
-                            SET ended_at = ?,
-                                termination_reason = 'VEHICLE_LEFT',
-                                duration_sec = ?,
-                                updated_at = ?
-                            WHERE violation_id = ? AND ended_at IS NULL
-                            """,
-                            (ended_at, new_duration, now, vio["violation_id"]),
-                        )
-                        closed_violations.append(
-                            {
-                                "violation_id": str(vio["violation_id"]),
-                                "camera_id": vio["camera_id"],
-                                "zone_id": vio["zone_id"],
-                                "ended_at": ended_at,
-                                "termination_reason": "VEHICLE_LEFT",
-                                "duration_sec": new_duration,
-                            }
-                        )
+                    closed_violations = close_open_violations_for_zone_in_tx(
+                        conn,
+                        zone_id=zone_id,
+                        now=now,
+                        termination_reason="VEHICLE_LEFT",
+                    )
 
             self._db.bump_config_version(conn, now)
             row = conn.execute(
@@ -376,43 +329,12 @@ class ZoneRepository:
 
             lot_id = str(current["lot_id"])
             camera_id = str(current["camera_id"])
-            open_violations = conn.execute(
-                """
-                SELECT violation_id, camera_id, zone_id, started_at, duration_sec
-                FROM violations
-                WHERE zone_id = ? AND ended_at IS NULL
-                """,
-                (zone_id,),
-            ).fetchall()
-            closed_violations: list[dict[str, Any]] = []
-            for vio in open_violations:
-                ended_at = max(str(vio["started_at"]), now)
-                new_duration = compute_duration_sec(
-                    str(vio["started_at"]),
-                    ended_at,
-                    int(vio["duration_sec"]),
-                )
-                conn.execute(
-                    """
-                    UPDATE violations
-                    SET ended_at = ?,
-                        termination_reason = 'CAMERA_OFFLINE',
-                        duration_sec = ?,
-                        updated_at = ?
-                    WHERE violation_id = ? AND ended_at IS NULL
-                    """,
-                    (ended_at, new_duration, now, vio["violation_id"]),
-                )
-                closed_violations.append(
-                    {
-                        "violation_id": str(vio["violation_id"]),
-                        "camera_id": vio["camera_id"],
-                        "zone_id": vio["zone_id"],
-                        "ended_at": ended_at,
-                        "termination_reason": "CAMERA_OFFLINE",
-                        "duration_sec": new_duration,
-                    }
-                )
+            closed_violations = close_open_violations_for_zone_in_tx(
+                conn,
+                zone_id=zone_id,
+                now=now,
+                termination_reason="CAMERA_OFFLINE",
+            )
 
             conn.execute(
                 """

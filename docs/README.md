@@ -2,7 +2,7 @@
 id: DOC-INDEX
 status: draft
 owner: nvdung
-updated: 2026-12-26
+updated: 2026-12-29
 inputs:
   - spec.md
   - architecture.md
@@ -36,6 +36,7 @@ Trang này chỉ đóng vai trò điều hướng và quy ước quản trị th
 | [spec.md](spec.md) | `DOC-SPEC` | `draft` | Đặc tả PRD + SRS + Business Rules (`BR-01`–`BR-07`, `FR-01`–`FR-06`, `NFR-01`–`NFR-08`) và 4 Open Questions | `[]` |
 | [architecture.md](architecture.md) | `DOC-ARCH` | `draft` | Kiến trúc tổng thể, luồng runtime, `Desktop Shell Seam`, kiểm soát STRIDE và 5 Architecture Fitness Functions | `spec.md` |
 | [construction-plan.md](construction-plan.md) | `DOC-PLAN` | `draft` | Kế hoạch thi công 6 lát cắt dọc (`Vertical Slices`), độ phủ 31/31 OpenAPI operations, Fitness Functions và kiểm chứng thủ công | `spec.md`, `architecture.md`, `adr/`, `contracts/` |
+| [scale-plan.md](scale-plan.md) | `DOC-SCALE-PLAN` | `draft` | Kế hoạch mở rộng theo module (4 phase refactor nội bộ + lộ trình hậu MVP), ma trận sở hữu ghi bảng SQLite & fitness functions | `spec.md`, `architecture.md`, `construction-plan.md`, `test-plan.md` |
 | [runbook.md](runbook.md) | `DOC-RUNBOOK` | `draft` | Hướng dẫn cài đặt, khởi chạy, khắc phục sự cố, sao lưu SQLite WAL và dọn dữ liệu cục bộ | `spec.md`, `architecture.md`, `construction-plan.md` |
 | [test-plan.md](test-plan.md) | `DOC-TEST-PLAN` | `draft` | Kế hoạch kiểm thử thống nhất (4 nhóm tự động + Stage `ST-01`–`ST-12`), kiểm chứng thủ công và khung báo cáo nghiệm thu `NFR-01`–`NFR-08` | `spec.md`, `architecture.md`, `construction-plan.md` |
 | [adr/0001-yolo-ground-contact-detection.md](adr/0001-yolo-ground-contact-detection.md) | `ADR-0001` | `accepted` | Quyết định YOLO Object Detection kết hợp dải đáy tiếp xúc mặt đất (`BR-01`, `BR-02`) | `../spec.md` |

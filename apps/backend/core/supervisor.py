@@ -18,7 +18,11 @@ from .config import REPO_ROOT, AppSettings
 from .db import DatabaseManager
 from .event_bus import EventBus
 from .frame_buffer import FrameBuffer
-from .time_utils import compute_duration_sec, utc_now_iso
+from .state_lifecycle import (
+    close_open_violations_for_camera_in_tx,
+    reset_camera_slots_unknown_in_tx,
+)
+from .time_utils import utc_now_iso
 
 ExecutionProviderOrNone = Literal["CUDA", "OPENVINO", "CPU", "NONE"]
 WorkerStatus = Literal["READY", "NO_CAMERAS", "DEGRADED"]
@@ -454,94 +458,26 @@ class WorkerSupervisor:
                         (current_utc, camera_id),
                     )
 
-                    slot_rows = conn.execute(
-                        """
-                        SELECT z.zone_id
-                        FROM zones AS z
-                        WHERE z.camera_id = ?
-                          AND z.deleted_at IS NULL
-                          AND z.zone_type = 'PARKING_SLOT'
-                        """,
-                        (camera_id,),
-                    ).fetchall()
-                    if slot_rows:
-                        conn.execute(
-                            """
-                            UPDATE slot_states
-                            SET status = 'UNKNOWN',
-                                confidence = NULL,
-                                updated_at = ?
-                            WHERE zone_id IN (
-                                SELECT zone_id FROM zones
-                                WHERE camera_id = ?
-                                  AND deleted_at IS NULL
-                                  AND zone_type = 'PARKING_SLOT'
-                            )
-                            """,
-                            (current_utc, camera_id),
-                        )
-                        pending_sse.append(
-                            (
-                                "slot_states_updated",
-                                {
-                                    "camera_id": camera_id,
-                                    "updated_at": current_utc,
-                                    "slots": [
-                                        {
-                                            "zone_id": str(s["zone_id"]),
-                                            "status": "UNKNOWN",
-                                            "confidence": None,
-                                            "updated_at": current_utc,
-                                        }
-                                        for s in slot_rows
-                                    ],
-                                },
-                                lot_id,
-                                camera_id,
-                            )
-                        )
+                    reset_slots = reset_camera_slots_unknown_in_tx(
+                        conn,
+                        camera_id=camera_id,
+                        now=current_utc,
+                    )
+                    if reset_slots is not None:
+                        pending_sse.append(("slot_states_updated", reset_slots, lot_id, camera_id))
 
-                    open_violations = conn.execute(
-                        """
-                        SELECT violation_id, zone_id, started_at, duration_sec
-                        FROM violations
-                        WHERE camera_id = ? AND ended_at IS NULL
-                        """,
-                        (camera_id,),
-                    ).fetchall()
-                    base_ended_at = last_frame_at if last_frame_at is not None else current_utc
-                    for vio in open_violations:
-                        ended_at = max(str(vio["started_at"]), str(base_ended_at))
-                        new_duration = compute_duration_sec(
-                            str(vio["started_at"]),
-                            ended_at,
-                            int(vio["duration_sec"]),
-                        )
-                        conn.execute(
-                            """
-                            UPDATE violations
-                            SET ended_at = ?,
-                                termination_reason = 'CAMERA_OFFLINE',
-                                duration_sec = ?,
-                                updated_at = ?
-                            WHERE violation_id = ?
-                            """,
-                            (ended_at, new_duration, current_utc, vio["violation_id"]),
-                        )
+                    closed_violations = close_open_violations_for_camera_in_tx(
+                        conn,
+                        camera_id=camera_id,
+                        base_ended_at=(
+                            str(last_frame_at) if last_frame_at is not None else current_utc
+                        ),
+                        now=current_utc,
+                        termination_reason="CAMERA_OFFLINE",
+                    )
+                    for violation_event in closed_violations:
                         pending_sse.append(
-                            (
-                                "violation_ended",
-                                {
-                                    "violation_id": str(vio["violation_id"]),
-                                    "camera_id": camera_id,
-                                    "zone_id": vio["zone_id"],
-                                    "ended_at": str(ended_at),
-                                    "termination_reason": "CAMERA_OFFLINE",
-                                    "duration_sec": new_duration,
-                                },
-                                lot_id,
-                                camera_id,
-                            )
+                            ("violation_ended", violation_event, lot_id, camera_id)
                         )
 
                     if prev_conn == "ONLINE":

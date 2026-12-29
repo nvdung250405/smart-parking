@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import sys
 import time
 from pathlib import Path
@@ -91,6 +92,72 @@ ALLOWED_BACKEND_CROSS_DOMAIN: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Rule 8: SQL Table Write Ownership across all 8 SQLite tables (docs/scale-plan.md Section 3.2)
+BACKEND_TABLE_WRITE_OWNERS: dict[str, frozenset[str]] = {
+    "parking_lots": frozenset(),
+    "system_settings": frozenset(
+        {
+            "apps/backend/domains/settings/repository.py",
+            "apps/backend/core/db.py",
+        }
+    ),
+    "cameras": frozenset(
+        {
+            "apps/backend/domains/cameras/repository.py",
+            "apps/backend/domains/worker_bridge/",
+            "apps/backend/core/supervisor.py",
+        }
+    ),
+    "zones": frozenset(
+        {
+            "apps/backend/domains/zones/repository.py",
+            "apps/backend/domains/cameras/repository.py",
+        }
+    ),
+    "slot_states": frozenset(
+        {
+            "apps/backend/core/state_lifecycle.py",
+        }
+    ),
+    "violations": frozenset(
+        {
+            "apps/backend/core/state_lifecycle.py",
+            "apps/backend/domains/violations/repository.py",
+            "apps/backend/domains/worker_bridge/",
+        }
+    ),
+    "snapshots": frozenset(
+        {
+            "apps/backend/core/snapshot_storage.py",
+            "apps/backend/domains/worker_bridge/",
+        }
+    ),
+    "camera_status_logs": frozenset(
+        {
+            "apps/backend/core/supervisor.py",
+            "apps/backend/domains/worker_bridge/",
+            "apps/backend/main.py",
+        }
+    ),
+}
+
+_SQL_WRITE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:INSERT(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?|REPLACE)"
+        r"\s+INTO\s+(?:[\"`\[]?main[\"`\]]?\.)?[\"`\[]?([A-Za-z_][A-Za-z0-9_]*)[\"`\]]?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bUPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?"
+        r"\s+(?:[\"`\[]?main[\"`\]]?\.)?[\"`\[]?([A-Za-z_][A-Za-z0-9_]*)[\"`\]]?\s+SET\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bDELETE\s+FROM\s+(?:[\"`\[]?main[\"`\]]?\.)?[\"`\[]?([A-Za-z_][A-Za-z0-9_]*)[\"`\]]?",
+        re.IGNORECASE,
+    ),
+)
+
 
 def is_ignored_path(path: Path) -> bool:
     """Return True if any path segment belongs to an ignored tooling/vendor directory."""
@@ -138,6 +205,66 @@ def _extract_backend_domain_imports(
                     for alias in node.names:
                         _record_resolved(node.lineno, ".".join(base + [alias.name]))
     return domain_targets
+
+
+def _is_allowed_table_write_owner(rel_posix: str, owners: frozenset[str]) -> bool:
+    return any(
+        rel_posix.startswith(owner) if owner.endswith("/") else rel_posix == owner
+        for owner in owners
+    )
+
+
+def _extract_backend_sql_table_writes(
+    source: str,
+    rel_posix: str,
+) -> list[tuple[int, str]]:
+    """Extract (lineno, table_name) pairs for SQL write literals in backend production files."""
+    tree = ast.parse(source, filename=rel_posix)
+    docstring_const_ids: set[int] = set()
+    joined_direct_const_ids: set[int] = set()
+    candidates: list[tuple[int, str]] = []
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)
+        ):
+            docstring_const_ids.add(id(node.body[0].value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            segments: list[str] = []
+            for part in node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    segments.append(part.value)
+                    joined_direct_const_ids.add(id(part))
+                else:
+                    segments.append(" ? ")
+            candidates.append((node.lineno, "".join(segments)))
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstring_const_ids
+            and id(node) not in joined_direct_const_ids
+        ):
+            candidates.append((node.lineno, node.value))
+
+    writes: list[tuple[int, str]] = []
+    seen: set[tuple[int, str]] = set()
+    for lineno, text in candidates:
+        for pattern in _SQL_WRITE_PATTERNS:
+            for match in pattern.finditer(text):
+                table_name = match.group(1).lower()
+                key = (lineno, table_name)
+                if key not in seen:
+                    seen.add(key)
+                    writes.append(key)
+    return writes
 
 
 def extract_root_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]:
@@ -199,6 +326,15 @@ def check_source_against_rules(rel_path: str, source: str) -> list[str]:
                             f"{posix}:{lineno} violates Rule 6 (Backend Domain Boundary: "
                             f"forbidden cross-domain import '{src_domain}' -> '{dst_domain}')"
                         )
+            for lineno, table_name in _extract_backend_sql_table_writes(source, posix):
+                allowed_owners = BACKEND_TABLE_WRITE_OWNERS.get(table_name)
+                if allowed_owners is not None and not _is_allowed_table_write_owner(
+                    posix, allowed_owners
+                ):
+                    violations.append(
+                        f"{posix}:{lineno} violates Rule 8 (SQL Table Write Ownership: "
+                        f"forbidden write to table '{table_name}')"
+                    )
         elif area == "desktop":
             enforce("Rule 4 (Thin Desktop Shell)", RULE_DESKTOP_FORBIDDEN)
     elif len(parts) >= 2 and parts[0] == "training":
@@ -235,6 +371,31 @@ def run_self_test() -> CheckResult:
         ("apps/backend/main.py", "from apps.cv_worker import spatial\n", "cv_worker"),
         ("apps/desktop/launcher.py", "from apps.backend.core import config\n", "backend"),
         ("apps/desktop/launcher.py", "import apps.cv_worker.worker\n", "cv_worker"),
+        (
+            "apps/backend/domains/cameras/repository.py",
+            "sql = \"UPDATE slot_states SET status='UNKNOWN'\"\n",
+            "slot_states",
+        ),
+        (
+            "apps/backend/domains/zones/repository.py",
+            'sql = "UPDATE violations SET ended_at=?"\n',
+            "violations",
+        ),
+        (
+            "apps/backend/core/supervisor.py",
+            'sql = "INSERT OR REPLACE INTO slot_states (zone_id) VALUES (?)"\n',
+            "slot_states",
+        ),
+        (
+            "apps/backend/domains/monitoring/repository.py",
+            'sql = "INSERT INTO parking_lots (lot_id) VALUES (?)"\n',
+            "parking_lots",
+        ),
+        (
+            "apps/backend/domains/settings/repository.py",
+            'sql = f"DELETE FROM camera_status_logs WHERE {cond}"\n',
+            "camera_status_logs",
+        ),
     ]
     good_samples = [
         ("apps/cv_worker/spatial.py", "import math\nfrom dataclasses import dataclass\n"),
@@ -248,6 +409,26 @@ def run_self_test() -> CheckResult:
         ("apps/backend/domains/worker_bridge/service.py", "from ..violations import repository\n"),
         ("training/eval_nfr.py", "from apps.cv_worker.spatial import compute_occupancy\n"),
         ("training/tests/unit/test_ok.py", "from training.eval_nfr import evaluate_manifest\n"),
+        (
+            "apps/backend/core/state_lifecycle.py",
+            "s1 = \"UPDATE slot_states SET status='UNKNOWN'\"\ns2 = \"UPDATE violations SET ended_at=?\"\n",
+        ),
+        (
+            "apps/backend/core/db.py",
+            'def set_cache():\n    """Update in-memory cache of lan_readonly_enabled; UPDATE slot_states SET status=\'UNKNOWN\'."""\n    return "SELECT * FROM cameras"\n',
+        ),
+        (
+            "apps/backend/domains/settings/repository.py",
+            'sql = f"UPDATE system_settings SET {\', \'.join(cols)} WHERE id = 1"\n',
+        ),
+        (
+            "apps/backend/domains/monitoring/repository.py",
+            'sql = "SELECT * FROM slot_states"\n',
+        ),
+        (
+            "apps/backend/tests/unit/test_ok.py",
+            'sql = "INSERT INTO slot_states (zone_id) VALUES (?)"\n',
+        ),
     ]
     ignored_sample = Path("apps/frontend/node_modules/flatted/python/flatted.py")
     non_ignored_sample = Path("apps/backend/main.py")
@@ -270,7 +451,7 @@ def run_self_test() -> CheckResult:
         return CheckResult(
             "architecture.ast_self_test",
             "PASS",
-            f"Detected all {len(bad_samples)} forbidden imports, accepted all {len(good_samples)} clean samples & verified ignored dirs",
+            f"Detected all {len(bad_samples)} forbidden patterns, accepted all {len(good_samples)} clean samples & verified ignored dirs",
         )
     except Exception as exc:
         return CheckResult("architecture.ast_self_test", "FAIL", str(exc))
@@ -309,7 +490,7 @@ def _scan_directory(check_name: str, root_dir: Path, label: str) -> CheckResult:
     return CheckResult(
         check_name,
         "PASS",
-        f"Scanned {len(py_files)} Python files in {label}/; 0 import rule violations",
+        f"Scanned {len(py_files)} Python files in {label}/; 0 architecture rule violations",
     )
 
 
