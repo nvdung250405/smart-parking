@@ -15,8 +15,13 @@ from ...core.event_bus import EventBus
 from ...core.frame_buffer import FrameBuffer
 from ...core.logging import mask_sensitive_text
 from ...core.snapshot_storage import SnapshotStorage, validate_and_decode_jpeg
+from ...core.state_lifecycle import (
+    close_open_violations_for_camera_in_tx,
+    reset_camera_slots_unknown_in_tx,
+    upsert_slot_states_in_tx,
+)
 from ...core.supervisor import WorkerSupervisor
-from ...core.time_utils import compute_duration_sec, utc_now_iso
+from ...core.time_utils import utc_now_iso
 from ..violations.repository import row_to_violation
 from .schemas import (
     ConnectivityChangeEvent,
@@ -208,7 +213,7 @@ class WorkerBridgeService:
                                 (batch.camera_id,),
                             ).fetchall()
                             valid_slot_ids = {str(r["zone_id"]) for r in valid_slot_rows}
-                            upsert_params: list[tuple[Any, ...]] = []
+                            upsert_params: list[tuple[str, str, float | None, str]] = []
                             slots_payload = []
                             for slot in event.slots:
                                 if slot.zone_id not in valid_slot_ids:
@@ -217,20 +222,7 @@ class WorkerBridgeService:
                                     (slot.zone_id, slot.status, slot.confidence, slot.updated_at)
                                 )
                                 slots_payload.append(slot.model_dump())
-                            if upsert_params:
-                                conn.executemany(
-                                    """
-                                    INSERT INTO slot_states (
-                                        zone_id, status, confidence, updated_at
-                                    )
-                                    VALUES (?, ?, ?, ?)
-                                    ON CONFLICT(zone_id) DO UPDATE SET
-                                        status = excluded.status,
-                                        confidence = excluded.confidence,
-                                        updated_at = excluded.updated_at
-                                    """,
-                                    upsert_params,
-                                )
+                            upsert_slot_states_in_tx(conn, slots=upsert_params)
                             if slots_payload:
                                 pending_sse.append(
                                     (
@@ -445,99 +437,26 @@ class WorkerBridgeService:
                             )
                             if event.new_connectivity == "OFFLINE":
                                 clear_frame_buffer = True
-                                slot_rows = conn.execute(
-                                    """
-                                    SELECT zone_id
-                                    FROM zones
-                                    WHERE camera_id = ?
-                                      AND deleted_at IS NULL
-                                      AND zone_type = 'PARKING_SLOT'
-                                    """,
-                                    (batch.camera_id,),
-                                ).fetchall()
-                                if slot_rows:
-                                    conn.execute(
-                                        """
-                                        UPDATE slot_states
-                                        SET status = 'UNKNOWN',
-                                            confidence = NULL,
-                                            updated_at = ?
-                                        WHERE zone_id IN (
-                                            SELECT zone_id FROM zones
-                                            WHERE camera_id = ?
-                                              AND deleted_at IS NULL
-                                              AND zone_type = 'PARKING_SLOT'
-                                        )
-                                        """,
-                                        (event.occurred_at, batch.camera_id),
-                                    )
-                                    pending_sse.append(
-                                        (
-                                            "slot_states_updated",
-                                            {
-                                                "camera_id": batch.camera_id,
-                                                "updated_at": event.occurred_at,
-                                                "slots": [
-                                                    {
-                                                        "zone_id": str(s["zone_id"]),
-                                                        "status": "UNKNOWN",
-                                                        "confidence": None,
-                                                        "updated_at": event.occurred_at,
-                                                    }
-                                                    for s in slot_rows
-                                                ],
-                                            },
-                                        )
-                                    )
-                                open_violations = conn.execute(
-                                    """
-                                    SELECT violation_id, zone_id, started_at, duration_sec
-                                    FROM violations
-                                    WHERE camera_id = ? AND ended_at IS NULL
-                                    """,
-                                    (batch.camera_id,),
-                                ).fetchall()
-                                base_ended_at = (
-                                    effective_last_frame_at
-                                    if effective_last_frame_at is not None
-                                    else event.occurred_at
+                                reset_slots = reset_camera_slots_unknown_in_tx(
+                                    conn,
+                                    camera_id=batch.camera_id,
+                                    now=event.occurred_at,
                                 )
-                                for vio in open_violations:
-                                    ended_at = max(str(vio["started_at"]), str(base_ended_at))
-                                    new_duration = compute_duration_sec(
-                                        str(vio["started_at"]),
-                                        ended_at,
-                                        int(vio["duration_sec"]),
-                                    )
-                                    conn.execute(
-                                        """
-                                        UPDATE violations
-                                        SET ended_at = ?,
-                                            termination_reason = 'CAMERA_OFFLINE',
-                                            duration_sec = ?,
-                                            updated_at = ?
-                                        WHERE violation_id = ? AND ended_at IS NULL
-                                        """,
-                                        (
-                                            ended_at,
-                                            new_duration,
-                                            event.occurred_at,
-                                            vio["violation_id"],
-                                        ),
-                                    )
-                                    pending_sse.append(
-                                        (
-                                            "violation_ended",
-                                            {
-                                                "violation_id": str(vio["violation_id"]),
-                                                "camera_id": batch.camera_id,
-                                                "zone_id": vio["zone_id"],
-                                                "ended_at": str(ended_at),
-                                                "termination_reason": "CAMERA_OFFLINE",
-                                                "duration_sec": new_duration,
-                                            },
-                                        )
-                                    )
+                                if reset_slots is not None:
+                                    pending_sse.append(("slot_states_updated", reset_slots))
+                                closed_violations = close_open_violations_for_camera_in_tx(
+                                    conn,
+                                    camera_id=batch.camera_id,
+                                    base_ended_at=(
+                                        str(effective_last_frame_at)
+                                        if effective_last_frame_at is not None
+                                        else event.occurred_at
+                                    ),
+                                    now=event.occurred_at,
+                                    termination_reason="CAMERA_OFFLINE",
+                                )
+                                for violation_event in closed_violations:
+                                    pending_sse.append(("violation_ended", violation_event))
                             pending_sse.append(
                                 (
                                     "camera_connectivity_changed",

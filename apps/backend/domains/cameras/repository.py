@@ -9,7 +9,11 @@ from uuid import uuid4
 
 from ...core.db import DatabaseManager
 from ...core.errors import AppError
-from ...core.time_utils import compute_duration_sec, utc_now_iso
+from ...core.state_lifecycle import (
+    close_open_violations_for_camera_in_tx,
+    reset_camera_slots_unknown_in_tx,
+)
+from ...core.time_utils import utc_now_iso
 from .schemas import CameraCreateRequest, CameraUpdateRequest
 from .validators import mask_source_uri, validate_source_uri
 
@@ -22,102 +26,6 @@ class CameraMutationEvents:
     closed_violations: list[dict[str, Any]] = field(default_factory=list)
     reset_slots_event: dict[str, Any] | None = None
     clear_frame_buffer: bool = False
-
-
-def _close_open_violations_in_tx(
-    conn: sqlite3.Connection,
-    *,
-    camera_id: str,
-    last_frame_at: str | None,
-    now: str,
-) -> list[dict[str, Any]]:
-    open_violations = conn.execute(
-        """
-        SELECT violation_id, zone_id, started_at, duration_sec
-        FROM violations
-        WHERE camera_id = ? AND ended_at IS NULL
-        """,
-        (camera_id,),
-    ).fetchall()
-    base_ended_at = last_frame_at if last_frame_at is not None else now
-    closed: list[dict[str, Any]] = []
-    for vio in open_violations:
-        ended_at = max(str(vio["started_at"]), str(base_ended_at))
-        new_duration = compute_duration_sec(
-            str(vio["started_at"]),
-            ended_at,
-            int(vio["duration_sec"]),
-        )
-        conn.execute(
-            """
-            UPDATE violations
-            SET ended_at = ?,
-                termination_reason = 'CAMERA_OFFLINE',
-                duration_sec = ?,
-                updated_at = ?
-            WHERE violation_id = ? AND ended_at IS NULL
-            """,
-            (ended_at, new_duration, now, vio["violation_id"]),
-        )
-        closed.append(
-            {
-                "violation_id": str(vio["violation_id"]),
-                "camera_id": camera_id,
-                "zone_id": vio["zone_id"],
-                "ended_at": ended_at,
-                "termination_reason": "CAMERA_OFFLINE",
-                "duration_sec": new_duration,
-            }
-        )
-    return closed
-
-
-def _reset_camera_slots_in_tx(
-    conn: sqlite3.Connection,
-    *,
-    camera_id: str,
-    now: str,
-) -> dict[str, Any] | None:
-    slot_rows = conn.execute(
-        """
-        SELECT zone_id
-        FROM zones
-        WHERE camera_id = ?
-          AND deleted_at IS NULL
-          AND zone_type = 'PARKING_SLOT'
-        """,
-        (camera_id,),
-    ).fetchall()
-    if not slot_rows:
-        return None
-    conn.execute(
-        """
-        UPDATE slot_states
-        SET status = 'UNKNOWN',
-            confidence = NULL,
-            updated_at = ?
-        WHERE zone_id IN (
-            SELECT zone_id FROM zones
-            WHERE camera_id = ?
-              AND deleted_at IS NULL
-              AND zone_type = 'PARKING_SLOT'
-        )
-        """,
-        (now, camera_id),
-    )
-    return {
-        "camera_id": camera_id,
-        "updated_at": now,
-        "slots": [
-            {
-                "zone_id": str(s["zone_id"]),
-                "status": "UNKNOWN",
-                "confidence": None,
-                "updated_at": now,
-            }
-            for s in slot_rows
-        ],
-    }
 
 
 def _row_to_camera(row: sqlite3.Row) -> dict[str, Any]:
@@ -370,13 +278,14 @@ class CameraRepository:
             reset_slots_event: dict[str, Any] | None = None
             connectivity_change: dict[str, Any] | None = None
             if needs_offline_reset:
-                closed_violations = _close_open_violations_in_tx(
+                closed_violations = close_open_violations_for_camera_in_tx(
                     conn,
                     camera_id=camera_id,
-                    last_frame_at=last_frame_at,
+                    base_ended_at=str(last_frame_at) if last_frame_at is not None else now,
                     now=now,
+                    termination_reason="CAMERA_OFFLINE",
                 )
-                reset_slots = _reset_camera_slots_in_tx(conn, camera_id=camera_id, now=now)
+                reset_slots = reset_camera_slots_unknown_in_tx(conn, camera_id=camera_id, now=now)
                 if prev_enabled == 1 or source_changed:
                     reset_slots_event = reset_slots
                 if prev_connectivity == "ONLINE":
@@ -436,13 +345,18 @@ class CameraRepository:
             prev_connectivity = str(current["connectivity"])
             last_frame_at = current["last_frame_at"]
 
-            closed_violations = _close_open_violations_in_tx(
+            closed_violations = close_open_violations_for_camera_in_tx(
                 conn,
                 camera_id=camera_id,
-                last_frame_at=last_frame_at,
+                base_ended_at=str(last_frame_at) if last_frame_at is not None else now,
+                now=now,
+                termination_reason="CAMERA_OFFLINE",
+            )
+            reset_slots_event = reset_camera_slots_unknown_in_tx(
+                conn,
+                camera_id=camera_id,
                 now=now,
             )
-            reset_slots_event = _reset_camera_slots_in_tx(conn, camera_id=camera_id, now=now)
             conn.execute(
                 """
                 UPDATE zones
