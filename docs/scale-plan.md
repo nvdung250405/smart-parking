@@ -2,7 +2,7 @@
 id: DOC-SCALE-PLAN
 status: draft
 owner: nvdung
-updated: 2026-12-29
+updated: 2026-12-30
 inputs:
   - spec.md
   - architecture.md
@@ -237,7 +237,7 @@ flowchart LR
 
 | Trạng thái | Phase | Phạm vi commit | Cổng kiểm định hoàn tất |
 | :---: | --- | --- | --- |
-| `[ ]` | **Phase 1** | `core/state_lifecycle.py` + tái dùng tại 4 tệp backend + **Rule 8** trong `check_architecture.py` | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`exit 0`, `0 skipped`) |
-| `[ ]` | **Phase 2** | `worker_bridge/event_handlers.py` + tái dùng `SELECT_VIOLATION_SQL` & `row_to_violation` | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`exit 0`, `0 skipped`; tùy chọn `soak_test.py` `180s`) |
-| `[ ]` | **Phase 3** | `cv_worker/{process_utils,runtime_config,event_codec}.py` + re-export tại `worker.py` | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`exit 0`, `0 skipped`; tùy chọn `soak_test.py` `180s`) |
-| `[ ]` | **Phase 4** | `zone-editor/{useCanvasViewport.ts,useZoneDragAndPreview.ts,ZoneCanvasToolbar.tsx}` + rút gọn `ZoneCanvas.tsx` | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools --with-frontend` (`PASS=10, SKIP=0, FAIL=0`) + `cd apps/frontend; npm run test:e2e` (`1 passed`) |
+| `[x]` | **Phase 1** | `core/state_lifecycle.py` + tái dùng tại 4 tệp backend + **Rule 8** trong `check_architecture.py` + `test_state_lifecycle.py` (`#49`, `948638d`) | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`PASS=6, SKIP=0, FAIL=0`, `250` pytest, `bandit` exit `0`, CI 6/6 PASS) |
+| `[x]` | **Phase 2** | `worker_bridge/event_handlers.py` + tái dùng `SELECT_VIOLATION_SQL` & `row_to_violation` + `test_worker_bridge_handlers.py` (`service.py`: `643 → 333` dòng; `#50`, `e629c83`) | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`PASS=6, SKIP=0, FAIL=0`, `254` pytest, `bandit` exit `0`, CI 6/6 PASS) |
+| `[x]` | **Phase 3** | `cv_worker/{process_utils,runtime_config,event_codec}.py` + re-export tại `worker.py` + `test_worker_modules.py` (`worker.py`: `1,073 → 745` dòng; `#51`, `4a8d503`) | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools` (`PASS=6, SKIP=0, FAIL=0`, `259` pytest, `81` tệp `apps_scan`, `bandit` exit `0`, CI 6/6 PASS) |
+| `[x]` | **Phase 4** | `zone-editor/{useCanvasViewport.ts,useZoneDragAndPreview.ts,ZoneCanvasToolbar.tsx}` + rút gọn `ZoneCanvas.tsx` (`1,303 → 659` dòng) + 2 tệp test Vitest | `.\.venv\Scripts\python.exe scripts/verify/run_all.py --strict-tools --with-frontend` (`PASS=10, SKIP=0, FAIL=0`, `259` pytest, `123` Vitest) + `cd apps/frontend; npm run test:e2e` (`1 passed`) |
