@@ -19,7 +19,7 @@ _ALLOWED_TRANSITIONS = {
     ("ACKNOWLEDGED", "RESOLVED"),
 }
 
-_SELECT_VIOLATION_SQL = """
+SELECT_VIOLATION_SQL = """
     SELECT
         v.violation_id,
         v.camera_id,
@@ -43,6 +43,7 @@ _SELECT_VIOLATION_SQL = """
     FROM violations AS v
     LEFT JOIN snapshots AS s ON s.violation_id = v.violation_id
 """
+_SELECT_VIOLATION_SQL = SELECT_VIOLATION_SQL
 
 
 def encode_violation_cursor(started_at: str, violation_id: str) -> str:
@@ -149,7 +150,7 @@ class ViolationRepository:
             conditions.append("(v.started_at < ? OR (v.started_at = ? AND v.violation_id < ?))")
             params.extend([c_started_at, c_started_at, c_violation_id])
 
-        sql = _SELECT_VIOLATION_SQL
+        sql = SELECT_VIOLATION_SQL
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
         sql += " ORDER BY v.started_at DESC, v.violation_id DESC LIMIT ?"
@@ -178,7 +179,7 @@ class ViolationRepository:
     def get_violation(self, violation_id: str) -> dict[str, Any]:
         with self._db.connection() as conn:
             row = conn.execute(
-                f"{_SELECT_VIOLATION_SQL} WHERE v.violation_id = ?",
+                f"{SELECT_VIOLATION_SQL} WHERE v.violation_id = ?",
                 (violation_id,),
             ).fetchone()
         if row is None:
@@ -240,7 +241,7 @@ class ViolationRepository:
                 )
 
             row = conn.execute(
-                f"{_SELECT_VIOLATION_SQL} WHERE v.violation_id = ?",
+                f"{SELECT_VIOLATION_SQL} WHERE v.violation_id = ?",
                 (violation_id,),
             ).fetchone()
             if row is None:
