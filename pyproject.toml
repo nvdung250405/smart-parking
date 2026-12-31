@@ -28,7 +28,7 @@ dev = [
 ]
 cv = [
     "numpy>=1.26,<3.0",
-    "opencv-python-headless>=4.10,<5.0",
+    "opencv-python-headless>=5.1.0.95,<6.0",
     "onnxruntime>=1.19,<2.0",
 ]
 
